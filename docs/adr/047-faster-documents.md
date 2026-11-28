@@ -52,6 +52,40 @@ What actually protects a queue from flooding is the queue quota (10 MiB, 1000 en
 
 The client keeps one frame in flight per queue and sends the next once the relay has taken it, so a refused part never lets a later one overtake it. The pace is therefore also bounded by the round trip to the relay: about 5 parts a second at 200 ms, so 25 MiB takes about 80 s there, and longer over Tor. The times above assume a relay less than about 100 ms away. Several frames in flight would need parts to be re-ordered after a refusal; not done.
 
+## Amendment of 2026-11-28: the receiver saves once a second
+
+Status: **accepted** (owner, 2026-11-28).
+
+### Context
+
+The owner noticed that a document leaves the sender fast but arrives slowly, even with both devices on one Wi-Fi network. One network does not help: every byte goes through the relay. The slow side is the receiver. For each part (`Body::FilePart`, 64 KiB) and each small-document chunk (`Body::File`, 16 KiB) it saves the whole state before it acknowledges the envelope to the relay: every Olm session exported, the whole history serialized, encrypted and written with fsync. With a long history, and on a phone in particular, one save takes longer than the 0.12 s between parts. A document under the 4 MiB window then leaves the sender within seconds and waits on the relay for the receiver.
+
+### Decision
+
+1. A received part or chunk that sends nothing in return does not save at once. Its relay acknowledgement is held, as one after a failed save is held today.
+2. The held acknowledgements go once the state is saved: by the next save for any other reason, or by the timer at most about a second later (`tick`). One save then covers about ten parts instead of one.
+3. Unchanged: anything we encrypt and send (the `FileAck` every 16 parts, receipts, answers) is saved before it goes, as `transmit` does now. A sending ratchet never steps forward without being saved first.
+4. Unchanged: every other kind of message saves as soon as it is taken in.
+
+### Why this is safe
+
+- **Nothing is lost.** The relay deletes an envelope only once it is acknowledged, and it is acknowledged only after a save that holds it. If the app stops in between, the relay delivers the unacknowledged envelopes again at the next connection.
+- **Replays work.** The saved Olm state is older than these envelopes, so it decrypts them again. Only a receiving chain steps forward and is lost on a crash, never a sending one, so no message key is used twice.
+- **The spool takes a part twice without harm.** A part is written at the place its index gives, and the file is cut there first (`write_part`). After a crash the state's count of parts is older than the spool, and the replayed parts overwrite the same records. A small-document chunk is kept by its index in the state, and the chunk replayed after a crash is simply taken in again.
+- **No change on the wire.** Same frames, sizes and timing towards the sender; the relay only sees acknowledgements come in groups about a second apart, which batching already does when a save fails.
+
+### Honest limits
+
+- **Up to about a second of parts arrives again** after a crash or a killed app. That costs bytes, not data.
+- **The relay holds those parts a second longer.** At 10 parts a second that is about ten envelopes of a queue's 1000 and 640 KB of its 10 MiB.
+- **A save that keeps failing** holds acknowledgements as today, and the relay keeps the parts until a save works or they expire.
+
+### Rejected
+
+- **Saving only the document's progress without the rest of the state**: a second store for one field, and the Olm state would still have to be saved with it.
+- **Saving every N parts by count**: a slow link would hold acknowledgements for a long time; time is the bound that matters to the relay.
+- **Acknowledging before saving**: a crash would lose the part for good, since the relay has deleted it.
+
 ## Rejected
 
 - **Larger chunks or a new bucket** above 64 KiB: more padding wasted on the last chunk, a bigger frame limit on every relay, and a new size that stands out more. The gain is small next to the pace change.

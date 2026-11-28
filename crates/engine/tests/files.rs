@@ -286,3 +286,77 @@ async fn large_documents_go_only_when_asked_and_leave_nothing_behind() {
     assert!(bob.send_file(0, "huge.bin", huge).is_err());
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+/// ADR-047 amendment of 2026-11-28: parts are saved together, not one by
+/// one. The receiver stops between saves; the relay sends the parts it was
+/// not told of again, and the document arrives whole.
+#[tokio::test]
+async fn a_receiver_that_stops_between_saves_gets_the_parts_again() {
+    let url = start_relay().await;
+    let dir = std::env::temp_dir().join(format!("termchat-resave-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut alice = engine(&dir, "alice", &url);
+    let mut bob = engine(&dir, "bob", &url);
+    pump(&mut alice, &mut bob, |a, _| a.data.invite_queue.is_some()).await;
+    let settle = Instant::now() + Duration::from_secs(1);
+    pump(&mut alice, &mut bob, |_, _| Instant::now() > settle).await;
+    bob.add(&alice.invite().unwrap(), false).unwrap();
+    pump(&mut alice, &mut bob, |a, _| {
+        a.data.contacts.iter().any(|c| !c.notes)
+    })
+    .await;
+    alice.accept(0);
+    pump(&mut alice, &mut bob, |a, b| {
+        a.data.contacts[0].understands >= 7 && b.data.contacts[0].understands >= 7
+    })
+    .await;
+
+    let doc: Vec<u8> = (0..1_500_000u32).map(|n| (n % 251) as u8).collect();
+    bob.send_file(0, "scan.pdf", doc.clone()).unwrap();
+    pump(&mut alice, &mut bob, |a, _| a.unsaved_file(0).is_some()).await;
+    let m = alice.unsaved_file(0).unwrap();
+    let done = |a: &Engine| {
+        a.data.contacts[0].messages[m]
+            .file
+            .as_ref()
+            .map_or(0, |f| f.done)
+    };
+    alice.download_file(0, m).unwrap();
+    pump(&mut alice, &mut bob, |a, _| done(a) >= 1).await;
+
+    // Alice takes parts in without her timer: none of them is saved yet.
+    alice.tick();
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let saved = done(&alice);
+    // A 16th part sends an acknowledgement to Bob, which saves first.
+    while done(&alice) < saved + 3 || done(&alice) % 16 == 0 {
+        assert!(
+            Instant::now() < deadline,
+            "parts stopped at {}",
+            done(&alice)
+        );
+        tokio::select! {
+            Some(ev) = alice.events.recv() => alice.on_relay(ev),
+            Some(ev) = bob.events.recv() => bob.on_relay(ev),
+            () = tokio::time::sleep(Duration::from_millis(50)) => {}
+        }
+        bob.tick();
+    }
+    let taken = done(&alice);
+    drop(alice);
+    let mut alice = match Engine::unlock(&dir.join("alice"), PASSWORD.as_bytes()).unwrap() {
+        termchat_engine::Unlocked::Open(e) => e,
+        termchat_engine::Unlocked::Wiped => panic!("wiped"),
+    };
+    assert!(done(&alice) < taken, "saved {} of {taken}", done(&alice));
+
+    pump(&mut alice, &mut bob, |a, _| {
+        a.data.contacts[0].messages[m]
+            .file
+            .as_ref()
+            .is_some_and(|f| f.complete())
+    })
+    .await;
+    assert_eq!(alice.file_bytes(0, m).unwrap(), ("scan.pdf".into(), doc));
+    std::fs::remove_dir_all(&dir).unwrap();
+}

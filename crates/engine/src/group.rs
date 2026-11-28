@@ -1437,6 +1437,13 @@ impl Engine {
         if envelope.olm_type == OLM_TYPE_MEGOLM {
             let got = self.core().group_decrypt(&gid, &envelope.body);
             match got {
+                // ADR-047 amendment of 2026-11-28: a document chunk is saved
+                // with the next ones, about once a second (`ack_saved`).
+                Ok((sender, body @ Body::File { .. })) => {
+                    self.group_body(g, sender, body);
+                    self.group_gaps(g);
+                    return false;
+                }
                 Ok((sender, body)) => {
                     self.group_body(g, sender, body);
                     self.group_gaps(g);

@@ -2175,7 +2175,8 @@ impl Engine {
         ok
     }
 
-    /// Acks the deliveries held back by a failed save, once a save works.
+    /// Acks the deliveries held back until a save: by a failed save, or
+    /// document parts saved together (ADR-047 amendment of 2026-11-28).
     fn ack_saved(&mut self) {
         if self.unsaved.is_empty() || !self.persist() {
             return;
@@ -2421,8 +2422,9 @@ impl Engine {
             // ADR-017: no files before the request is accepted.
             Body::File { .. } if got.request => return self.persist(),
             body @ Body::File { .. } => {
+                // ADR-047 amendment of 2026-11-28: as a part, saved with the next ones.
                 if !self.data.take_chunk(i, body, now()) {
-                    return self.persist();
+                    return false;
                 }
                 let whole = self.data.contacts[i].messages.iter().rev();
                 if let Some(id) = whole
@@ -2466,11 +2468,17 @@ impl Engine {
             {
                 return self.persist();
             }
+            // ADR-047 amendment of 2026-11-28: a part is saved with the
+            // next ones, about once a second (`ack_saved`), and acknowledged
+            // to the relay only then; what we send back saves first itself.
+            body @ Body::FilePart { .. } => {
+                self.take_large(i, body);
+                return false;
+            }
             body @ (Body::FileOffer { .. }
             | Body::FileWant { .. }
             | Body::FileAck { .. }
-            | Body::FileStop { .. }
-            | Body::FilePart { .. }) => {
+            | Body::FileStop { .. }) => {
                 self.take_large(i, body);
                 return self.persist();
             }
