@@ -16,7 +16,9 @@ Website: [termchat.app](https://termchat.app).
 Independent security audit: not yet. AI-assisted security review (Claude Fable 5.2,
 November 2026): findings and fixes of the [first](docs/security/review-2026-11.md),
 [second](docs/security/review-2026-11b.md), [third](docs/security/review-2026-11c.md)
-and [fourth](docs/security/review-2026-11d.md) pass.
+and [fourth](docs/security/review-2026-11d.md) pass; a code audit by Codex for 0.40.0
+([findings and fixes](docs/security/review-2026-11-28.md)). The code is written with Claude
+Opus; the reviews are done by other models, never by the one that wrote the code.
 
 termchat.app is a free, non-commercial, open-source project created and maintained as a
 personal hobby. It has no advertising, subscriptions, paid features or commercial
