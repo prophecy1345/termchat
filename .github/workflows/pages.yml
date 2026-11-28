@@ -8,6 +8,9 @@ on:
     branches: [main]
     # The site also builds from CHANGELOG.md and the docs (guide, threat model).
     paths: ["site/**", "docs/**", "CHANGELOG.md", ".github/workflows/pages.yml"]
+  # A release made public gives its changelog entry and RSS item a date.
+  release:
+    types: [published]
   workflow_dispatch:
 
 permissions:
@@ -18,8 +21,20 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  # The github-pages environment deploys only from main, and a release run
+  # stands on its tag: it asks for a run on main instead.
+  release:
+    if: ${{ github.event_name == 'release' && !github.event.repository.private }}
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write
+    steps:
+      - run: gh workflow run pages.yml --repo "$GITHUB_REPOSITORY" --ref main
+        env:
+          GH_TOKEN: ${{ github.token }}
+
   build:
-    if: ${{ !github.event.repository.private }}
+    if: ${{ github.event_name != 'release' && !github.event.repository.private }}
     runs-on: ubuntu-latest
     defaults:
       run:

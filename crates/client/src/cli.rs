@@ -900,8 +900,17 @@ async fn recv(e: &mut Engine, a: &Args) -> Result<(), Fail> {
 
 fn show(e: &mut Engine, a: &Args, i: usize, m: &Msg, what: Fetched) -> Result<(), Fail> {
     let record = record(e, i, m, what, a.save_dir.is_some());
+    let printed = print_record(a, record);
+    if printed.is_err()
+        && what == Fetched::Message
+        && let Some(f) = &m.file
+        && let Some(at) = e.file_row(i, f.id)
+    {
+        // Not on disk: the next recv offers it again.
+        e.edit(i, |c| c.messages[at].unfetched = true);
+    }
     // The bytes leave the engine only once they are on disk.
-    if let Some((_, id)) = print_record(a, record)?
+    if let Some((_, id)) = printed?
         && let Some(at) = e.file_row(i, id)
     {
         e.discard_file(i, at);

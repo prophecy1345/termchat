@@ -233,7 +233,7 @@ struct Relay {
     db: db::Db,
     /// Who reads each queue right now, by `recv_id`.
     online: HashMap<QueueId, Arc<Conn>>,
-    // grows with every queue used since start, bounded by the creation limit.
+    /// Queues and groups used lately; one at rest is forgotten by `cleanup`.
     mem: HashMap<QueueId, QueueMem>,
     connections: HashMap<Origin, usize>,
     creations: HashMap<Origin, Bucket>,
@@ -261,6 +261,23 @@ impl QueueMem {
             reports: Bucket::full(l.reports_per_queue, now),
             pushed: None,
         }
+    }
+
+    /// Every bucket full again and no push gap running: forgetting it
+    /// changes nothing, and expired queues do not pile up in memory.
+    fn rested(&mut self, l: &Limits, now: Instant) -> bool {
+        let full = |b: &mut Bucket, rate: Rate| {
+            b.refill(rate, now);
+            b.tokens >= rate.burst
+        };
+        full(&mut self.sends, l.sends_per_queue)
+            & full(&mut self.parts, l.parts_per_queue)
+            & full(&mut self.publishes, l.publishes_per_queue)
+            & full(&mut self.claimed, l.claims_per_queue)
+            & full(&mut self.reports, l.reports_per_queue)
+            && self
+                .pushed
+                .is_none_or(|at| now.duration_since(at) >= PUSH_GAP)
     }
 }
 
@@ -333,7 +350,8 @@ impl Bucket {
 }
 
 /// Every 10 minutes: expire old envelopes and unused queues (ADR-005) and
-/// forget per-IP state that has fully recovered, so it does not grow forever.
+/// forget per-IP and per-queue state that has fully recovered, so it does
+/// not grow forever.
 async fn cleanup(shared: Arc<Shared>) {
     let mut tick = tokio::time::interval(Duration::from_secs(600));
     loop {
@@ -346,6 +364,7 @@ async fn cleanup(shared: Arc<Shared>) {
             b.refill(rate, now);
             b.tokens < rate.burst
         });
+        relay.mem.retain(|_, q| !q.rested(limits, now));
         // Queues read over a long-lived connection count as seen.
         let online: Vec<QueueId> = relay.online.keys().copied().collect();
         for q in &online {
@@ -947,6 +966,19 @@ async fn recv(ws: &mut WebSocket) -> Result<ClientFrame, ErrorCode> {
 mod tests {
     #![allow(clippy::unwrap_used)]
     use super::*;
+
+    #[test]
+    fn a_queue_at_rest_is_forgotten_and_a_busy_one_kept() {
+        let l = super::Limits::default();
+        let start = std::time::Instant::now();
+        let mut q = super::QueueMem::new(&l, start);
+        assert!(q.rested(&l, start));
+        assert!(q.sends.take(l.sends_per_queue, start));
+        assert!(!q.rested(&l, start));
+        assert!(q.rested(&l, start + std::time::Duration::from_secs(86_400)));
+        q.pushed = Some(start);
+        assert!(!q.rested(&l, start + std::time::Duration::from_secs(1)));
+    }
 
     #[test]
     fn journal_holds_only_time_and_text() {

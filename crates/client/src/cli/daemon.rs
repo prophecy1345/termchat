@@ -33,7 +33,8 @@ const MAX_CONNECTIONS: usize = 16;
 
 /// A request and where its answer lines go.
 enum Job {
-    Command(Value, mpsc::UnboundedSender<String>),
+    /// With the count of answers sent and not yet written to the socket.
+    Command(Value, mpsc::UnboundedSender<String>, Arc<AtomicUsize>),
     GroupReader(Value, mpsc::Sender<String>, oneshot::Sender<String>),
 }
 
@@ -57,7 +58,11 @@ struct Reader {
     follow: bool,
     until: Option<Instant>,
     got: usize,
+    /// It stopped reading: too much waits for its socket, and it goes.
+    stalled: bool,
     reply: mpsc::UnboundedSender<String>,
+    /// Records sent and not yet written to its socket.
+    backlog: Arc<AtomicUsize>,
 }
 
 fn ok(more: Value) -> String {
@@ -120,17 +125,17 @@ pub(super) async fn serve(e: &mut Engine, home: &Path) -> Result<(), Fail> {
                     Job::GroupReader(request, records, done) => {
                         groups::register(e, request, records, done, &mut group_readers);
                     }
-                    Job::Command(request, reply) if watch::is_request(&request) => {
+                    Job::Command(request, reply, _) if watch::is_request(&request) => {
                         watch::register(e, &request, reply, &mut watches);
                     }
-                    Job::Command(request, reply) if request["cmd"] == "ask" => {
+                    Job::Command(request, reply, _) if request["cmd"] == "ask" => {
                         approval::register(e, &request, reply, &mut approvals);
                     }
-                    Job::Command(request, reply) if paging::is_request(&request) => {
+                    Job::Command(request, reply, _) if paging::is_request(&request) => {
                         paging::register(e, &request, reply, &mut pages);
                     }
-                    Job::Command(request, reply) => {
-                        handle(e, request, reply, &mut pending, &mut readers);
+                    Job::Command(request, reply, backlog) => {
+                        handle(e, request, reply, backlog, &mut pending, &mut readers);
                     }
                 }
             }
@@ -211,9 +216,14 @@ async fn connection(stream: UnixStream, jobs: mpsc::Sender<Job>) {
             return;
         }
         let (reply, mut answers) = mpsc::unbounded_channel();
+        let backlog = Arc::new(AtomicUsize::new(0));
         let dedicated =
             watch::is_request(&request) || request["cmd"] == "ask" || request["cmd"] == "page";
-        if jobs.send(Job::Command(request, reply)).await.is_err() {
+        if jobs
+            .send(Job::Command(request, reply, Arc::clone(&backlog)))
+            .await
+            .is_err()
+        {
             return;
         }
         // Until the last answer, or the client goes away. A client that
@@ -228,6 +238,7 @@ async fn connection(stream: UnixStream, jobs: mpsc::Sender<Job>) {
                     if write.write_all(format!("{answer}\n").as_bytes()).await.is_err() {
                         return;
                     }
+                    let _ = backlog.try_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_sub(1));
                     if last {
                         break;
                     }
@@ -246,6 +257,7 @@ fn handle(
     e: &mut Engine,
     request: Value,
     reply: mpsc::UnboundedSender<String>,
+    backlog: Arc<AtomicUsize>,
     pending: &mut Vec<Pending>,
     readers: &mut Vec<Reader>,
 ) {
@@ -368,7 +380,9 @@ fn handle(
                 follow: request["follow"].as_bool().unwrap_or(false),
                 until,
                 got: 0,
+                stalled: false,
                 reply,
+                backlog,
             });
             return;
         }
@@ -377,6 +391,14 @@ fn handle(
             let id = request["id"].as_u64().and_then(|n| u32::try_from(n).ok());
             if let Some(m) = id.and_then(|id| e.file_row(i, id)) {
                 e.discard_file(i, m);
+            }
+            ok(json!({}))
+        }),
+        // Not written: offered to the next `recv` again.
+        "keep_file" => find(e, s("from")).map(|i| {
+            let id = request["id"].as_u64().and_then(|n| u32::try_from(n).ok());
+            if let Some(m) = id.and_then(|id| e.file_row(i, id)) {
+                e.edit(i, |c| c.messages[m].unfetched = true);
             }
             ok(json!({}))
         }),
@@ -449,12 +471,12 @@ fn progress(e: &mut Engine, pending: &mut Vec<Pending>, readers: &mut Vec<Reader
         if let Some(f) = bare.get_mut("_file") {
             f["data"] = Value::Null;
         }
-        for r in readers.iter_mut().filter(|r| wanted(r)) {
+        for r in readers.iter_mut().filter(|r| wanted(r) && !r.stalled) {
             let v = if r.files { &line } else { &bare };
-            let _ = r.reply.send(v.to_string());
-            r.got += 1;
+            hand(r, v.to_string());
         }
     }
+    readers.retain(|r| !r.stalled);
     readers.retain(|r| {
         let waiting = r.until.is_some_and(|u| r.got == 0 && now < u);
         if r.follow || waiting {
@@ -465,6 +487,24 @@ fn progress(e: &mut Engine, pending: &mut Vec<Pending>, readers: &mut Vec<Reader
     });
 }
 
+/// Records a reader may leave unread before it goes: far more than a queue
+/// holds at once, so a burst after a night offline still gets through.
+const MAX_BACKLOG: usize = 10_000;
+
+/// One record to reader `r`. A reader that stopped reading is told why and
+/// let go, as a group reader is: daemon memory stays bounded.
+fn hand(r: &mut Reader, record: String) {
+    if r.backlog.load(Ordering::Relaxed) >= MAX_BACKLOG {
+        let _ = r.reply.send(err(Fail(1, "recv reader is too slow".into())));
+        r.stalled = true;
+        return;
+    }
+    if r.reply.send(record).is_ok() {
+        r.backlog.fetch_add(1, Ordering::Relaxed);
+    }
+    r.got += 1;
+}
+
 /// The command side: through a running daemon, if one answers for this
 /// state folder. `None`: there is none, so the command runs by itself.
 pub(super) async fn ask(a: &Args, home: &Path) -> Option<Result<(), Fail>> {
@@ -472,12 +512,13 @@ pub(super) async fn ask(a: &Args, home: &Path) -> Option<Result<(), Fail>> {
     Some(talk(a, stream, home).await)
 }
 
-/// Tells the daemon a document is on disk, so it may let it go.
-async fn forget(home: &Path, from: &str, id: u32) -> Result<(), Fail> {
-    let gone = |why: std::io::Error| Fail(1, format!("saved, but the daemon keeps it: {why}"));
+/// Tells the daemon a document is on disk, so it may let it go; or, with
+/// `cmd` "keep_file", that it is not, so the next `recv` offers it again.
+async fn forget(home: &Path, cmd: &str, from: &str, id: u32) -> Result<(), Fail> {
+    let gone = |why: std::io::Error| Fail(1, format!("daemon: {why}"));
     let stream = UnixStream::connect(home.join(SOCKET)).await.map_err(gone)?;
     let (read, mut write) = stream.into_split();
-    let request = json!({ "cmd": "forget_file", "from": from, "id": id });
+    let request = json!({ "cmd": cmd, "from": from, "id": id });
     write
         .write_all(format!("{request}\n").as_bytes())
         .await
@@ -546,8 +587,21 @@ async fn talk(a: &Args, stream: UnixStream, home: &Path) -> Result<(), Fail> {
                 println!("watch ready");
             } else if a.group.is_some() || a.command == "groups" {
                 group::print(a, &v)?;
-            } else if let Some((from, id)) = print_record(a, v)? {
-                forget(home, &from, id).await?;
+            } else {
+                let from = v["fingerprint"].as_str().unwrap_or_default().to_string();
+                let file = v["_file"]["id"]
+                    .as_u64()
+                    .and_then(|n| u32::try_from(n).ok());
+                match print_record(a, v) {
+                    Ok(Some((from, id))) => forget(home, "forget_file", &from, id).await?,
+                    Ok(None) => {}
+                    Err(f) => {
+                        if let Some(id) = file {
+                            let _ = forget(home, "keep_file", &from, id).await;
+                        }
+                        return Err(f);
+                    }
+                }
             }
             continue;
         };
@@ -646,4 +700,42 @@ fn request(a: &Args) -> Result<Value, Fail> {
         }),
         _ => return fail(2, format!("wrong arguments for {}\n{USAGE}", a.command)),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_reader_that_stops_reading_is_told_and_let_go() {
+        let (reply, mut receive) = mpsc::unbounded_channel();
+        let mut r = Reader {
+            from: None,
+            files: false,
+            follow: true,
+            until: None,
+            got: 0,
+            stalled: false,
+            reply,
+            backlog: Arc::new(AtomicUsize::new(0)),
+        };
+        // A burst far past any channel buffer, read later: all of it gets through.
+        for n in 0..500 {
+            hand(&mut r, n.to_string());
+        }
+        assert!(!r.stalled);
+        r.backlog.store(0, Ordering::Relaxed);
+        for n in 0..MAX_BACKLOG + 10 {
+            if !r.stalled {
+                hand(&mut r, n.to_string());
+            }
+        }
+        assert!(r.stalled);
+        assert_eq!(r.got, 500 + MAX_BACKLOG);
+        let mut last = String::new();
+        while let Ok(line) = receive.try_recv() {
+            last = line;
+        }
+        assert!(last.contains("too slow"), "{last}");
+    }
 }

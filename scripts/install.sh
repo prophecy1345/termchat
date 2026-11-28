@@ -80,8 +80,18 @@ if [ "$name" = termchat-gui ]; then
     *apple-darwin)
         apps=${TERMCHAT_APP_DIR:-$HOME/Applications}
         mkdir -p "$apps"
-        rm -rf "$apps/termchat.app"
-        cp -R "$src/termchat.app" "$apps/"
+        # Copied beside the old one first: a failed copy leaves it working.
+        rm -rf "$apps/.termchat.app.new" "$apps/.termchat.app.old"
+        cp -R "$src/termchat.app" "$apps/.termchat.app.new"
+        if [ -e "$apps/termchat.app" ]; then
+            mv "$apps/termchat.app" "$apps/.termchat.app.old"
+        fi
+        if ! mv "$apps/.termchat.app.new" "$apps/termchat.app"; then
+            mv "$apps/.termchat.app.old" "$apps/termchat.app" 2>/dev/null
+            echo "termchat: could not install termchat.app; the old one stays" >&2
+            exit 1
+        fi
+        rm -rf "$apps/.termchat.app.old"
         echo "Installed termchat $tag to $apps/termchat.app"
         echo "Open it from Launchpad or Spotlight: termchat.app"
         ;;

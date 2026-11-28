@@ -738,10 +738,7 @@ async fn commands_go_through_a_running_daemon() {
     assert_eq!(code, Some(1), "{out}");
     assert!(out.contains("not saved"), "{out}");
 
-    // A document, saved through the daemon.
-    phone
-        .send_file(0, "notes.txt", b"all good".to_vec())
-        .unwrap();
+    // The same document again, once the folder can take it.
     let saved = dir.join("saved");
     std::fs::create_dir_all(&saved).unwrap();
     let save = [
@@ -752,6 +749,18 @@ async fn commands_go_through_a_running_daemon() {
         "--save-dir",
         saved.to_str().unwrap(),
     ];
+    let (code, out, err) = text(&termchat(&mut phone, &home, &save).await);
+    assert_eq!(code, Some(0), "{err}");
+    assert_eq!(
+        std::fs::read(saved.join("first.txt")).unwrap(),
+        b"kept",
+        "{out}"
+    );
+
+    // A document, saved through the daemon.
+    phone
+        .send_file(0, "notes.txt", b"all good".to_vec())
+        .unwrap();
     let (code, out, err) = text(&termchat(&mut phone, &home, &save).await);
     assert_eq!(code, Some(0), "{err}");
     assert!(out.contains("file saved"), "{out}");
