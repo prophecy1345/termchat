@@ -3,6 +3,32 @@
 Shown inside termchat.app: Ctrl+P, n in the terminal, Settings → What's new in
 the desktop app.
 
+## 0.40.0
+
+- Remind me: bring a message back later, in 10 minutes to a day. Remind
+  me in its menu on desktop and Android, m on a picked message in the
+  terminal. It waits over the input until you dismiss it, rings even in
+  a muted chat, and keeps no copy of the text: it goes with the message.
+  Android wakes for each reminder, locked or not.
+- Documents arrive much faster: the receiver saves once a second instead
+  of after every part, and tells the relay it has them only after that
+  save (ADR-047 amendment). A stop in between costs a second of parts
+  again, nothing more.
+- Turning on "no history" drops messages waiting to go later; before,
+  they were saved.
+- Messages waiting to go later are no longer lost if the app stops while
+  several are due.
+- `termchat recv --save-dir` that could not write a document offers it
+  again on the next run, also through the daemon.
+- The daemon lets go of a `recv --follow` reader that stopped reading,
+  instead of holding its messages in memory without end.
+- Long group histories: expired messages are pruned only when some
+  expire, and every app counts reactions once per screen.
+- Relay: per-queue limits are forgotten once at rest, so memory no longer
+  grows with every queue ever used.
+- The website dates a release as soon as it is public.
+- macOS install script: a failed upgrade keeps the installed app.
+
 ## 0.39.0
 
 - Contact icons: mark a contact, a group or Notes with one of 15 line

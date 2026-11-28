@@ -1,0 +1,1 @@
+Remind me: bring a message back later, from 10 minutes to a day; it rings even in a muted chat and keeps no copy of the text. Documents arrive much faster. Fixes for scheduled messages and long group histories.
