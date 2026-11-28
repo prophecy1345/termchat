@@ -8,7 +8,8 @@ use termchat_core::proto::{REACTIONS, Ref};
 use termchat_engine::data::{Contact, Group, Msg, Status};
 use termchat_engine::engine::{IntroAnswer, NoteFilter, PendingIntro, note_shown};
 use termchat_engine::engine::{
-    LATER, OLDER_APP, REACTION_NAMES, TIMERS, age, clean_text, later_in, next_timer, now, span,
+    LATER, OLDER_APP, REACTION_NAMES, TIMERS, age, clean_text, later_label, later_text, next_timer,
+    now, span,
 };
 use termchat_engine::icons::Icon;
 use termchat_engine::notify::{self, SOUND_GAP};
@@ -231,6 +232,8 @@ enum Act {
     Edit(usize),
     Delete(usize),
     React(usize, u8),
+    /// PLAN Q4: remind us of message `id` then (Unix seconds).
+    Remind(u64, u64),
     Copied(&'static str),
     /// Pick or unpick a message to delete on this device; starts picking.
     Pick(usize),
@@ -322,6 +325,10 @@ impl Chat {
                 Happened::Note(n) => self.status = n,
                 Happened::Notice(n) => self.dialog = Some(Dialog::Notice(n)),
                 Happened::GroupAlert { group } => self.group_alert(group, focused, sound),
+                Happened::Reminder { key, .. } => self.reminder(Some(key), None, focused, sound),
+                Happened::GroupReminder { group, .. } => {
+                    self.reminder(None, Some(group), focused, sound)
+                }
                 Happened::Wiped(n) => return Some(n),
                 Happened::WipeAnyway(why) => self.dialog = Some(Dialog::WipeAnyway(why)),
                 Happened::Invite(text) => {
@@ -381,6 +388,35 @@ impl Chat {
             key: [0; 32],
             group: Some(id),
             text: format!("new message · # {}", termchat_engine::clean(g.name())),
+            until: Instant::now() + TOAST_FOR,
+        });
+        self.ring(focused, sound);
+    }
+
+    /// PLAN Q4: a card and a sound for a reminder that came due, even in a
+    /// muted or open chat; the text waits in the chat, over the input.
+    fn reminder(&mut self, key: Option<Key>, group: Option<[u8; 16]>, focused: bool, sound: bool) {
+        let d = &self.engine.data;
+        let name = match (key, group) {
+            (Some(k), _) => self
+                .engine
+                .index(&k)
+                .map(|i| self.engine.name(&d.contacts[i])),
+            (_, Some(id)) => d
+                .groups
+                .iter()
+                .find(|g| g.id == id)
+                .map(|g| format!("# {}", termchat_engine::clean(g.name()))),
+            _ => None,
+        };
+        let Some(name) = name else { return };
+        if self.toasts.len() >= MAX_TOASTS {
+            self.toasts.remove(0);
+        }
+        self.toasts.push(Toast {
+            key: key.unwrap_or([0; 32]),
+            group,
+            text: format!("reminder · {name}"),
             until: Instant::now() + TOAST_FOR,
         });
         self.ring(focused, sound);
@@ -834,6 +870,7 @@ impl Chat {
                             filter: None,
                             msgs: &group.messages,
                             group: Some(group),
+                            reactions: group.reactions_by_message(),
                             me,
                             rich: true,
                             show_formatting,
@@ -993,6 +1030,7 @@ impl Chat {
                             filter: notes.then_some(&self.note_filter),
                             msgs: &self.engine.data.contacts[i].messages,
                             group: None,
+                            reactions: Default::default(),
                             me: self.engine.me(),
                             rich: self.engine.rich(i),
                             show_formatting,
@@ -1062,6 +1100,15 @@ impl Chat {
                 }
             }
             Act::Forward(n) => self.dialog = Some(Dialog::Forward(n)),
+            Act::Remind(id, when) => {
+                let done = match at {
+                    Open::Chat(i) => self.engine.remind(i, id, when),
+                    Open::Group(g) => self.engine.remind_group(g, id, when),
+                };
+                if let Err(e) = done {
+                    self.status = e;
+                }
+            }
             Act::Pick(n) => {
                 if let Some(r) = target(n) {
                     let picked = self.picked.get_or_insert_with(Vec::new);
@@ -1131,21 +1178,29 @@ impl Chat {
         }
     }
 
-    /// PLAN Q4: what waits to go later here, each with Cancel.
+    /// PLAN Q4: what waits to go later here, each with Cancel; a reminder
+    /// that came due, with Done.
     fn later_strip(&mut self, ui: &mut egui::Ui, p: &Pal, at: Open) {
-        let list = match at {
-            Open::Chat(i) => &self.engine.data.contacts[i].later,
-            Open::Group(g) => &self.engine.data.groups[g].later,
+        let (list, messages) = match at {
+            Open::Chat(i) => {
+                let c = &self.engine.data.contacts[i];
+                (&c.later, &c.messages)
+            }
+            Open::Group(g) => {
+                let g = &self.engine.data.groups[g];
+                (&g.later, &g.messages)
+            }
         };
         let mut cancel = None;
         for (n, l) in list.iter().enumerate() {
             ui.horizontal(|ui| {
-                if ui.small_button("Cancel").clicked() {
+                let label = if l.rung { "Done" } else { "Cancel" };
+                if ui.small_button(label).clicked() {
                     cancel = Some(n);
                 }
-                let first = clean_text(&l.text);
+                let first = clean_text(later_text(l, messages));
                 let first = first.lines().next().unwrap_or_default().to_string();
-                let line = format!("{}: {first}", later_in(l.at));
+                let line = format!("{}: {first}", later_label(l));
                 ui.add(egui::Label::new(RichText::new(line).monospace().color(p.dim)).truncate());
             });
         }
@@ -1347,7 +1402,7 @@ impl Chat {
                 let on = !self.engine.data.contacts[i].blocked;
                 self.engine.block(i, on);
             }
-            Some(Menu::NoHistory) => self.engine.edit(i, |c| c.no_history = !c.no_history),
+            Some(Menu::NoHistory) => self.engine.edit(i, |c| c.set_no_history(!c.no_history)),
             Some(Menu::Report) => {
                 if let Some(text) = self.engine.report_text(i) {
                     self.dialog = Some(Dialog::Report(text));
@@ -1758,6 +1813,8 @@ fn chat_menu(ui: &mut egui::Ui, c: &Contact, request: bool) -> Option<Menu> {
 struct View<'a> {
     msgs: &'a [Msg],
     group: Option<&'a Group>,
+    /// The group's reactions by message, gathered once per frame.
+    reactions: termchat_engine::data::Reactions,
     me: Key,
     /// The other side reads answers and reactions (ADR-025); always in a group.
     rich: bool,
@@ -1821,8 +1878,13 @@ fn messages(ui: &mut egui::Ui, p: &Pal, v: View) -> Option<Act> {
             last_author = None;
             continue;
         }
+        let theirs = m.id.and_then(|id| v.reactions.get(&id));
         let my_reaction = match v.group {
-            Some(g) => my_group_reaction(g, m, v.me),
+            Some(_) => theirs
+                .into_iter()
+                .flatten()
+                .find(|(k, _)| *k == v.me)
+                .map(|&(_, r)| r),
             None => m.my_reaction,
         };
         // In a group, who wrote it, over each run of their messages.
@@ -1957,6 +2019,18 @@ fn messages(ui: &mut egui::Ui, p: &Pal, v: View) -> Option<Act> {
                         act = Some(Act::Forward(n));
                         ui.close();
                     }
+                    if m.expires_at.is_none()
+                        && let Some(id) = m.id
+                    {
+                        ui.menu_button("Remind me", |ui| {
+                            for s in LATER {
+                                if ui.button(format!("In {}", span(s))).clicked() {
+                                    act = Some(Act::Remind(id, now() + s));
+                                    ui.close();
+                                }
+                            }
+                        });
+                    }
                     if m.mine && m.file.is_none() && ui.button("Edit").clicked() {
                         act = Some(Act::Edit(n));
                         ui.close();
@@ -2037,9 +2111,9 @@ fn messages(ui: &mut egui::Ui, p: &Pal, v: View) -> Option<Act> {
                     crate::sprites::icon(ui, icon, 1.0, tint).on_hover_text(hint);
                 }
                 // In a group: each reaction once, how many, and who on hover.
-                if let (Some(g), Some(id)) = (v.group, m.id) {
+                if let (Some(g), Some(list)) = (v.group, theirs) {
                     let mut counts: Vec<(u8, Vec<String>)> = Vec::new();
-                    for (k, r) in g.reactions_to(id) {
+                    for &(k, r) in list {
                         let who = match k == v.me {
                             true => "you".to_string(),
                             false => termchat_engine::clean(g.name_of(&k).unwrap_or("someone")),

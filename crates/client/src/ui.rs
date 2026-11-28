@@ -50,6 +50,7 @@ Ctrl+G       save the newest received file
 Ctrl+S       search this chat (on this device only)
 Shift+Up     pick a message (or Ctrl+N): Enter answer, e edit, d delete,
              c copy text, l copy a link address, f forward, 1-7 react,
+             m remind me,
              Space mark, x delete marked here;
              Esc back to typing
 Ctrl+P       menu: backup, password, duress, Tor, theme, mouse, wipe,
@@ -777,6 +778,8 @@ fn chat_pane(
         (None, Some(g)) => &g.messages,
         _ => &[],
     };
+    // Gathered once: a long history would scan every reaction per message.
+    let reactions = group.map(|g| g.reactions_by_message()).unwrap_or_default();
     let author = |msg: &crate::data::Msg| match (group, msg.author) {
         (Some(g), Some(who)) => g.name_of(&who).map_or_else(|| "someone".into(), clean),
         _ => them.clone(),
@@ -913,9 +916,9 @@ fn chat_pane(
             _ => {}
         }
         // In a group: each reaction once, with how many chose it.
-        if let (Some(g), Some(id)) = (group, msg.id) {
+        if let Some(list) = msg.id.and_then(|id| reactions.get(&id)) {
             let mut counts: Vec<(u8, usize)> = Vec::new();
-            for (_, r) in g.reactions_to(id) {
+            for &(_, r) in list {
                 match counts.iter_mut().find(|(x, _)| *x == r) {
                     Some((_, n)) => *n += 1,
                     None => counts.push((r, 1)),
@@ -984,12 +987,14 @@ fn chat_pane(
         // Only one's own messages can be edited or deleted.
         let hint = match msgs.get(at).is_some_and(|p| p.mine) {
             _ if in_notes => {
-                " c copy · l link · e edit · d delete · s star · f forward · space mark · x delete here · esc "
+                " c copy · l link · e edit · d delete · s star · f forward · m remind · space mark · x delete here · esc "
             }
             true => {
-                " c copy · l link · ↵ answer · e edit · d delete · 1–7 react · space mark · x delete here · esc "
+                " c copy · l link · ↵ answer · e edit · d delete · 1–7 react · m remind · space mark · x delete here · esc "
             }
-            false => " c copy · l link · ↵ answer · 1–7 react · space mark · x delete here · esc ",
+            false => {
+                " c copy · l link · ↵ answer · 1–7 react · m remind · space mark · x delete here · esc "
+            }
         };
         let hint = Span::styled(hint, Style::new().bg(t.panel_bg).fg(t.accent));
         let row = Rect::new(pane.x, pane.bottom().saturating_sub(1), pane.width, 1);
@@ -1518,6 +1523,14 @@ fn popup_pane(
                 false => menu_rows(t, &items, *at, 60),
             };
             let body = window(f, t, h, "send later", lines, close, 64, false);
+            for (i, (c, _)) in items.iter().enumerate() {
+                click_row(h, body, i, key(KeyCode::Char(*c)));
+            }
+        }
+        Popup::Remind { row, .. } => {
+            let items = crate::app::remind_rows();
+            let lines = menu_rows(t, &items, *row, 44);
+            let body = window(f, t, h, "remind me", lines, close, 48, false);
             for (i, (c, _)) in items.iter().enumerate() {
                 click_row(h, body, i, key(KeyCode::Char(*c)));
             }

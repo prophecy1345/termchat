@@ -101,6 +101,15 @@ pub fn later_in(at: u64) -> String {
     format!("in {}", span(at.saturating_sub(now()).max(60)))
 }
 
+/// How a listed item reads (PLAN Q4): "in 2h", "remind in 2h", "reminder".
+pub fn later_label(l: &data::Later) -> String {
+    match (l.remind, l.rung) {
+        (true, true) => "reminder".into(),
+        (true, false) => format!("remind {}", later_in(l.at)),
+        _ => later_in(l.at),
+    }
+}
+
 pub fn next_timer(now: Option<u32>) -> Option<u32> {
     let at = TIMERS.iter().position(|t| *t == now).unwrap_or(0);
     TIMERS[(at + 1) % TIMERS.len()]
@@ -237,6 +246,13 @@ pub enum Happened {
     /// A new message in a group (ADR-027).
     GroupAlert {
         group: termchat_core::proto::GroupId,
+    },
+    /// PLAN Q4: a reminder of ours in chat `key` came due, muted or not;
+    /// `at`: when it was due (the latest, if several).
+    Reminder { key: Ed25519Key, at: u64 },
+    GroupReminder {
+        group: termchat_core::proto::GroupId,
+        at: u64,
     },
 }
 
@@ -469,7 +485,65 @@ fn later(text: &str, at: u64) -> Result<data::Later, String> {
     Ok(data::Later {
         at,
         text: text.to_string(),
+        ..Default::default()
     })
+}
+
+/// A reminder at `at` of the message called `id` in `messages` (PLAN Q4).
+/// It keeps no copy of the text, and goes with the message: not of a
+/// disappearing one, whose timer it would outlive.
+fn reminder(messages: &[Msg], id: u64, at: u64) -> Result<data::Later, String> {
+    let m = find(messages, id).ok_or("no such message")?;
+    if m.expires_at.is_some() {
+        return Err("a disappearing message is kept for no reminder".into());
+    }
+    if at <= now() {
+        return Err("pick a time from now on".into());
+    }
+    Ok(data::Later {
+        at,
+        remind: true,
+        of: Some(id),
+        ..Default::default()
+    })
+}
+
+/// Message `id`, if it is still here. Ids are random u64s chosen by each
+/// author; two alike in one chat are not expected.
+fn find(messages: &[Msg], id: u64) -> Option<&Msg> {
+    messages.iter().find(|m| m.id == Some(id) && !m.deleted)
+}
+
+/// What a listed item says: the text to send, or the reminded message's.
+pub fn later_text<'a>(l: &'a data::Later, messages: &'a [Msg]) -> &'a str {
+    match l.of {
+        Some(id) => find(messages, id).map_or("", |m| m.text.as_str()),
+        None => &l.text,
+    }
+}
+
+fn queue(list: &mut Vec<data::Later>, l: data::Later) {
+    list.push(l);
+    list.sort_by_key(|l| l.at);
+}
+
+/// Reminders in `list` at `t`: one whose message is gone (deleted, expired,
+/// history cleared) goes; one that came due is marked rung. When the
+/// latest of those was due, if any.
+fn ring_due(list: &mut Vec<data::Later>, messages: &[Msg], t: u64) -> Option<u64> {
+    list.retain(|l| l.of.is_none_or(|id| find(messages, id).is_some()));
+    let mut rang = None;
+    for l in list.iter_mut().filter(|l| l.remind && !l.rung && l.at <= t) {
+        l.rung = true;
+        rang = rang.max(Some(l.at));
+    }
+    rang
+}
+
+/// The next message in `list` due at `t`, taken out.
+fn next_due(list: &mut Vec<data::Later>, t: u64) -> Option<data::Later> {
+    let n = list.iter().position(|l| !l.remind && l.at <= t)?;
+    Some(list.remove(n))
 }
 
 /// PLAN Q3: whether `text` says `@nickname`, any case, as a whole name
@@ -2771,9 +2845,12 @@ impl Engine {
         for g in &mut self.data.groups {
             let before = g.messages.len();
             g.messages.retain(|m| m.expires_at.is_none_or(|e| e > t));
-            let ids: Vec<u64> = g.messages.iter().filter_map(|m| m.id).collect();
-            g.reactions.retain(|(id, _, _)| ids.contains(id));
-            changed |= g.messages.len() != before;
+            // Only when some went: a long history is scanned on every tick otherwise.
+            if g.messages.len() != before {
+                let ids: BTreeSet<u64> = g.messages.iter().filter_map(|m| m.id).collect();
+                g.reactions.retain(|(id, _, _)| ids.contains(id));
+                changed = true;
+            }
         }
         changed |= self.expire_offers();
         changed |= self.expire_intros();
@@ -3061,9 +3138,7 @@ impl Engine {
             return Err("a chat without history keeps nothing for later".into());
         }
         let later = later(text, at)?;
-        let list = &mut self.data.contacts[i].later;
-        list.push(later);
-        list.sort_by_key(|l| l.at);
+        queue(&mut self.data.contacts[i].later, later);
         self.persist();
         Ok(())
     }
@@ -3071,11 +3146,50 @@ impl Engine {
     /// As `send_later`, for group `g`.
     pub fn send_group_later(&mut self, g: usize, text: &str, at: u64) -> Result<(), String> {
         let later = later(text, at)?;
-        let list = &mut self.data.groups.get_mut(g).ok_or("no such group")?.later;
-        list.push(later);
-        list.sort_by_key(|l| l.at);
+        queue(
+            &mut self.data.groups.get_mut(g).ok_or("no such group")?.later,
+            later,
+        );
         self.persist();
         Ok(())
+    }
+
+    /// Reminds us of message `id` of chat `i` at `at` (PLAN Q4): listed
+    /// with what waits to go later, kept only here, never sent.
+    pub fn remind(&mut self, i: usize, id: u64, at: u64) -> Result<(), String> {
+        let c = self.data.contacts.get(i).ok_or("no such chat")?;
+        if c.no_history {
+            return Err("a chat without history keeps nothing for later".into());
+        }
+        let l = reminder(&c.messages, id, at)?;
+        queue(&mut self.data.contacts[i].later, l);
+        self.persist();
+        Ok(())
+    }
+
+    /// As `remind`, in group `g`.
+    pub fn remind_group(&mut self, g: usize, id: u64, at: u64) -> Result<(), String> {
+        let group = self.data.groups.get_mut(g).ok_or("no such group")?;
+        let l = reminder(&group.messages, id, at)?;
+        queue(&mut group.later, l);
+        self.persist();
+        Ok(())
+    }
+
+    /// When the reminders not pointed out yet come due, soonest first, in
+    /// every chat and group: the alarms of an app frozen in the background
+    /// (Android).
+    pub fn reminders(&self) -> Vec<u64> {
+        let contacts = self.data.contacts.iter().map(|c| &c.later);
+        let groups = self.data.groups.iter().map(|g| &g.later);
+        let mut at: Vec<u64> = contacts
+            .chain(groups)
+            .flatten()
+            .filter(|l| l.remind && !l.rung)
+            .map(|l| l.at)
+            .collect();
+        at.sort_unstable();
+        at
     }
 
     /// Drops message `n` waiting to go later in chat `i`.
@@ -3095,28 +3209,42 @@ impl Engine {
     }
 
     /// What waits to go later and is due: sent now, in order. One that
-    /// cannot go (a blocked chat, a group left) is dropped with a note.
-    fn send_due(&mut self) {
+    /// cannot go (a blocked chat, a group left) is dropped with a note. A
+    /// reminder that came due is pointed out once. Call it again whenever.
+    pub fn send_due(&mut self) {
         let t = now();
+        // Rung reminders, and dropped messages that could not go, are saved here.
+        let mut dirty = false;
         for i in 0..self.data.contacts.len() {
-            while self.data.contacts[i]
-                .later
-                .first()
-                .is_some_and(|l| l.at <= t)
-            {
-                let l = self.data.contacts[i].later.remove(0);
+            let c = &mut self.data.contacts[i];
+            if let Some(at) = ring_due(&mut c.later, &c.messages, t) {
+                dirty = true;
+                self.happened.push(Happened::Reminder { key: c.key, at });
+            }
+            // One at a time: each send saves its removal with its outbox entry.
+            while let Some(l) = next_due(&mut self.data.contacts[i].later, t) {
                 if let Err(e) = self.send(i, &l.text) {
                     self.note(format!("a message for later was not sent: {e}"));
+                    dirty = true;
                 }
             }
         }
         for g in 0..self.data.groups.len() {
-            while self.data.groups[g].later.first().is_some_and(|l| l.at <= t) {
-                let l = self.data.groups[g].later.remove(0);
+            let group = &mut self.data.groups[g];
+            if let Some(at) = ring_due(&mut group.later, &group.messages, t) {
+                dirty = true;
+                let group = group.id;
+                self.happened.push(Happened::GroupReminder { group, at });
+            }
+            while let Some(l) = next_due(&mut self.data.groups[g].later, t) {
                 if let Err(e) = self.send_group(g, &l.text) {
                     self.note(format!("a message for later was not sent: {e}"));
+                    dirty = true;
                 }
             }
+        }
+        if dirty {
+            self.persist();
         }
     }
 
@@ -4267,6 +4395,62 @@ mod tests {
         e.cancel_later(i, 0).unwrap();
         assert!(e.data.contacts[i].later.is_empty() && e.cancel_later(i, 0).is_err());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn a_reminder_rings_once_stays_listed_and_goes_with_its_message() {
+        let (mut e, dir) = offline("remind");
+        let i = e.index(&NOTES_KEY).unwrap();
+        e.send(i, "call the bank").unwrap();
+        e.send(i, "fades").unwrap();
+        let id = |e: &Engine, n: usize| e.data.contacts[i].messages[n].id.unwrap();
+        let last = e.data.contacts[i].messages.len() - 1;
+        e.data.contacts[i].messages[last].expires_at = Some(now() + 60);
+        assert!(e.remind(i, id(&e, last), now() + 60).is_err());
+        assert!(e.remind(i, id(&e, last - 1), now() - 1).is_err());
+        e.remind(i, id(&e, last - 1), now() + 3_600).unwrap();
+        // No copy of the text: it is read from the message.
+        let l = &e.data.contacts[i].later[0];
+        assert!(l.text.is_empty());
+        assert_eq!(later_text(l, &e.data.contacts[i].messages), "call the bank");
+        let sent = e.data.contacts[i].messages.len();
+        assert_eq!(e.reminders(), [e.data.contacts[i].later[0].at]);
+        e.happened.clear();
+        e.send_due();
+        assert!(e.happened.is_empty());
+        e.data.contacts[i].later[0].at = now();
+        e.send_due();
+        e.send_due();
+        let rang = e.happened.iter();
+        assert_eq!(
+            rang.filter(|h| matches!(h, Happened::Reminder { .. }))
+                .count(),
+            1
+        );
+        // Never sent, still listed until dismissed, and nothing to wake for.
+        assert_eq!(e.data.contacts[i].messages.len(), sent);
+        assert!(e.data.contacts[i].later[0].rung);
+        assert!(e.reminders().is_empty());
+        e.data.contacts[i].messages[last - 1].wipe();
+        e.send_due();
+        assert!(e.data.contacts[i].later.is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn due_messages_leave_the_list_one_at_a_time() {
+        let at = |at, remind| data::Later {
+            at,
+            text: format!("{at}"),
+            remind,
+            ..Default::default()
+        };
+        let mut list = vec![at(1, true), at(2, false), at(3, false), at(9, false)];
+        // Each send saves its own removal: the second waits in the list meanwhile.
+        assert_eq!(next_due(&mut list, 5).map(|l| l.at), Some(2));
+        assert_eq!(list.iter().map(|l| l.at).collect::<Vec<_>>(), [1, 3, 9]);
+        assert_eq!(next_due(&mut list, 5).map(|l| l.at), Some(3));
+        assert!(next_due(&mut list, 5).is_none());
     }
 
     #[tokio::test]

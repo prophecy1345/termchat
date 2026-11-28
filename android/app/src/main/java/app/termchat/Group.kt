@@ -45,6 +45,7 @@ fun Group(m: Model, index: UInt) {
     }
     var unsend by remember(index) { mutableStateOf<UInt?>(null) }
     var forwarding by remember(index) { mutableStateOf<UInt?>(null) }
+    var reminding by remember(index) { mutableStateOf<ULong?>(null) }
     // Messages picked to delete on this device; `null`: not picking.
     var picked by remember(index) { mutableStateOf<Set<Picked>?>(null) }
     DisposableEffect(index) {
@@ -106,6 +107,7 @@ fun Group(m: Model, index: UInt) {
                         "delete" -> unsend = at
                         "copy" -> copySensitive(context, msg.text)
                         "forward" -> forwarding = at
+                        "remind" -> reminding = msg.id
                         "pick" -> msg.id?.let { id ->
                             val p = Picked(id, msg.mine)
                             val now = picked.orEmpty()
@@ -174,16 +176,11 @@ fun Group(m: Model, index: UInt) {
                         }
                     }.onSuccess { a.setGroupDraft(index, ""); text = TextFieldValue(); compose = null; m.note = ""; m.changed() }.onFailure(fail)
                 }
-                DropdownMenu(later, { later = false }, containerColor = Tc.surface) {
-                    LATER.forEach { s ->
-                        DropdownMenuItem({ Text("Send in ${laterSpan(s)}", style = Tc.mono) }, {
-                            later = false
-                            runCatching { a.sendGroupLater(index, text.text, (System.currentTimeMillis() / 1000 + s).toULong()) }
-                                .onSuccess { a.setGroupDraft(index, ""); text = TextFieldValue(); m.note = "" }
-                                .onFailure(fail)
-                            m.changed()
-                        })
-                    }
+                LaterMenu(later, { later = false }) { at ->
+                    runCatching { a.sendGroupLater(index, text.text, at) }
+                        .onSuccess { a.setGroupDraft(index, ""); text = TextFieldValue(); m.note = "" }
+                        .onFailure(fail)
+                    m.changed()
                 }
             }
         }
@@ -230,6 +227,7 @@ fun Group(m: Model, index: UInt) {
         }
     }
     forwarding?.let { at -> ForwardTo(m, app.termchat.engine.Place.Group(index), at) { forwarding = null } }
+    reminding?.let { id -> RemindIn(m, app.termchat.engine.Place.Group(index), id) { reminding = null } }
     unsend?.let { at ->
         Confirm(m, "Delete the message?", "It goes for everyone in the group. A copy or screenshot someone made stays.", "Delete", { unsend = null }) {
             runCatching { a.deleteGroupMessage(index, at) }.onFailure(fail)

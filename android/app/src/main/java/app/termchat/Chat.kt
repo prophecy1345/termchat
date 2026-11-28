@@ -108,6 +108,7 @@ fun Chat(m: Model, index: UInt, ask: String? = null) {
     }
     var unsend by remember(index) { mutableStateOf<UInt?>(null) }
     var forwarding by remember(index) { mutableStateOf<UInt?>(null) }
+    var reminding by remember(index) { mutableStateOf<ULong?>(null) }
     // Messages picked to delete on this device, by id and side; `null`: not picking.
     var picked by remember(index) { mutableStateOf<Set<Picked>?>(null) }
     // Search runs here, over what is already on the phone; `null` is off.
@@ -214,6 +215,7 @@ fun Chat(m: Model, index: UInt, ask: String? = null) {
                         "delete" -> unsend = at
                         "copy" -> copySensitive(context, msg.text)
                         "forward" -> forwarding = at
+                        "remind" -> reminding = msg.id
                         "pick" -> msg.id?.let { id ->
                             val p = Picked(id, msg.mine)
                             val now = picked.orEmpty()
@@ -372,16 +374,11 @@ fun Chat(m: Model, index: UInt, ask: String? = null) {
                         .onSuccess { a.setDraft(index, ""); text = TextFieldValue(); compose = null; m.note = ""; m.changed() }
                         .onFailure { m.note = it.message ?: "$it" }
                 }
-                DropdownMenu(later, { later = false }, containerColor = Tc.surface) {
-                    LATER.forEach { s ->
-                        DropdownMenuItem({ Text("Send in ${laterSpan(s)}", style = Tc.mono) }, {
-                            later = false
-                            runCatching { a.sendLater(index, text.text, (System.currentTimeMillis() / 1000 + s).toULong()) }
-                                .onSuccess { a.setDraft(index, ""); text = TextFieldValue(); m.note = "" }
-                                .onFailure { m.note = it.message ?: "$it" }
-                            m.changed()
-                        })
-                    }
+                LaterMenu(later, { later = false }) { at ->
+                    runCatching { a.sendLater(index, text.text, at) }
+                        .onSuccess { a.setDraft(index, ""); text = TextFieldValue(); m.note = "" }
+                        .onFailure { m.note = it.message ?: "$it" }
+                    m.changed()
                 }
             }
         }
@@ -400,6 +397,7 @@ fun Chat(m: Model, index: UInt, ask: String? = null) {
         else -> ContactDialog(m, c, d) { dialog = null }
     }
     forwarding?.let { at -> ForwardTo(m, Place.Chat(index), at) { forwarding = null } }
+    reminding?.let { id -> RemindIn(m, Place.Chat(index), id) { reminding = null } }
     unsend?.let { at ->
         AlertDialog(
             onDismissRequest = { unsend = null },
@@ -610,6 +608,7 @@ internal fun Bubble(msg: MessageView, rich: Boolean, act: (String) -> Unit, grou
                 star?.let { go -> if (msg.mine && !msg.deleted) DropdownMenuItem({ Text(if (msg.myReaction != null) "Unstar" else "Star", style = Tc.mono) }, { menu = false; go() }) }
                 if (msg.fileName == null) item("Copy", "copy")
                 if (msg.forwardable) item("Forward", "forward")
+                if (msg.remindable && msg.id != null) item("Remind me", "remind")
                 if (rich && msg.pointable && msg.mine) {
                     item("Edit", "edit")
                     item(if (group) "Delete for everyone" else if (star != null) "Delete" else "Delete for both", "delete")
@@ -803,6 +802,32 @@ internal fun ForwardTo(m: Model, from: Place, at: UInt, done: () -> Unit) {
                 }
                 items(a.groups().filter { !it.left }) { g ->
                     Text("# ${g.name}", style = Tc.mono, modifier = Modifier.fillMaxWidth().clickable { send(Place.Group(g.index)) }.padding(vertical = 10.dp))
+                }
+            }
+        },
+        confirmButton = { Flat("Cancel", color = Tc.dim) { done() } },
+    )
+}
+
+/** PLAN Q4: when to remind us of message [id]; kept only on this phone. */
+@Composable
+internal fun RemindIn(m: Model, place: Place, id: ULong, done: () -> Unit) {
+    val a = m.account ?: return done()
+    AlertDialog(
+        onDismissRequest = done,
+        containerColor = Tc.surface,
+        shape = corner,
+        title = { Text("Remind me in", style = Tc.name) },
+        text = {
+            Column {
+                LATER.forEach { s ->
+                    Text(laterSpan(s), style = Tc.mono, modifier = Modifier.fillMaxWidth().clickable {
+                        runCatching { a.remind(place, id, (System.currentTimeMillis() / 1000 + s).toULong()) }
+                            .onSuccess { m.note = if (m.notify) "reminder in ${laterSpan(s)}" else "reminder in ${laterSpan(s)}; notifications are off" }
+                            .onFailure { m.note = it.message ?: "$it" }
+                        m.changed()
+                        done()
+                    }.padding(vertical = 10.dp))
                 }
             }
         },

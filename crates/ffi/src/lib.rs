@@ -66,6 +66,9 @@ pub enum Event {
     Invite { text: String },
     /// A new message in group `index` (ADR-027).
     GroupAlert { index: Option<u32> },
+    /// PLAN Q4: a reminder came due there, muted or not; `at`: when it was
+    /// due, so one already pointed out while locked is not again.
+    Reminder { place: Option<Place>, at: u64 },
 }
 
 #[uniffi::export(with_foreign)]
@@ -181,14 +184,19 @@ pub enum Place {
 pub struct LaterView {
     pub at: u64,
     pub text: String,
+    /// A reminder of a message, never sent; `rung` once it came due.
+    pub remind: bool,
+    pub rung: bool,
 }
 
-fn views(later: &[termchat_engine::data::Later]) -> Vec<LaterView> {
+fn views(later: &[termchat_engine::data::Later], messages: &[Msg]) -> Vec<LaterView> {
     later
         .iter()
         .map(|l| LaterView {
             at: l.at,
-            text: l.text.clone(),
+            text: termchat_engine::engine::later_text(l, messages).to_string(),
+            remind: l.remind,
+            rung: l.rung,
         })
         .collect()
 }
@@ -237,6 +245,8 @@ pub struct MessageView {
     pub read: bool,
     /// Its text, or a received document still here, can go to another chat.
     pub forwardable: bool,
+    /// PLAN Q4: it can carry a reminder: not deleted, not disappearing.
+    pub remindable: bool,
     pub edited: bool,
     pub deleted: bool,
     /// The source of the reply preview, or a note that the message is gone.
@@ -344,6 +354,37 @@ pub fn reactions() -> Vec<Reaction> {
             slot: termchat_engine::reactions::COLOURS[usize::from(r)] as u32,
         })
         .collect()
+}
+
+/// PLAN Q4: what a locked Android app does when its reminder alarm goes off.
+#[derive(uniffi::Record, Debug, PartialEq)]
+pub struct LockedAlarm {
+    /// Say "Reminder" now.
+    pub ring: bool,
+    /// The latest reminder already said: the engine does not ring it again
+    /// at the unlock.
+    pub rung_until: u64,
+    /// What still waits, soonest first: the next alarm is the first.
+    pub later: Vec<u64>,
+}
+
+/// `saved`: the reminders' times (Unix seconds), soonest first, as kept for
+/// a locked app; `rung_until`: the latest one said so far.
+#[uniffi::export]
+pub fn locked_alarm(saved: Vec<u64>, rung_until: u64, now: u64) -> LockedAlarm {
+    let (due, later): (Vec<u64>, Vec<u64>) = saved.into_iter().partition(|&t| t <= now);
+    LockedAlarm {
+        ring: !due.is_empty(),
+        rung_until: due.into_iter().max().unwrap_or(0).max(rung_until),
+        later,
+    }
+}
+
+/// Whether a reminder due at `at`, rung by the engine, is still to be said:
+/// one said while the app was locked is not said again.
+#[uniffi::export]
+pub fn reminder_unsaid(at: u64, rung_until: u64) -> bool {
+    at > rung_until
 }
 
 /// One of the apps' icons (engine `icons`): lit pixels as x, y pairs in an
@@ -593,12 +634,17 @@ impl Account {
 }
 
 /// One message for the app; `group` when it is a group's (ADR-027).
-fn msg_view(m: &Msg, all: &[Msg], group: Option<&Group>, me: Ed25519Key) -> MessageView {
+fn msg_view(
+    m: &Msg,
+    all: &[Msg],
+    group: Option<(&Group, &termchat_engine::data::Reactions)>,
+    me: Ed25519Key,
+) -> MessageView {
     let mut counts: Vec<ReactionCount> = Vec::new();
     let mut my_reaction = m.my_reaction;
-    if let (Some(g), Some(id)) = (group, m.id) {
+    if let (Some((g, reactions)), Some(id)) = (group, m.id) {
         my_reaction = None;
-        for (k, r) in g.reactions_to(id) {
+        for &(k, r) in reactions.get(&id).into_iter().flatten() {
             let who = match k == me {
                 true => {
                     my_reaction = Some(r);
@@ -651,6 +697,7 @@ fn msg_view(m: &Msg, all: &[Msg], group: Option<&Group>, me: Ed25519Key) -> Mess
         delivered: m.delivered,
         read: m.read,
         forwardable: m.forwardable().is_some(),
+        remindable: !m.deleted && m.expires_at.is_none(),
         edited: m.edited,
         deleted: m.deleted,
         quote: m.reply_to.map(|_| {
@@ -667,7 +714,7 @@ fn msg_view(m: &Msg, all: &[Msg], group: Option<&Group>, me: Ed25519Key) -> Mess
         },
         my_reaction,
         author: match (group, m.author) {
-            (Some(g), Some(k)) if !m.mine => {
+            (Some((g, _)), Some(k)) if !m.mine => {
                 Some(engine::clean(g.name_of(&k).unwrap_or("someone")))
             }
             _ => None,
@@ -698,6 +745,19 @@ fn event(e: &Engine, h: Happened) -> Event {
                 .iter()
                 .position(|g| g.id == group)
                 .map(|g| g as u32),
+        },
+        Happened::Reminder { key, at } => Event::Reminder {
+            place: e.index(&key).map(|i| Place::Chat { index: i as u32 }),
+            at,
+        },
+        Happened::GroupReminder { group, at } => Event::Reminder {
+            at,
+            place: e
+                .data
+                .groups
+                .iter()
+                .position(|g| g.id == group)
+                .map(|g| Place::Group { index: g as u32 }),
         },
     }
 }
@@ -954,9 +1014,10 @@ impl Account {
         self.with_group(group, |e, g| {
             let x = &e.data.groups[g];
             let me = e.me();
+            let reactions = x.reactions_by_message();
             x.messages
                 .iter()
-                .map(|m| msg_view(m, &x.messages, Some(x), me))
+                .map(|m| msg_view(m, &x.messages, Some((x, &reactions)), me))
                 .collect()
         })
     }
@@ -1197,15 +1258,43 @@ impl Account {
         Ok(self.with_group(group, |e, g| e.send_group_later(g, &text, at))??)
     }
 
+    /// PLAN Q4: remind us of message `msg` (its `MessageView` id) there at
+    /// `at` (Unix seconds).
+    pub fn remind(&self, place: Place, msg: u64, at: u64) -> Result<()> {
+        Ok(match place {
+            Place::Chat { index } => self.with(index, |e, i| e.remind(i, msg, at))?,
+            Place::Group { index } => self.with_group(index, |e, g| e.remind_group(g, msg, at))?,
+        }?)
+    }
+
+    /// When the reminders not pointed out yet come due, soonest first: the
+    /// alarms that wake an app frozen in the background.
+    pub fn reminders(&self) -> Vec<u64> {
+        self.lock().reminders()
+    }
+
+    /// Sends what is due and points out reminders now, without waiting for
+    /// the next tick: the alarm's moment may be short.
+    pub fn due(&self) {
+        let _rt = runtime().enter();
+        self.lock().send_due();
+    }
+
     /// What waits to go later in chat `index`, soonest first.
     pub fn later(&self, index: u32) -> Vec<LaterView> {
-        self.with(index, |e, i| views(&e.data.contacts[i].later))
-            .unwrap_or_default()
+        self.with(index, |e, i| {
+            let c = &e.data.contacts[i];
+            views(&c.later, &c.messages)
+        })
+        .unwrap_or_default()
     }
 
     pub fn group_later(&self, group: u32) -> Vec<LaterView> {
-        self.with_group(group, |e, g| views(&e.data.groups[g].later))
-            .unwrap_or_default()
+        self.with_group(group, |e, g| {
+            let group = &e.data.groups[g];
+            views(&group.later, &group.messages)
+        })
+        .unwrap_or_default()
     }
 
     /// Drops message `n` of `later(index)`.
@@ -1523,7 +1612,7 @@ impl Account {
     }
 
     pub fn set_no_history(&self, index: u32, on: bool) -> Result<()> {
-        self.with(index, |e, i| e.edit(i, |c| c.no_history = on))
+        self.with(index, |e, i| e.edit(i, |c| c.set_no_history(on)))
     }
 
     /// ADR-037: what the safety-number QR code holds.
@@ -1670,6 +1759,28 @@ mod tests {
     impl Listener for Quiet {
         fn on_event(&self, _: Event) {}
         fn on_change(&self) {}
+    }
+
+    #[test]
+    fn a_locked_alarm_says_each_reminder_once() {
+        let first = locked_alarm(vec![100, 200, 300], 0, 150);
+        assert_eq!(
+            first,
+            LockedAlarm {
+                ring: true,
+                rung_until: 100,
+                later: vec![200, 300]
+            }
+        );
+        // The next alarm, for 200, comes a little late.
+        let second = locked_alarm(first.later, first.rung_until, 260);
+        assert!(second.ring && second.rung_until == 200 && second.later == [300]);
+        // Woken early: nothing to say, nothing forgotten.
+        let early = locked_alarm(second.later.clone(), second.rung_until, 290);
+        assert!(!early.ring && early.rung_until == 200 && early.later == [300]);
+        // At the unlock the engine rings 100 and 200 again: said already; 300 not.
+        assert!(!reminder_unsaid(200, early.rung_until));
+        assert!(reminder_unsaid(300, early.rung_until));
     }
 
     #[test]

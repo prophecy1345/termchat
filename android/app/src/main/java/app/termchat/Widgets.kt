@@ -162,20 +162,38 @@ internal fun laterAt(context: android.content.Context, at: ULong): String {
     return android.text.format.DateUtils.formatDateTime(context, ms, flags)
 }
 
-/** PLAN Q4: the messages waiting to go later, each with a cross to cancel. */
+/** PLAN Q4: when the typed text goes; [pick] gets the Unix seconds. */
+@Composable
+internal fun LaterMenu(open: Boolean, close: () -> Unit, pick: (ULong) -> Unit) {
+    androidx.compose.material3.DropdownMenu(open, close, containerColor = Tc.surface) {
+        LATER.forEach { s ->
+            androidx.compose.material3.DropdownMenuItem({ Text("Send in ${laterSpan(s)}", style = Tc.mono) }, {
+                close()
+                pick((System.currentTimeMillis() / 1000 + s).toULong())
+            })
+        }
+    }
+}
+
+/** PLAN Q4: the messages waiting to go later and the reminders, each with a cross. */
 @Composable
 internal fun LaterStrip(items: List<app.termchat.engine.LaterView>, cancel: (UInt) -> Unit) {
     val context = androidx.compose.ui.platform.LocalContext.current
     items.forEachIndexed { n, l ->
         Row(Modifier.fillMaxWidth().padding(start = 12.dp, end = 4.dp, top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+            val label = when {
+                l.rung -> "Reminder"
+                l.remind -> "Remind ${laterAt(context, l.at)}"
+                else -> "Later ${laterAt(context, l.at)}"
+            }
             Text(
-                "Later ${laterAt(context, l.at)} · ${l.text.lineSequence().first()}",
+                "$label · ${l.text.lineSequence().first()}",
                 style = Tc.small.copy(color = Tc.dim),
                 maxLines = 1,
                 overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f),
             )
-            IconTap("close", "Do not send it") { cancel(n.toUInt()) }
+            IconTap("close", if (l.remind) "Dismiss" else "Do not send it") { cancel(n.toUInt()) }
         }
     }
 }

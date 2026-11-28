@@ -58,7 +58,17 @@ A contact on 0.8 or older cannot read these. Until their app says it can, yours 
 
 Write a message now and let it go later: in 10 minutes, 1, 3 or 8 hours, or a day. On Android long-press **Send**; in the desktop app right-click **SEND**; in the terminal type the message, then **Ctrl+P**, **u** and a number. What waits is listed over the field (on Android and the desktop) or in the same **Ctrl+P**, **u** window (terminal), where you can cancel it.
 
-The message waits only on this device, in its encrypted state, and goes out as an ordinary message when its time comes, so the relay learns nothing in advance. It goes only while the app is unlocked (open, or in the background on Android); if it is locked then, the message goes at the next unlock. A chat without history keeps nothing for later.
+The message waits only on this device, in its encrypted state, and goes out as an ordinary message when its time comes, so the relay learns nothing in advance. It goes only while the app is unlocked (open, or in the background on Android); if it is locked then, the message goes at the next unlock. A chat without history keeps nothing for later, and turning it on drops what waited.
+
+## Remind me
+
+Bring a message back to mind later: in 10 minutes, 1, 3 or 8 hours, or a day. On Android long-press the message, or in the desktop app right-click it, and pick **Remind me**; in the terminal pick it (**Shift+Up**), press **m** and a number. Nothing is sent to anyone.
+
+When the time comes, a "reminder" card or notification appears, even in a muted chat; a system notification shows no name and no text. The message then waits over the input as **Reminder** until you dismiss it. Before that it is listed there with its time, and you can cancel it.
+
+The reminder lives only on this device and keeps no copy of the text: it points at the message, so it goes when the message goes (deleted by its author, history cleared). A disappearing message, an older message from before answers and reactions, and a chat without history take no reminder.
+
+On Android the app is woken for each reminder, even locked. Locked, it can only say "Reminder"; which message shows at the next unlock. The alarm comes within about ten minutes; a phone in deep sleep may hold it longer, and after the phone restarts it comes at the next unlock. The times of waiting reminders are kept in the plain app settings, so the locked app can wake for them; which chat and what are never there. Notifications must be on (**Settings → Notifications**). On desktop and in the terminal a reminder comes while the app is unlocked, else at the next unlock.
 
 ## Forward
 

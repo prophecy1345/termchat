@@ -1,6 +1,9 @@
 //! App data stored inside the encrypted state file, and writing that file.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
+
+/// A group's reactions by message id: (member, reaction) each.
+pub type Reactions = HashMap<u64, Vec<(Ed25519Key, u8)>>;
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -347,6 +350,16 @@ impl Group {
         self.admin_keys().first().copied()
     }
 
+    /// Every message's reactions, gathered in one pass: for a whole history,
+    /// where `reactions_to` per message would scan them all each time.
+    pub fn reactions_by_message(&self) -> Reactions {
+        let mut by = Reactions::new();
+        for &(id, k, r) in &self.reactions {
+            by.entry(id).or_default().push((k, r));
+        }
+        by
+    }
+
     /// The reactions to the message with `id`, one per member.
     pub fn reactions_to(&self, id: u64) -> impl Iterator<Item = (Ed25519Key, u8)> + '_ {
         self.reactions
@@ -440,6 +453,16 @@ pub struct Invites {
 pub struct Later {
     pub at: u64,
     pub text: String,
+    /// A reminder for us of a message (PLAN Q4): `text` is never sent; at
+    /// `at` the app points it out, and it stays listed until dismissed.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub remind: bool,
+    /// The reminder was pointed out.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub rung: bool,
+    /// The message reminded of: once its author deletes it, the reminder goes too.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub of: Option<u64>,
 }
 
 #[derive(Clone, Default, Serialize, Deserialize)]
@@ -1112,6 +1135,7 @@ impl Data {
             c.messages.clear();
             c.hidden.clear();
             c.draft.clear();
+            c.later.clear();
         }
         for (p, state) in copy.profiles.iter_mut().zip(states) {
             p.state.clone_from(state);
@@ -1142,6 +1166,10 @@ impl Data {
         if !data.levels_handed {
             data.levels_handed = true;
             data.contacts.iter_mut().for_each(|c| c.handed = false);
+        }
+        // 0.36-0.39 saved what waited to go later even in a chat without history.
+        for c in data.contacts.iter_mut().filter(|c| c.no_history) {
+            c.later.clear();
         }
         Ok(data)
     }
@@ -1280,6 +1308,15 @@ impl Msg {
 }
 
 impl Contact {
+    /// "No history": nothing of this chat stays on disk, so nothing waits
+    /// to go later either (PLAN Q4).
+    pub fn set_no_history(&mut self, on: bool) {
+        self.no_history = on;
+        if on {
+            self.later.clear();
+        }
+    }
+
     /// Their message `id`, or ours (`theirs` false), if it is still here.
     pub fn find(&mut self, id: u64, theirs: bool) -> Option<&mut Msg> {
         self.messages
@@ -1885,6 +1922,11 @@ mod tests {
         secret.no_history = true;
         secret.messages.push(msg(Status::Sent));
         secret.draft = "half a secret".into();
+        secret.later.push(Later {
+            at: u64::MAX,
+            text: "later secret".into(),
+            ..Default::default()
+        });
         kept.draft = "see you at".into();
         data.contacts = vec![kept, secret];
 
@@ -1895,6 +1937,7 @@ mod tests {
             back.contacts[1].draft.is_empty(),
             "no-history drafts stay in memory"
         );
+        assert!(back.contacts[1].later.is_empty());
         assert!(matches!(
             back.contacts[0].messages[0].status,
             Status::Failed(_)

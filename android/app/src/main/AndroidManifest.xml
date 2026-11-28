@@ -40,6 +40,9 @@
         <receiver
             android:name=".LockAlarm"
             android:exported="false" />
+        <receiver
+            android:name=".ReminderAlarm"
+            android:exported="false" />
         <service
             android:name=".WakeService"
             android:exported="false">

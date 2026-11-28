@@ -192,10 +192,48 @@ class Model(private val context: Context) : Listener {
             is Event.Alert -> alert(event.index)
             is Event.GroupAlert -> alert(null, event.index)
             is Event.Invite -> { readyInvite = event.text; syncPush() }
+            is Event.Reminder -> reminded(event.at)
         }
     }.let {}
 
-    override fun onChange() = main.post { version++; syncPush() }.let {}
+    override fun onChange() = main.post { version++; syncPush(); armReminder() }.let {}
+
+    /** PLAN Q4: when the reminders come due, kept plain like the lock time, so a
+     *  locked app can ring each in turn. Times only: never which chat or what. */
+    private fun armReminder() {
+        val a = account ?: return
+        keepReminders(a.reminders().map { it.toLong() })
+    }
+
+    private fun keepReminders(at: List<Long>) {
+        val list = at.joinToString(",")
+        if (list != prefs.getString("reminders", "")) prefs.edit().putString("reminders", list).apply()
+        ReminderAlarm.arm(context, at.firstOrNull()?.toULong())
+    }
+
+    /** The alarm went off. Unlocked, the engine rings what is due. Locked, nothing can
+     *  tell which chat: "Reminder" for what is due, then the alarm for the next. */
+    fun alarm() {
+        account?.let { return it.due() }
+        val saved = prefs.getString("reminders", "").orEmpty().split(',').mapNotNull { it.toULongOrNull() }
+        val step = app.termchat.engine.lockedAlarm(saved, prefs.getLong("reminded_until", 0).toULong(), (System.currentTimeMillis() / 1000).toULong())
+        // At the unlock the engine rings these again: they were said already.
+        prefs.edit().putLong("reminded_until", step.rungUntil.toLong()).apply()
+        if (step.ring) ring()
+        keepReminders(step.later.map { it.toLong() })
+    }
+
+    /** A reminder due at [at] came due in the engine; one said while locked is not again. */
+    fun reminded(at: ULong) {
+        if (app.termchat.engine.reminderUnsaid(at, prefs.getLong("reminded_until", 0).toULong())) ring()
+    }
+
+    /** "Reminder", nothing else: the text waits in the chat, over the input. Muted or not. */
+    private fun ring() {
+        if (!notify) return
+        context.getSystemService(android.app.NotificationManager::class.java)
+            .notify(ID_REMINDER, notification(context, CHANNEL_MESSAGES, "Reminder"))
+    }
 
     /** Runs [work] off the main thread (Argon2 takes about a second), then [done] on it. */
     fun <T> slow(work: () -> T, done: (Result<T>) -> Unit) {
@@ -254,7 +292,7 @@ class Model(private val context: Context) : Listener {
     }
 
     /** After the user changed something: the engine only reports the relay's changes. */
-    fun changed() { version++ }
+    fun changed() { version++; armReminder() }
 
     /** [lockMinutes] without a touch lock it, on screen or in the background (ADR-011, ADR-021),
      *  unless it is in the background and the user asked to stay connected (ADR-012). */

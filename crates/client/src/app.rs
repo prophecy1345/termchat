@@ -169,6 +169,11 @@ pub enum Popup {
     DeleteHere,
     /// PLAN Q4: send the typed text later, or cancel one waiting.
     Later(usize),
+    /// PLAN Q4: when to remind us of message `id`, with the highlighted row.
+    Remind {
+        id: u64,
+        row: usize,
+    },
     /// ADR-028: this device's link code, to paste on the main device.
     LinkCode(String),
     /// Our devices, with the highlighted row.
@@ -239,6 +244,8 @@ pub struct Main {
     pub popup: Option<Popup>,
     /// New messages (`false`) and requests (`true`) to tell the user about.
     pub alerts: Vec<(Ed25519Key, bool)>,
+    /// PLAN Q4: a reminder came due; the sound and notification are owed.
+    pub rang: bool,
     pub status: String,
     /// The message picked with Shift+Up or Ctrl+N, by index (ADR-025).
     pub picked: Option<usize>,
@@ -360,14 +367,7 @@ impl App {
                 text: format!("{what} · {}", crate::ui::name(m, c)),
                 until: Instant::now() + TOAST_FOR,
             });
-            let quiet = self.last_sound.is_some_and(|t| t.elapsed() < SOUND_GAP);
-            if self.settings.sound && !quiet {
-                self.last_sound = Some(Instant::now());
-                notify::sound();
-            }
-            if self.settings.notify && self.focused != Some(true) {
-                notify::system();
-            }
+            chime(&mut self.last_sound, &self.settings, self.focused);
         }
     }
 
@@ -379,6 +379,9 @@ impl App {
             } else {
                 m.engine.tick();
                 m.absorb();
+                if std::mem::take(&mut m.rang) {
+                    chime(&mut self.last_sound, &self.settings, self.focused);
+                }
                 if m.linking
                     && m.popup.is_none()
                     && let Ok(code) = m.engine.link_code()
@@ -673,6 +676,7 @@ impl Main {
             input: Input::default(),
             popup: None,
             alerts: Vec::new(),
+            rang: false,
             status: String::new(),
             picked: None,
             marked: Vec::new(),
@@ -727,6 +731,22 @@ impl Main {
                 Happened::Notice(n) => self.popup = Some(Popup::Notice(n)),
                 // The list shows a group's unread count; no bell for groups yet.
                 Happened::GroupAlert { .. } => {}
+                Happened::Reminder { key, .. } => {
+                    if let Some(c) = self
+                        .engine
+                        .index(&key)
+                        .map(|i| &self.engine.data.contacts[i])
+                    {
+                        self.status = format!("reminder · {}", crate::ui::name(self, c));
+                        self.rang = true;
+                    }
+                }
+                Happened::GroupReminder { group, .. } => {
+                    if let Some(g) = self.engine.data.groups.iter().find(|g| g.id == group) {
+                        self.status = format!("reminder · # {}", engine::clean(g.name()));
+                        self.rang = true;
+                    }
+                }
                 Happened::Wiped(n) => self.wiped = Some(n),
                 Happened::WipeAnyway(why) => self.popup = Some(Popup::WipeAnyway(why)),
                 Happened::Invite(text) => {
@@ -977,7 +997,7 @@ impl Main {
                     .into();
                 }
             }
-            (true, KeyCode::Char('e')) => self.engine.edit(i, |c| c.no_history = !c.no_history),
+            (true, KeyCode::Char('e')) => self.engine.edit(i, |c| c.set_no_history(!c.no_history)),
             (true, KeyCode::Char('l')) if key.is_some() || self.group_index().is_some() => {
                 self.popup = Some(Popup::Form(Form::new(Kind::SendFile)))
             }
@@ -1088,6 +1108,10 @@ impl Main {
             KeyCode::Char('r' | '1'..='9') | KeyCode::Enter if note => {}
             KeyCode::Up => self.picked = Some(all[pos.saturating_sub(1)]),
             KeyCode::Down => self.picked = all.get(pos + 1).copied(),
+            KeyCode::Char('m') if k.modifiers.is_empty() => match id {
+                Some(id) => self.popup = Some(Popup::Remind { id, row: 0 }),
+                None => self.status = "this message is too old to remind of".into(),
+            },
             KeyCode::Esc => {
                 self.picked = None;
                 self.marked.clear();
@@ -1302,9 +1326,10 @@ impl Main {
             }
         }
         for (k, l) in ('a'..='z').zip(self.later_list()) {
-            let text = engine::clean_text(&l.text);
+            let text = engine::clean_text(engine::later_text(l, self.messages()));
             let first = text.lines().next().unwrap_or_default().to_string();
-            rows.push((k, format!("cancel: {}: {first}", engine::later_in(l.at))));
+            let what = if l.rung { "done" } else { "cancel" };
+            rows.push((k, format!("{what}: {}: {first}", engine::later_label(l))));
         }
         rows
     }
@@ -2198,6 +2223,22 @@ impl Main {
                     (!self.later_rows().is_empty()).then_some(Popup::Later(0))
                 }
             },
+            Popup::Remind { id, row } => match pick(&remind_rows(), row, k) {
+                Err(row) => Some(Popup::Remind { id, row }),
+                Ok(None) => None,
+                Ok(Some(c)) => {
+                    let s = engine::LATER[c as usize - '1' as usize];
+                    let done = match self.group_index() {
+                        Some(g) => self.engine.remind_group(g, id, engine::now() + s),
+                        None => self.engine.remind(self.selected, id, engine::now() + s),
+                    };
+                    self.status = match done {
+                        Ok(()) => format!("reminder in {}", engine::span(s)),
+                        Err(e) => e,
+                    };
+                    None
+                }
+            },
             Popup::DeleteHere => {
                 if k.code == KeyCode::Char('y') {
                     let marked = std::mem::take(&mut self.marked);
@@ -2358,6 +2399,26 @@ fn pager(doc: Doc) -> Popup {
 
 /// A menu: Up/Down move, Enter or a hotkey picks, any other key closes.
 /// `Err` keeps it open with the new highlighted row.
+/// The sound, at most once per `SOUND_GAP`, and the system notification
+/// when the terminal is not in front: for a message or a reminder.
+fn chime(last_sound: &mut Option<Instant>, settings: &Settings, focused: Option<bool>) {
+    if settings.sound && !last_sound.is_some_and(|t| t.elapsed() < SOUND_GAP) {
+        *last_sound = Some(Instant::now());
+        notify::sound();
+    }
+    if settings.notify && focused != Some(true) {
+        notify::system();
+    }
+}
+
+/// PLAN Q4: the rows of the remind-me window, 1-5.
+pub fn remind_rows() -> Vec<(char, String)> {
+    ('1'..)
+        .zip(engine::LATER)
+        .map(|(k, s)| (k, format!("remind me in {}", engine::span(s))))
+        .collect()
+}
+
 fn pick(items: &[(char, String)], at: usize, k: KeyEvent) -> Result<Option<char>, usize> {
     let n = items.len().max(1);
     match k.code {

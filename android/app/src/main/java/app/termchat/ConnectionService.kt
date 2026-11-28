@@ -39,6 +39,7 @@ const val CHANNEL_LINK = "link"
 const val CHANNEL_MESSAGES = "messages"
 const val ID_LINK = 1
 const val ID_MESSAGE = 2
+const val ID_REMINDER = 3
 
 fun channels(context: Context) {
     val nm = context.getSystemService(NotificationManager::class.java)
