@@ -47,6 +47,39 @@ jobs:
           name: hashes-${{ matrix.arch }}-${{ matrix.dir == 'a' && 'a' || 'b' }}
           path: hashes.txt
 
+  # The same for macOS: both architectures on an Apple runner, twice.
+  # The desktop app is compared before packaging; the published .app is
+  # ad-hoc signed afterwards, so its binary is not the compared one.
+  macos-reproducible:
+    strategy:
+      matrix:
+        dir: [a, elsewhere/b]
+        arch: [x86_64, aarch64]
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          path: ${{ matrix.dir }}
+          submodules: true
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version: "1.27"
+          cache: false
+      - run: |
+          cd "${{ matrix.dir }}"
+          t=${{ matrix.arch }}-apple-darwin
+          rustup target add "$t"
+          scripts/build-release.sh "$t"
+          PACKAGES="-p termchat-desktop" scripts/build-release.sh "$t"
+          scripts/build-lyrebird.sh darwin ${{ matrix.arch == 'x86_64' && 'amd64' || 'arm64' }} target/lyrebird
+          cd target
+          shasum -a 256 "$t/release/termchat" "$t/release/termchat-relay" "$t/release/termchat-gui" lyrebird \
+            | sed 's|  .*/|  |' | sort -u > "$GITHUB_WORKSPACE/hashes.txt"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: macos-hashes-${{ matrix.arch }}-${{ matrix.dir == 'a' && 'a' || 'b' }}
+          path: hashes.txt
+
   # F-Droid rebuilds the APK and ships ours only if the bytes match (ADR-011):
   # two unsigned builds of the same commit, on two runners and in different
   # folders, must be equal.
@@ -80,7 +113,7 @@ jobs:
             entries.txt
 
   same-bytes:
-    needs: [reproducible, android-reproducible]
+    needs: [reproducible, macos-reproducible, android-reproducible]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
@@ -88,6 +121,9 @@ jobs:
           cat hashes-*/hashes.txt android-hashes-*/hashes.txt
           diff hashes-x86_64-a/hashes.txt hashes-x86_64-b/hashes.txt
           diff hashes-aarch64-a/hashes.txt hashes-aarch64-b/hashes.txt
+          cat macos-hashes-*/hashes.txt
+          diff macos-hashes-x86_64-a/hashes.txt macos-hashes-x86_64-b/hashes.txt
+          diff macos-hashes-aarch64-a/hashes.txt macos-hashes-aarch64-b/hashes.txt
           diff android-hashes-0/hashes.txt android-hashes-1/hashes.txt
           diff android-hashes-0/entries.txt android-hashes-1/entries.txt
 
@@ -255,9 +291,9 @@ jobs:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
           path: src
-      # The Linux programs and the APK going out are the ones built twice
-      # with equal bytes, not only built the same way (macOS and Windows
-      # have no second build).
+      # The Linux and macOS programs and the APK going out are the ones built
+      # twice with equal bytes, not only built the same way (Windows has no
+      # second build; the macOS .app is signed after the comparison).
       - run: |
           tag="$GITHUB_REF_NAME"
           for arch in x86_64 aarch64; do
@@ -267,6 +303,11 @@ jobs:
             (cd check && sha256sum */termchat */termchat-relay */termchat-gui */lyrebird) \
               | sed 's|  .*/|  |' | sort -u > published.txt
             diff "compared/hashes-$arch-a/hashes.txt" published.txt
+            rm -rf check && mkdir check
+            tar -xzf "termchat-$tag-$arch-apple-darwin.tar.gz" -C check
+            (cd check && sha256sum */termchat */termchat-relay */lyrebird) \
+              | sed 's|  .*/|  |' | sort -u > published.txt
+            grep -v ' termchat-gui$' "compared/macos-hashes-$arch-a/hashes.txt" | diff - published.txt
           done
           src/scripts/apk-entries.sh "termchat-$tag-android-arm64.apk" > published.txt
           diff compared/android-hashes-0/entries.txt published.txt
