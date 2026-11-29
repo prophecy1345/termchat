@@ -16,7 +16,18 @@ jobs:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
       - run: rustup toolchain install nightly --profile minimal
       - run: cargo install cargo-fuzz@0.13.2 --locked
-      - run: cargo +nightly fuzz run ${{ matrix.target }} --fuzz-dir fuzz -- -max_total_time=600
+      # cargo-fuzz has no --locked: fail here if fuzz/Cargo.lock is stale.
+      - run: cargo metadata --locked --manifest-path fuzz/Cargo.toml --format-version 1 > /dev/null
+      # Review 2026-11-29, finding 3: inner and group take inputs up to the
+      # 64 KiB bucket and start from one seed per bucket in fuzz/seeds.
+      - env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          mkdir -p "fuzz/corpus/$TARGET"
+          set -- "fuzz/corpus/$TARGET"
+          [ -d "fuzz/seeds/$TARGET" ] && set -- "$@" "fuzz/seeds/$TARGET"
+          case "$TARGET" in inner|group) max=-max_len=65536 ;; *) max= ;; esac
+          cargo +nightly fuzz run "$TARGET" --fuzz-dir fuzz "$@" -- -max_total_time=600 $max
       - if: failure()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
