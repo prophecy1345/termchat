@@ -63,11 +63,14 @@ pub fn decode(bytes: &[u8]) -> Result<Picture, String> {
     }
     let orientation = decoder.orientation().ok();
     let mut img = DynamicImage::from_decoder(decoder).map_err(|_| CANNOT)?;
+    // Shrink first, then turn: `thumbnail` averages in integers, where
+    // `resize` kept a float copy (~200 MB at the limits), and turning the
+    // small image copies it, not the full one.
+    if img.width() > MAX_SHOWN || img.height() > MAX_SHOWN {
+        img = img.thumbnail(MAX_SHOWN, MAX_SHOWN);
+    }
     if let Some(o) = orientation {
         img.apply_orientation(o);
-    }
-    if img.width() > MAX_SHOWN || img.height() > MAX_SHOWN {
-        img = img.resize(MAX_SHOWN, MAX_SHOWN, image::imageops::FilterType::Triangle);
     }
     let rgba = img.into_rgba8();
     Ok(Picture {
@@ -89,6 +92,23 @@ mod tests {
             .write_image(&pixels, w, h, image::ExtendedColorType::Rgba8)
             .unwrap();
         out
+    }
+
+    #[test]
+    fn a_turned_photo_is_shrunk_then_turned() {
+        // JPEG with EXIF orientation 6: turn 90° clockwise to show it.
+        let (w, h) = (3000, 1000);
+        let rgb: Vec<u8> = (0..w * h * 3).map(|n| (n % 251) as u8).collect();
+        let mut out = Vec::new();
+        let mut jpeg = image::codecs::jpeg::JpegEncoder::new(&mut out);
+        let mut exif = b"II*\0\x08\0\0\0\x01\0\x12\x01\x03\0\x01\0\0\0".to_vec();
+        exif.extend([6, 0, 0, 0, 0, 0, 0, 0]);
+        jpeg.set_exif_metadata(exif).unwrap();
+        jpeg.write_image(&rgb, w, h, image::ExtendedColorType::Rgb8)
+            .unwrap();
+        let shown = decode(&out).unwrap();
+        assert_eq!((shown.width, shown.height), (853, MAX_SHOWN));
+        assert_eq!(shown.rgba.len(), 853 * MAX_SHOWN as usize * 4);
     }
 
     /// A PNG header claiming `w` × `h`, with no pixel data behind it.
