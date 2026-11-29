@@ -72,7 +72,9 @@ that (ADR-023).
   appear as text. Rendering sends no requests to links, images or preview
   providers. A link shows its full address and copying puts that address
   on the system clipboard, outside encrypted state. A sender can still use a misleading label or
-  lookalike characters in an address. Opening the copied address elsewhere
+  lookalike characters in an address. A label can itself look like an
+  address, as in `[https://bank.example](https://evil.example)`: the real
+  address is the one shown after the label, and that is what copying takes. Opening the copied address elsewhere
   can reveal your IP and bypass the app's Tor connection. The relay carries
   the same encrypted message text. [ADR-048](https://github.com/prophecy1345/termchat/blob/main/docs/adr/048-markdown.md)
 
