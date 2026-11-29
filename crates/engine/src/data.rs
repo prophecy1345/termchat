@@ -977,6 +977,14 @@ fn take_into(
     if index != 0 {
         return false;
     }
+    // Review 2026-11-29: ids are random, so a reused one is a sender's doing;
+    // Save, View and Discard find a document by its id alone (`file_row`).
+    if msgs
+        .iter()
+        .any(|m| !m.mine && m.file.as_ref().is_some_and(|f| f.id == id))
+    {
+        return false;
+    }
     if unsaved + size as usize > MAX_UNSAVED {
         msgs.push(note(format!(
             "{name} was dropped: too many unsaved files, save or discard some"
@@ -1308,8 +1316,9 @@ impl Msg {
 }
 
 impl Contact {
-    /// "No history": nothing of this chat stays on disk, so nothing waits
-    /// to go later either (PLAN Q4).
+    /// "No history": none of this chat's history stays on disk, so nothing
+    /// waits to go later either (PLAN Q4). Large documents still pass
+    /// through the sealed spool while they arrive (ADR-043).
     pub fn set_no_history(&mut self, on: bool) {
         self.no_history = on;
         if on {
@@ -1665,6 +1674,19 @@ mod tests {
         assert_eq!(msgs[0].text, "report.pdf did not arrive whole");
         // A new file after a broken one starts clean.
         assert!(data.take_chunk(0, chunks(outgoing(vec![2; 10]))[0].clone(), 0));
+    }
+
+    /// Review 2026-11-29: a second member reusing a document's id would make
+    /// Save, View and Discard act on the first one; it is refused.
+    #[test]
+    fn a_reused_document_id_is_refused_in_a_group() {
+        let mut data = Data::default();
+        data.groups.push(Group::default());
+        let first = chunks(outgoing(vec![1; 10]))[0].clone();
+        assert!(data.take_group_chunk(0, [1; 32], first, 0));
+        let again = chunks(outgoing(vec![2; 10]))[0].clone();
+        assert!(!data.take_group_chunk(0, [2; 32], again, 0));
+        assert_eq!(data.groups[0].messages.len(), 1);
     }
 
     #[test]

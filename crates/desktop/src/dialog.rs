@@ -1519,21 +1519,20 @@ impl Chat {
                     return false;
                 };
                 // By name only: a document from the spool is opened on Save,
-                // not every frame (ADR-043).
-                let name = match (group, open) {
-                    (Some(g), _) => self.engine.group_file_bytes(g, m).map(|(n, _)| n),
-                    (None, Some(i)) => self
-                        .engine
-                        .data
-                        .contacts
-                        .get(i)
-                        .and_then(|c| c.messages.get(m))
-                        .filter(|x| !x.mine)
-                        .and_then(|x| x.file.as_ref())
-                        .filter(|f| f.complete() && f.held())
-                        .map(|f| f.name.clone()),
+                // not every frame (ADR-043). A group's are never spooled, so
+                // `held` there means its bytes are in the record.
+                let data = &self.engine.data;
+                let msgs = match (group, open) {
+                    (Some(g), _) => data.groups.get(g).map(|g| &g.messages),
+                    (None, Some(i)) => data.contacts.get(i).map(|c| &c.messages),
                     (None, None) => None,
                 };
+                let name = msgs
+                    .and_then(|msgs| msgs.get(m))
+                    .filter(|x| !x.mine)
+                    .and_then(|x| x.file.as_ref())
+                    .filter(|f| f.complete() && f.held())
+                    .map(|f| f.name.clone());
                 let Some(name) = name else {
                     return false;
                 };
