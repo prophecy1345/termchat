@@ -3,6 +3,13 @@
 Shown inside termchat.app: Ctrl+P, n in the terminal, Settings → What's new in
 the desktop app.
 
+## 0.42.1
+
+- Relay: an invite queue charges large envelopes by size (ADR-050). A
+  flood of 64 KiB junk filled a public invite's queue in about 15
+  seconds; it now takes about 23 minutes, as with small messages.
+  Contact requests are unaffected.
+
 ## 0.42.0
 
 - Android: a question from `termchat ask` or `termchat mcp` shows Yes and

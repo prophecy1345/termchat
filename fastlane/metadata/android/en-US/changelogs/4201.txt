@@ -1,0 +1,1 @@
+Invite links hold up better against spam: a flood of large junk messages can no longer fill your invite queue within seconds.
