@@ -73,3 +73,33 @@ In ADR-032 the script decides in advance what `yes` allows; the person only conf
 - Against a local relay: `notify` and `ask` (`yes`, `no`, timeout) from a real MCP client (Claude Code), and from a test that speaks JSON-RPC to the process.
 - Tests: an `ask` in Notes is answered from our linked device and not from a contact, an edit or a group; the recipient cannot be changed by tool arguments; the rate limit; the text limit; no daemon; unknown tools and malformed JSON-RPC get errors, not crashes; nothing secret on stderr.
 - Guide: a section in `docs/guide/scripts.md` and `.ru.md`, with the setup for Claude Code and Codex and the warning of section 5.
+
+## Amendment 1 (2026-11-29, accepted by the owner): ask on the computer first
+
+The owner's wish: a question should reach the phone only when nobody answers it on the computer for a while.
+
+### Decision
+
+- **`--phone-after <time>`** in the config line, for example `5m`, from `0s` to `60m`. Without it, `ask` works as before: straight to the phone.
+- With it, `ask` first shows the question **in the MCP client on the computer**, through MCP elicitation (`elicitation/create`, protocol `2025-06-18`): the question and two choices, yes and no. Only when the client declared the `elicitation` capability at `initialize`. A client without it gets the phone at once, as before.
+- If the computer gives no answer within `--phone-after`, the same question goes to the phone with its one-time code, as `ask` does now. **The first answer wins**, from either place. The other one is withdrawn: the pending elicitation gets `notifications/cancelled`, and a phone question still open gets a note "answered on the computer: yes" (or no). A `yes <code>` from the phone after that counts for nothing, since the daemon no longer waits for that code.
+- On the computer: accept with yes is `yes`, accept with no and decline are `no`, cancel (the dialog closed) sends the question to the phone at once.
+- The `minutes` argument stays the whole wait. If `--phone-after` is not shorter than it, the phone is never asked.
+- Rate limit: the question counts once (section 4), however many places it is shown.
+
+### Threat model
+
+- **Who answers on the computer.** Whoever sits at it, in the agent's own window, where Claude Code already asks for permissions. The elicitation adds no one who could not already answer those. The phone keeps the one-time code, so another contact still cannot answer (ADR-032).
+- **A steered agent** can still only ask; it does not choose where or when the phone is asked, which the owner sets in the config line.
+- **The spec says servers must not ask for sensitive information through elicitation.** We ask only yes or no, and the agent's question text is shown as text.
+- **Nothing new leaves the machine**: the phone gets the same question as before, or a short "answered on the computer" note.
+
+### Rejected
+
+- **Watching Claude Code's own permission prompts** and forwarding them: the MCP server cannot see them, and answering them from the phone would make the phone a remote control for the computer (D2). The guide's `Notification` hook recipe sends a nudge instead.
+- **Sending to the phone at once and also asking on the computer**: two answers for one question, and a buzz in the pocket for every question asked while the owner sits at the computer.
+
+### Acceptance
+
+- A test that speaks JSON-RPC: with the capability, the elicitation comes first; an accept answers without touching the daemon; no answer in time sends the phone question; a phone answer cancels the elicitation; a client without the capability goes straight to the phone.
+- With Claude Code: the dialog shows, and the phone is asked after the wait.
