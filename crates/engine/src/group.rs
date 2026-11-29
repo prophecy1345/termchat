@@ -892,13 +892,7 @@ impl Engine {
             {
                 continue;
             }
-            let body = Body::Message {
-                id: msg.id.unwrap_or(0),
-                sent_at: msg.at,
-                expires_in,
-                reply_to: msg.reply_to,
-                text: msg.text.clone(),
-            };
+            let body = msg.message_body(msg.id.unwrap_or(0), expires_in);
             let sealed = self.core().group_encrypt(gid, body);
             let bytes = match sealed {
                 Ok(b) => b,

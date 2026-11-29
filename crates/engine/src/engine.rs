@@ -1678,13 +1678,7 @@ impl Engine {
                 .expires_at
                 .map(|end| u32::try_from(end.saturating_sub(msg.at)).unwrap_or(u32::MAX));
             let body = match msg.id {
-                Some(id) if rich => Body::Message {
-                    id,
-                    sent_at: msg.at,
-                    expires_in,
-                    reply_to: msg.reply_to,
-                    text: msg.text.clone(),
-                },
+                Some(id) if rich => msg.message_body(id, expires_in),
                 _ => Body::Text {
                     sent_at: msg.at,
                     expires_in,

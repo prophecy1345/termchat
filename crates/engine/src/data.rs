@@ -1309,6 +1309,18 @@ impl Msg {
         }
     }
 
+    /// This message of ours on the wire, under message id `id` and the
+    /// timer the caller chose (as written, or what is left of it).
+    pub fn message_body(&self, id: u64, expires_in: Option<u32>) -> Body {
+        Body::Message {
+            id,
+            sent_at: self.at,
+            expires_in,
+            reply_to: self.reply_to,
+            text: self.text.clone(),
+        }
+    }
+
     /// Its text, or a received document whose bytes are still here; nothing
     /// for notices, deleted messages and documents already saved or sent.
     pub fn forwardable(&self) -> Option<Forward> {

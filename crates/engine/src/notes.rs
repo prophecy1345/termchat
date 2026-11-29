@@ -140,13 +140,7 @@ impl Engine {
                 .expires_at
                 .map(|end| u32::try_from(end.saturating_sub(m.at)).unwrap_or(u32::MAX));
             if let Some(id) = m.id {
-                out.push(Body::Message {
-                    id,
-                    sent_at: m.at,
-                    expires_in,
-                    reply_to: m.reply_to,
-                    text: m.text.clone(),
-                });
+                out.push(m.message_body(id, expires_in));
             }
         }
         out.append(&mut self.data.contacts[i].outbox);
@@ -199,14 +193,7 @@ impl Engine {
             let expires_in = m
                 .expires_at
                 .map(|end| u32::try_from(end - now).unwrap_or(u32::MAX));
-            let body = Body::Message {
-                id,
-                sent_at: m.at,
-                expires_in,
-                reply_to: m.reply_to,
-                text: m.text.clone(),
-            };
-            kept.push((body, star));
+            kept.push((m.message_body(id, expires_in), star));
         }
         kept.reverse();
         let (notes, stars): (Vec<_>, Vec<_>) = kept.into_iter().unzip();
