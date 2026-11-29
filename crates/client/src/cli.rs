@@ -26,7 +26,7 @@ mod mcp;
 mod run;
 mod unit;
 
-pub const COMMANDS: [&str; 17] = [
+pub const COMMANDS: [&str; 18] = [
     "init",
     "daemon",
     "invite",
@@ -38,6 +38,7 @@ pub const COMMANDS: [&str; 17] = [
     "recv",
     "watch",
     "ask",
+    "ask-secret",
     "run",
     "hook",
     "mcp",
@@ -61,6 +62,8 @@ const USAGE: &str = "usage:
   termchat watch send WATCHER --every SECS
   termchat watch monitor SERVER --notify OWNER --after SECS
   termchat ask CONTACT QUESTION [--timeout SECS|Nm]   (default 10m)
+  termchat ask-secret CONTACT QUESTION [--timeout SECS|Nm]
+                                     the answer's value to stdout (ADR-051)
   termchat run (--to CONTACT | --group NAME | --group-id ID) [--name LABEL]
                [--lines N] [--failures-only] -- COMMAND [ARGS...]
   termchat page --to CONTACT [--then CONTACT ...] [--key KEY] [--every 5m]
@@ -112,6 +115,13 @@ struct Fail(i32, String);
 
 fn fail<T>(code: i32, why: impl Into<String>) -> Result<T, Fail> {
     Err(Fail(code, why.into()))
+}
+
+impl Args {
+    /// `ask` and `ask-secret` (ADR-032, ADR-051): a question that waits.
+    fn asks(&self) -> bool {
+        self.command == "ask" || self.command == "ask-secret"
+    }
 }
 
 #[derive(Default)]
@@ -177,7 +187,7 @@ fn parse(args: &[String]) -> Result<Args, Fail> {
             "--password-stdin" => a.password_stdin = true,
             "--timeout" => {
                 let timeout = value(&mut it, arg)?;
-                a.timeout = Some(if a.command == "ask" {
+                a.timeout = Some(if a.asks() {
                     let (count, scale) = timeout
                         .strip_suffix('m')
                         .map_or((timeout.as_str(), 1), |m| (m, 60));
@@ -236,14 +246,14 @@ fn parse(args: &[String]) -> Result<Args, Fail> {
             "--failures-only" => a.failures_only = true,
             "--expires" => a.expires = Some(parse_expires(&value(&mut it, arg)?)?),
             "--help" | "-h" => return fail(2, USAGE),
-            "--" if a.command == "ask"
+            "--" if a.asks()
                 || a.command == "run"
                 || (a.command == "send" && a.group.is_some()) =>
             {
                 a.positional.extend(it.cloned());
                 break;
             }
-            s if a.command == "ask" && s.starts_with("--") => {
+            s if a.asks() && s.starts_with("--") => {
                 return fail(2, format!("unknown ask option\n{USAGE}"));
             }
             s if s.starts_with("--") => return fail(2, format!("unknown option {s}\n{USAGE}")),
@@ -264,7 +274,7 @@ fn parse(args: &[String]) -> Result<Args, Fail> {
         }
         "send" => n == 1 || n == 2,
         "send-file" => n == 2,
-        "ask" => matches!(a.positional.as_slice(), [to, question]
+        "ask" | "ask-secret" => matches!(a.positional.as_slice(), [to, question]
             if !to.trim().is_empty() && !question.trim().is_empty()),
         "watch" => {
             let valid = |s: Option<u64>| s.is_some_and(|s| s > 0);
@@ -437,13 +447,19 @@ async fn execute(a: &Args) -> Result<(), Fail> {
     if a.command == "init" {
         return init(a, &path).await;
     }
-    if a.command == "ask" {
+    if a.asks() {
         #[cfg(unix)]
-        return daemon::ask(a, &data::home())
-            .await
-            .unwrap_or_else(|| fail(6, "ask needs a running termchat daemon for this identity"));
+        return daemon::ask(a, &data::home()).await.unwrap_or_else(|| {
+            fail(
+                6,
+                format!(
+                    "{} needs a running termchat daemon for this identity",
+                    a.command
+                ),
+            )
+        });
         #[cfg(not(unix))]
-        return fail(2, "termchat ask needs Linux or macOS");
+        return fail(2, format!("termchat {} needs Linux or macOS", a.command));
     }
     if a.command == "page" || a.command == "resolve" {
         #[cfg(unix)]

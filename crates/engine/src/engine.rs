@@ -2208,6 +2208,10 @@ impl Engine {
         {
             if m.status == Status::Sending(client_id) {
                 m.status = status;
+                // ADR-051: the relay has our secret; this side keeps a line.
+                if m.status == Status::Sent && data::secret_answer(&m.text).is_some() {
+                    m.replace_text("secret sent".into());
+                }
                 self.persist();
                 return;
             }
@@ -3140,6 +3144,19 @@ impl Engine {
     /// scriptable `send --expires` (`expires_in` travels in every message).
     pub fn send_expiring(&mut self, i: usize, text: &str, expires_in: u32) -> Result<(), String> {
         self.send_text(i, text, None, Some(expires_in))
+    }
+
+    /// ADR-051: `value` for the secret question with `code` in chat `i`:
+    /// gone from the contact's side in a minute, and from ours once sent.
+    pub fn send_secret(&mut self, i: usize, code: &str, value: &str) -> Result<(), String> {
+        let text = zeroize::Zeroizing::new(format!("secret {code} {value}"));
+        if data::secret_answer(&text).is_none() {
+            return Err(format!(
+                "a secret is 1 to {} bytes on one line",
+                data::MAX_SECRET_BYTES
+            ));
+        }
+        self.send_text(i, &text, None, Some(60))
     }
 
     /// `text` as an answer to message `m` of chat `i` (ADR-025).

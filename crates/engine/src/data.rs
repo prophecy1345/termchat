@@ -1355,6 +1355,44 @@ pub fn approval_answers(text: &str) -> Option<[String; 2]> {
     ok.then(|| [yes.to_string(), no.to_string()])
 }
 
+/// ADR-051: the longest value `ask-secret` takes, in bytes.
+pub const MAX_SECRET_BYTES: usize = 1024;
+
+/// ADR-051: a question from `termchat ask-secret`, with the two exact replies.
+pub fn secret_question(question: &str, code: &str) -> String {
+    format!(
+        "{question}\n\ntermchat.app 0.44 or later keeps no copy of the value once sent.\n\
+         To answer, send: secret {code} YOUR-VALUE\nTo decline, send: no {code}"
+    )
+}
+
+/// ADR-051: the code of a secret question, if `text` ends as
+/// `secret_question` makes it; the apps offer Send secret under it.
+pub fn secret_request(text: &str) -> Option<String> {
+    let mut lines = text.lines().rev();
+    let no = lines.next()?.strip_prefix("To decline, send: no ")?;
+    let answer = lines.next()?.strip_prefix("To answer, send: secret ")?;
+    let code = answer.strip_suffix(" YOUR-VALUE")?;
+    let ok = no == code && code.len() == 16 && code.bytes().all(|b| b.is_ascii_hexdigit());
+    ok.then(|| code.to_string())
+}
+
+/// ADR-051: `secret CODE VALUE`, the word and the 16 hex digits of the code
+/// in any case: the code and the value, which is everything after the second
+/// space, 1 to `MAX_SECRET_BYTES` bytes and no line break.
+pub fn secret_answer(text: &str) -> Option<(&str, &str)> {
+    let (word, rest) = text.split_once(' ')?;
+    let (code, value) = rest.split_once(' ')?;
+    // The code's own shape too: "secret plans tonight" is a chat line.
+    let ok = word.eq_ignore_ascii_case("secret")
+        && code.len() == 16
+        && code.bytes().all(|b| b.is_ascii_hexdigit())
+        && !value.is_empty()
+        && value.len() <= MAX_SECRET_BYTES
+        && !value.contains(['\n', '\r']);
+    ok.then_some((code, value))
+}
+
 /// A document's size as every app shows it: B, then KB rounded up, then MB.
 pub fn size_text(n: u32) -> String {
     match n {
@@ -1725,6 +1763,40 @@ mod tests {
         assert!(approval_answers(&approval_question("q", "0123")).is_none());
         assert!(approval_answers(&format!("{q}\nok?")).is_none());
         assert!(approval_answers("To decline, send: no 0123456789abcdef").is_none());
+    }
+
+    #[test]
+    fn a_secret_question_and_its_answer() {
+        let q = secret_question("DB password?", "0123456789abcdef");
+        assert_eq!(secret_request(&q).as_deref(), Some("0123456789abcdef"));
+        // A secret question offers no Yes button, nor an approval Send secret.
+        assert!(approval_answers(&q).is_none());
+        assert!(secret_request(&approval_question("q", "0123456789abcdef")).is_none());
+        assert!(secret_request(&secret_question("q", "0123")).is_none());
+        assert_eq!(
+            secret_answer("SECRET 0123456789abcdef pass word ё"),
+            Some(("0123456789abcdef", "pass word ё"))
+        );
+        assert_eq!(
+            secret_answer("secret 0123456789abcdef  lead"),
+            Some(("0123456789abcdef", " lead"))
+        );
+        for bad in [
+            "secret 0123456789abcdef",
+            "secret 0123456789abcdef ",
+            "secret 0123456789abcdef two\nlines",
+            "yes 0123456789abcdef x",
+            "secret",
+        ] {
+            assert!(secret_answer(bad).is_none(), "{bad:?}");
+        }
+        let long = format!(
+            "secret 0123456789abcdef {}",
+            "x".repeat(MAX_SECRET_BYTES + 1)
+        );
+        assert!(secret_answer(&long).is_none());
+        assert!(secret_answer("secret plans tonight").is_none());
+        assert!(secret_answer("secret 0123 x").is_none());
     }
 
     use super::*;

@@ -133,7 +133,9 @@ pub(super) async fn serve(e: &mut Engine, home: &Path) -> Result<(), Fail> {
                     Job::Command(request, reply, _) if watch::is_request(&request) => {
                         watch::register(e, &request, reply, &mut watches);
                     }
-                    Job::Command(request, reply, _) if request["cmd"] == "ask" => {
+                    Job::Command(request, reply, _)
+                        if request["cmd"] == "ask" || request["cmd"] == "ask-secret" =>
+                    {
                         approval::register(e, &request, reply, &mut approvals);
                     }
                     Job::Command(request, reply, _) if paging::is_request(&request) => {
@@ -222,8 +224,10 @@ async fn connection(stream: UnixStream, jobs: mpsc::Sender<Job>) {
         }
         let (reply, mut answers) = mpsc::unbounded_channel();
         let backlog = Arc::new(AtomicUsize::new(0));
-        let dedicated =
-            watch::is_request(&request) || request["cmd"] == "ask" || request["cmd"] == "page";
+        let dedicated = watch::is_request(&request)
+            || request["cmd"] == "ask"
+            || request["cmd"] == "ask-secret"
+            || request["cmd"] == "page";
         if jobs
             .send(Job::Command(request, reply, Arc::clone(&backlog)))
             .await
@@ -543,7 +547,7 @@ async fn forget(home: &Path, cmd: &str, from: &str, id: u32) -> Result<(), Fail>
 
 async fn talk(a: &Args, stream: UnixStream, home: &Path) -> Result<(), Fail> {
     let request = request(a)?;
-    let approval = a.command == "ask" || a.command == "page";
+    let approval = a.asks() || a.command == "page";
     if (approval || a.group.is_some() || a.command == "groups")
         && !stream
             .peer_cred()
@@ -564,9 +568,10 @@ async fn talk(a: &Args, stream: UnixStream, home: &Path) -> Result<(), Fail> {
         .await
         .map_err(|_| closed())?;
     if approval {
-        let mut line = String::new();
+        // A secret of 1024 bytes, escaped in JSON, fits in 16 KiB.
+        let mut line = zeroize::Zeroizing::new(String::new());
         BufReader::new(read)
-            .take(1024)
+            .take(16 << 10)
             .read_line(&mut line)
             .await
             .map_err(|_| closed())?;
@@ -575,6 +580,13 @@ async fn talk(a: &Args, stream: UnixStream, home: &Path) -> Result<(), Fail> {
         }
         if a.command == "page" {
             return paging::result(&line);
+        }
+        if a.command == "ask-secret" {
+            let value = approval::secret_result(&line)?;
+            let mut out = std::io::stdout().lock();
+            return std::io::Write::write_all(&mut out, value.as_bytes())
+                .and_then(|()| std::io::Write::flush(&mut out))
+                .map_err(|_| Fail(6, "could not write the secret to stdout".into()));
         }
         return approval::result(&line);
     }
@@ -704,8 +716,8 @@ fn request(a: &Args) -> Result<Value, Fail> {
             json!({ "cmd": "watch_monitor", "peer": peer, "owner": a.notify, "seconds": a.after })
         }
         ("run", _) => json!({ "cmd": "check", "to": a.to }),
-        ("ask", [to, text]) => json!({
-            "cmd": "ask", "to": to, "text": text, "timeout": a.timeout.unwrap_or(600)
+        ("ask" | "ask-secret", [to, text]) => json!({
+            "cmd": a.command, "to": to, "text": text, "timeout": a.timeout.unwrap_or(600)
         }),
         _ => return fail(2, format!("wrong arguments for {}\n{USAGE}", a.command)),
     })

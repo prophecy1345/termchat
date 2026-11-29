@@ -1,4 +1,5 @@
 //! ADR-032: the reply authorizes one pending question on this socket.
+//! ADR-051: or, for `ask-secret`, carries a value the daemon hands over once.
 
 use std::time::{Duration, Instant};
 
@@ -7,6 +8,7 @@ use serde_json::{Value, json};
 use termchat_core::proto::{Ed25519Key, MAX_TEXT_BYTES};
 use termchat_engine::{Engine, data::Status, engine::NOTES_KEY};
 use tokio::sync::mpsc;
+use zeroize::Zeroizing;
 
 use super::{Fail, Mark, last_mark, ok, status_of};
 
@@ -52,6 +54,36 @@ impl Outcome {
     }
 }
 
+/// ADR-051: the value of an approved `ask-secret`, or why there is none.
+pub(super) fn secret_result(line: &str) -> Result<Zeroizing<String>, Fail> {
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Response {
+        ok: bool,
+        approval: Outcome,
+        secret: Option<String>,
+    }
+    let gone = || Fail(6, UNAVAILABLE.into());
+    let r = serde_json::from_str::<Response>(line).ok().filter(|r| r.ok);
+    let Some(r) = r else {
+        return Err(gone());
+    };
+    match (r.approval, r.secret.map(Zeroizing::new)) {
+        (Outcome::Approved, Some(v)) if !v.is_empty() => Ok(v),
+        (Outcome::Approved, _) => Err(gone()),
+        (other, None) => other.result().map(|()| Zeroizing::new(String::new())),
+        (_, Some(_)) => Err(gone()),
+    }
+}
+
+/// What a reply said.
+pub(super) enum Answer {
+    Yes,
+    No,
+    /// ADR-051: `secret CODE VALUE`, the value.
+    Secret(Zeroizing<String>),
+}
+
 pub(super) fn result(line: &str) -> Result<(), Fail> {
     #[derive(Deserialize)]
     #[serde(deny_unknown_fields)]
@@ -69,6 +101,8 @@ pub(super) fn result(line: &str) -> Result<(), Fail> {
 pub(super) struct Approval {
     key: Ed25519Key,
     code: String,
+    /// ADR-051: answered with a value, not yes.
+    secret: bool,
     until: Instant,
     sent: Option<Mark>,
     reply: mpsc::UnboundedSender<String>,
@@ -92,12 +126,16 @@ pub(super) fn register(
                 .ok_or(Outcome::Invalid)
         };
         let question = field("text")?;
+        let secret = request["cmd"] == "ask-secret";
         let timeout = request["timeout"]
             .as_u64()
             .filter(|&n| n > 0)
             .ok_or(Outcome::Invalid)?;
         // ADR-049: in Notes, any device of ours answers.
-        let (i, key) = if request["notes"] == true {
+        let (i, key) = if request["notes"] == true && secret {
+            // ADR-051: a note reaches every device of ours and stays there.
+            return Err(Outcome::Invalid);
+        } else if request["notes"] == true {
             let i = e.notes_reach_a_device().ok_or(Outcome::NoDevice)?;
             (i, NOTES_KEY)
         } else {
@@ -113,17 +151,26 @@ pub(super) fn register(
             "{:016x}",
             getrandom::u64().map_err(|_| Outcome::Unavailable)?
         );
-        let text = termchat_engine::data::approval_question(question, &code);
+        let text = match secret {
+            true => termchat_engine::data::secret_question(question, &code),
+            false => termchat_engine::data::approval_question(question, &code),
+        };
         if text.len() > MAX_TEXT_BYTES {
             return Err(Outcome::Invalid);
         }
         let until = Instant::now()
             .checked_add(Duration::from_secs(timeout))
             .ok_or(Outcome::Invalid)?;
-        e.send(i, &text).map_err(|_| Outcome::Unavailable)?;
+        // ADR-051: the question goes when the wait is over, on both sides.
+        let sent = match secret {
+            true => e.send_expiring(i, &text, u32::try_from(timeout).unwrap_or(u32::MAX)),
+            false => e.send(i, &text),
+        };
+        sent.map_err(|_| Outcome::Unavailable)?;
         Ok(Approval {
             key,
             code,
+            secret,
             until,
             sent: Some(last_mark(e, i)),
             reply: reply.clone(),
@@ -139,10 +186,18 @@ pub(super) fn matching_reply(
     pending: &[Approval],
     key: Ed25519Key,
     text: &str,
-) -> Option<(Ed25519Key, bool)> {
+) -> Option<(Ed25519Key, Answer)> {
     let p = pending
         .iter()
         .find(|p| p.key == key && !p.reply.is_closed() && Instant::now() < p.until)?;
+    // ADR-051: the value is taken byte for byte; only the word and the code
+    // forgive case.
+    if p.secret
+        && let Some((code, value)) = termchat_engine::data::secret_answer(text)
+        && code.eq_ignore_ascii_case(&p.code)
+    {
+        return Some((key, Answer::Secret(Zeroizing::new(value.to_string()))));
+    }
     // ADR-034: case and surrounding whitespace from keyboards do not count.
     let mut words = text.split_ascii_whitespace();
     let (Some(decision), Some(code), None) = (words.next(), words.next(), words.next()) else {
@@ -151,33 +206,70 @@ pub(super) fn matching_reply(
     if !code.eq_ignore_ascii_case(&p.code) {
         return None;
     }
-    if decision.eq_ignore_ascii_case("yes") {
-        Some((key, true))
+    if decision.eq_ignore_ascii_case("yes") && !p.secret {
+        Some((key, Answer::Yes))
     } else if decision.eq_ignore_ascii_case("no") {
-        Some((key, false))
+        Some((key, Answer::No))
     } else {
         None
     }
 }
 
 pub(super) fn progress(
-    e: &Engine,
+    e: &mut Engine,
     pending: &mut Vec<Approval>,
-    answer: Option<(Ed25519Key, bool)>,
+    mut answer: Option<(Ed25519Key, Answer)>,
 ) {
     pending.retain_mut(|p| {
         if p.reply.is_closed() {
             return false;
         }
-        let outcome = match eligible(e, &p.key) {
-            Err(outcome) => Some(outcome),
-            Ok(i) => p.check(e, i, answer),
+        let i = match eligible(e, &p.key) {
+            Err(outcome) => {
+                outcome.send(&p.reply);
+                return false;
+            }
+            Ok(i) => i,
+        };
+        let mine = answer.take_if(|(key, _)| *key == p.key).map(|(_, a)| a);
+        let outcome = match p.check(e, i, mine.as_ref()) {
+            Some(Outcome::Approved) if p.secret => {
+                let Some(Answer::Secret(value)) = mine else {
+                    return true;
+                };
+                // ADR-051: out of the history and saved, then handed over.
+                if !forget_answer(e, i, &p.code) {
+                    Outcome::Unavailable.send(&p.reply);
+                    return false;
+                }
+                let line = ok(json!({ "approval": Outcome::Approved, "secret": value.as_str() }));
+                let _ = p.reply.send(line);
+                return false;
+            }
+            outcome => outcome,
         };
         if let Some(outcome) = outcome {
             outcome.send(&p.reply);
         }
         outcome.is_none()
     });
+}
+
+/// ADR-051: the answer carrying the value goes from chat `i`, and the state
+/// is saved without it; `false` if that save failed.
+fn forget_answer(e: &mut Engine, i: usize, code: &str) -> bool {
+    let answered = |text: &str| {
+        termchat_engine::data::secret_answer(text)
+            .is_some_and(|(c, _)| c.eq_ignore_ascii_case(code))
+    };
+    for m in &mut e.data.contacts[i].messages {
+        if !m.mine && answered(&m.text) {
+            m.wipe();
+            m.deleted = false;
+            m.text = "secret received".into();
+        }
+    }
+    e.persist()
 }
 
 /// Where a pending question still may be answered from: Notes with a device
@@ -190,12 +282,7 @@ fn eligible(e: &Engine, key: &Ed25519Key) -> Result<usize, Outcome> {
 }
 
 impl Approval {
-    fn check(
-        &mut self,
-        e: &Engine,
-        i: usize,
-        answer: Option<(Ed25519Key, bool)>,
-    ) -> Option<Outcome> {
+    fn check(&mut self, e: &Engine, i: usize, answer: Option<&Answer>) -> Option<Outcome> {
         if let Some(mark) = self.sent {
             match status_of(e, i, mark) {
                 Some(Status::Failed(_)) => return Some(Outcome::SendFailed),
@@ -206,11 +293,9 @@ impl Approval {
         if Instant::now() >= self.until {
             return Some(Outcome::TimedOut);
         }
-        let (_, yes) = answer.filter(|(key, _)| *key == self.key)?;
-        Some(if yes {
-            Outcome::Approved
-        } else {
-            Outcome::Declined
+        Some(match answer? {
+            Answer::No => Outcome::Declined,
+            Answer::Yes | Answer::Secret(_) => Outcome::Approved,
         })
     }
 }
@@ -219,6 +304,18 @@ impl Approval {
 mod tests {
     use super::*;
 
+    /// What a reply says, in words: `yes`, `no`, the value, or nothing.
+    fn said(pending: &[Approval], key: Ed25519Key, text: &str) -> Option<String> {
+        matching_reply(pending, key, text).map(|(k, a)| {
+            assert_eq!(k, key);
+            match a {
+                Answer::Yes => "yes".into(),
+                Answer::No => "no".into(),
+                Answer::Secret(v) => format!("secret={}", *v),
+            }
+        })
+    }
+
     #[test]
     fn matching_stops_at_the_deadline_or_disconnect() {
         let (reply, receiver) = mpsc::unbounded_channel();
@@ -226,15 +323,16 @@ mod tests {
         let mut pending = [Approval {
             key,
             code: "0123456789abcdef".into(),
+            secret: false,
             until: Instant::now() + Duration::from_secs(60),
             sent: None,
             reply,
         }];
         let yes = "yes 0123456789abcdef";
-        assert_eq!(matching_reply(&pending, key, yes), Some((key, true)));
+        assert_eq!(said(&pending, key, yes).as_deref(), Some("yes"));
         assert_eq!(
-            matching_reply(&pending, key, "no 0123456789abcdef"),
-            Some((key, false))
+            said(&pending, key, "no 0123456789abcdef").as_deref(),
+            Some("no")
         );
         for text in [
             "YES 0123456789abcdef",
@@ -244,14 +342,14 @@ mod tests {
             " yes 0123456789abcdef\r\n",
         ] {
             assert_eq!(
-                matching_reply(&pending, key, text),
-                Some((key, true)),
+                said(&pending, key, text).as_deref(),
+                Some("yes"),
                 "{text:?}"
             );
         }
         assert_eq!(
-            matching_reply(&pending, key, "NO 0123456789abcdef\n"),
-            Some((key, false))
+            said(&pending, key, "NO 0123456789abcdef\n").as_deref(),
+            Some("no")
         );
         for text in [
             "yes 0123456789abcdef now",
@@ -262,14 +360,79 @@ mod tests {
             "yes\u{a0}0123456789abcdef",
             "",
         ] {
-            assert_eq!(matching_reply(&pending, key, text), None, "{text:?}");
+            assert_eq!(said(&pending, key, text), None, "{text:?}");
         }
+        // An approval takes no value.
+        assert_eq!(said(&pending, key, "secret 0123456789abcdef pw"), None);
         drop(receiver);
-        assert_eq!(matching_reply(&pending, key, yes), None);
+        assert_eq!(said(&pending, key, yes), None);
         let (reply, _receiver) = mpsc::unbounded_channel();
         pending[0].reply = reply;
         pending[0].until = Instant::now();
-        assert_eq!(matching_reply(&pending, key, yes), None);
+        assert_eq!(said(&pending, key, yes), None);
+    }
+
+    /// ADR-051: a secret question takes `secret CODE VALUE` and `no CODE`,
+    /// never `yes`; the value byte for byte.
+    #[test]
+    fn a_secret_is_taken_only_with_its_code() {
+        let (reply, _receiver) = mpsc::unbounded_channel();
+        let key = [2; 32];
+        let pending = [Approval {
+            key,
+            code: "0123456789abcdef".into(),
+            secret: true,
+            until: Instant::now() + Duration::from_secs(60),
+            sent: None,
+            reply,
+        }];
+        let got = |t| said(&pending, key, t);
+        assert_eq!(
+            got("secret 0123456789abcdef p@ss w0rd ё").as_deref(),
+            Some("secret=p@ss w0rd ё")
+        );
+        assert_eq!(
+            got("Secret 0123456789ABCDEF  x ").as_deref(),
+            Some("secret= x ")
+        );
+        assert_eq!(got("no 0123456789abcdef").as_deref(), Some("no"));
+        for bad in [
+            "yes 0123456789abcdef",
+            "secret 0123456789abcdee pw",
+            "secret 0123456789abcdef",
+            "secret 0123456789abcdef a\nb",
+            "pw",
+        ] {
+            assert_eq!(got(bad), None, "{bad:?}");
+        }
+        // Someone else, even with the code.
+        assert_eq!(said(&pending, [3; 32], "secret 0123456789abcdef pw"), None);
+    }
+
+    #[test]
+    fn a_secret_result_needs_a_value_and_carries_it_exactly() {
+        let ok = r#"{"ok":true,"approval":"approved","secret":"a \"b\" ё"}"#;
+        assert_eq!(
+            secret_result(ok).map(|v| v.to_string()).ok().as_deref(),
+            Some("a \"b\" ё")
+        );
+        assert!(matches!(
+            secret_result(r#"{"ok":true,"approval":"declined"}"#),
+            Err(Fail(1, _))
+        ));
+        assert!(matches!(
+            secret_result(r#"{"ok":true,"approval":"timed_out"}"#),
+            Err(Fail(4, _))
+        ));
+        for bad in [
+            r#"{"ok":true,"approval":"approved"}"#,
+            r#"{"ok":true,"approval":"approved","secret":""}"#,
+            r#"{"ok":true,"approval":"declined","secret":"x"}"#,
+            r#"{"ok":false,"approval":"approved","secret":"x"}"#,
+            "invalid",
+        ] {
+            assert!(matches!(secret_result(bad), Err(Fail(6, _))), "{bad}");
+        }
     }
 
     #[test]

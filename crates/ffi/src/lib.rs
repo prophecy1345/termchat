@@ -285,6 +285,9 @@ pub struct MessageView {
     /// ADR-032 amendment 1: a question from `ask` not answered yet: its
     /// "yes CODE" and "no CODE", for two buttons. Empty otherwise.
     pub answers: Vec<String>,
+    /// ADR-051: a question from `ask-secret` not answered yet: its code, for
+    /// Send secret and a No that sends "no CODE". Empty otherwise.
+    pub secret_code: String,
 }
 
 #[derive(uniffi::Record)]
@@ -708,6 +711,26 @@ fn answers(m: &Msg, later: &[Msg], notes: bool) -> Vec<String> {
     }
 }
 
+/// ADR-051: the code of a secret question from the contact that no later
+/// message of ours answered: `no CODE`, or our sent secret's line.
+fn secret_code(m: &Msg, later: &[Msg]) -> String {
+    if m.deleted || m.file.is_some() || m.mine {
+        return String::new();
+    }
+    let Some(code) = termchat_engine::data::secret_request(&m.text) else {
+        return String::new();
+    };
+    let no = format!("no {code}");
+    let answered = later.iter().any(|x| {
+        x.mine
+            && (x.text.trim().eq_ignore_ascii_case(&no)
+                || x.text == "secret sent"
+                || termchat_engine::data::secret_answer(&x.text)
+                    .is_some_and(|(c, _)| c.eq_ignore_ascii_case(&code)))
+    });
+    if answered { String::new() } else { code }
+}
+
 /// One message for the app; `group` when it is a group's (ADR-027).
 fn msg_view(
     m: &Msg,
@@ -783,6 +806,7 @@ fn msg_view(
             _ => None,
         },
         answers: Vec::new(),
+        secret_code: String::new(),
         author_slot: match (group, m.author) {
             (Some(_), Some(k)) if !m.mine => Some(termchat_engine::themes::name_slot(&k) as u32),
             _ => None,
@@ -1045,6 +1069,7 @@ impl Account {
             let views = all.iter().enumerate().map(|(n, m)| {
                 let mut v = msg_view(m, all, None, e.me());
                 v.answers = answers(m, &all[n + 1..], c.notes);
+                v.secret_code = secret_code(m, &all[n + 1..]);
                 v
             });
             views.collect()
@@ -1398,6 +1423,11 @@ impl Account {
 
     pub fn send(&self, index: u32, text: String) -> Result<()> {
         Ok(self.with(index, |e, i| e.send(i, &text))??)
+    }
+
+    /// ADR-051: `value` for the secret question with `code` in chat `index`.
+    pub fn send_secret(&self, index: u32, code: String, value: String) -> Result<()> {
+        Ok(self.with(index, |e, i| e.send_secret(i, &code, &value))??)
     }
 
     /// `text` as an answer to message `msg` (ADR-025).
@@ -1834,6 +1864,37 @@ mod tests {
     impl Listener for Quiet {
         fn on_event(&self, _: Event) {}
         fn on_change(&self) {}
+    }
+
+    #[test]
+    fn a_secret_question_offers_send_secret_until_answered() {
+        let msg = |mine: bool, text: &str| {
+            let mut m = Msg::default();
+            (m.mine, m.text) = (mine, text.to_string());
+            m
+        };
+        let q = termchat_engine::data::secret_question("DB?", "0123456789abcdef");
+        let theirs = msg(false, &q);
+        assert_eq!(secret_code(&theirs, &[]), "0123456789abcdef");
+        assert!(
+            answers(&theirs, &[], false).is_empty(),
+            "no Yes for a secret"
+        );
+        assert!(secret_code(&msg(true, &q), &[]).is_empty());
+        for done in [
+            "no 0123456789abcdef",
+            "secret sent",
+            "secret 0123456789abcdef pw",
+        ] {
+            assert!(
+                secret_code(&theirs, &[msg(true, done)]).is_empty(),
+                "{done}"
+            );
+        }
+        assert_eq!(
+            secret_code(&theirs, &[msg(false, "secret sent")]),
+            "0123456789abcdef"
+        );
     }
 
     #[test]

@@ -492,6 +492,105 @@ async fn mcp_asks_the_computer_first_then_the_phone() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// ADR-051: `ask-secret` hands the value to stdout byte for byte, takes it
+/// only with the current code, and leaves it in neither history nor state.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn ask_secret_hands_the_value_over_and_keeps_none() {
+    use std::io::Read;
+
+    let url = start_relay().await;
+    let dir = tmp("ask-secret");
+    let pw = secret(&dir, PASSWORD, 0o600);
+    let engine = |name| {
+        Engine::setup(
+            &dir.join(name).join("state"),
+            &Setup {
+                relay_url: &url,
+                onion_url: None,
+                tor: false,
+                nickname: name,
+                password: PASSWORD,
+            },
+        )
+        .unwrap()
+    };
+    let (mut box_, mut alice) = (engine("box"), engine("alice"));
+    pair(&mut box_, &mut alice).await;
+    let chat = alice.index(&box_.me()).unwrap();
+    drop(box_);
+    let home = dir.join("box");
+    let spawn = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_termchat"))
+            .env("TERMCHAT_HOME", &home)
+            .args(args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap()
+    };
+    let mut daemon = spawn(&["daemon", "--password-file", pw.to_str().unwrap()]);
+    pump(&mut alice, |_| home.join("daemon.sock").exists()).await;
+
+    let mut ask = spawn(&[
+        "ask-secret",
+        "alice",
+        "staging DB password?",
+        "--timeout",
+        "2m",
+    ]);
+    let code = |e: &Engine| {
+        e.data.contacts[chat]
+            .messages
+            .iter()
+            .rev()
+            .find_map(|m| termchat_engine::data::secret_request(&m.text))
+    };
+    pump(&mut alice, |e| code(e).is_some()).await;
+    let code = code(&alice).unwrap();
+    let asked = alice.data.contacts[chat]
+        .messages
+        .iter()
+        .rev()
+        .find(|m| !m.mine)
+        .unwrap();
+    assert!(asked.expires_at.is_some(), "the question goes away");
+    // Neither yes, nor another code, nor a value on two lines will do.
+    for wrong in [
+        format!("yes {code}"),
+        "secret 0000000000000000 nope".to_string(),
+        format!("secret {code} two\nlines"),
+    ] {
+        alice.send(chat, &wrong).unwrap();
+    }
+    let value = "p@ss \"word\" ё";
+    alice.send(chat, &format!("secret {code} {value}")).unwrap();
+    pump(&mut alice, |_| ask.try_wait().unwrap().is_some()).await;
+    let status = ask.wait().unwrap();
+    let (mut out, mut err) = (String::new(), String::new());
+    ask.stdout.take().unwrap().read_to_string(&mut out).unwrap();
+    ask.stderr.take().unwrap().read_to_string(&mut err).unwrap();
+    assert_eq!(status.code(), Some(0), "{err}");
+    assert_eq!(out, value, "the value, byte for byte, nothing added");
+    assert!(!err.contains("p@ss") && !err.contains(&code), "{err}");
+
+    let _ = daemon.kill();
+    let _ = daemon.wait();
+    let state = match Engine::unlock(&home.join("state"), PASSWORD.as_bytes()).unwrap() {
+        termchat_engine::Unlocked::Open(x) => x,
+        _ => panic!("state"),
+    };
+    let texts: Vec<&str> = state.data.contacts[0]
+        .messages
+        .iter()
+        .map(|m| m.text.as_str())
+        .collect();
+    assert!(texts.iter().all(|t| !t.contains("p@ss")), "{texts:?}");
+    assert!(texts.contains(&"secret received"), "{texts:?}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
 async fn ask_accepts_only_the_current_reply_from_the_verified_contact() {

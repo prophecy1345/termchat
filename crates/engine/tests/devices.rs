@@ -1191,3 +1191,50 @@ async fn observe(
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
 }
+
+/// ADR-051: a secret goes to the contact's primary device alone: no copy to
+/// our laptop, and on the phone that sent it only a line stays.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_secret_reaches_the_contact_alone_and_leaves_a_line_here() {
+    let url = start_relay().await;
+    let dir = std::env::temp_dir().join(format!("termchat-secret-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut e = linked_with_bob(&dir, &url).await;
+    let bob = e[2].me();
+    let alice = e[0].me();
+    let i = e[0].index(&bob).unwrap();
+    // The phone knows where the laptop reads its copies of this chat.
+    pump(&mut e, |e| {
+        e[1].index(&bob).is_some() && !e[0].data.contacts[i].siblings.is_empty()
+    })
+    .await;
+    // A plain message first, which the laptop does get a copy of.
+    e[0].send(i, "before").unwrap();
+    pump(&mut e, |e| has(&e[1], &bob, "before", true)).await;
+    e[0].send_secret(i, "0123456789abcdef", "hunter2 ё")
+        .unwrap();
+    assert!(
+        e[0].send_secret(i, "0123456789abcdef", "two\nlines")
+            .is_err()
+    );
+    let secret = "secret 0123456789abcdef hunter2 ё";
+    pump(&mut e, |e| {
+        has(&e[2], &alice, secret, false) && has(&e[0], &bob, "secret sent", true)
+    })
+    .await;
+    let got = e[2].data.contacts[e[2].index(&alice).unwrap()]
+        .messages
+        .iter()
+        .find(|m| m.text == secret)
+        .unwrap();
+    assert!(
+        got.expires_at.is_some(),
+        "gone from the contact in a minute"
+    );
+    e[0].send(i, "after").unwrap();
+    pump(&mut e, |e| has(&e[1], &bob, "after", true)).await;
+    let laptop = &e[1].data.contacts[e[1].index(&bob).unwrap()].messages;
+    assert!(laptop.iter().all(|m| !m.text.contains("hunter2")));
+    assert!(!has(&e[0], &bob, secret, true));
+    let _ = std::fs::remove_dir_all(&dir);
+}
