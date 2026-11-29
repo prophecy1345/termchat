@@ -1,0 +1,1 @@
+Groups: two admins changing a group at the same moment no longer split it, and removing a member from a group with many linked devices now always completes.

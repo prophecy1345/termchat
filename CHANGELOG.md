@@ -3,6 +3,17 @@
 Shown inside termchat.app: Ctrl+P, n in the terminal, Settings → What's new in
 the desktop app.
 
+## 0.42.2
+
+- Groups: when two admins change a group at the same moment, the change
+  that reached the group first wins, and the other admin's change is made
+  again on top. Before, the group split for good: a timer could silently
+  not apply, and a new member could miss messages. A second change waits a
+  moment until the first is through.
+- Groups: a group holds at most 32 devices, linked ones included, and the
+  apps now say so. Before, a group past that could not finish removing a
+  member, and the removed member kept reading.
+
 ## 0.42.1
 
 - Relay: an invite queue charges large envelopes by size (ADR-050). A
