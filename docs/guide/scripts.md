@@ -379,6 +379,46 @@ At most 10 messages a minute and 60 an hour go out per server. `--expires` makes
 
 A “yes” here is advice to the agent, not a permission. After a “yes” the agent decides what to do, and its own permission settings still decide what it may run. An agent that reads untrusted pages or issues can be steered by them: it may then send you misleading questions. Answer only questions you understand, and keep secrets out of what the agent can see.
 
+### Claude Code: a message when it waits for you on the computer
+
+`termchat mcp` sends what the agent decides to send. Claude Code's own prompts, such as "allow this command?", stay on the computer. Its `Notification` hook runs when such a prompt has waited a few seconds (`permission_prompt`) or when it has been idle for a minute (`idle_prompt`). This script, run from the hook, waits a few minutes more and sends a short line to your phone only if nobody answered on the computer meanwhile. It sends Claude Code's notice and the project's folder name, never the conversation.
+
+```sh
+#!/bin/sh
+# claude-pager: run by Claude Code's Notification hook. If the prompt is
+# still unanswered after TERMCHAT_AFTER seconds, a short line goes to the
+# phone: the notice and the project's folder name, never the conversation.
+in=$(cat)
+field() { printf '%s' "$in" | jq -r ".$1 // empty"; }
+transcript=$(field transcript_path) message=$(field message)
+project=$(basename "$(field cwd)")
+mtime() { stat -f '%m %z' "$1" 2>/dev/null || stat -c '%Y %s' "$1"; }
+before=$(mtime "$transcript")
+(
+    sleep "${TERMCHAT_AFTER:-300}"
+    # Anything answered in the terminal writes to the transcript.
+    [ "$(mtime "$transcript")" = "$before" ] &&
+        termchat send "${TERMCHAT_TO:-me}" "Claude Code, $project: $message"
+) </dev/null >/dev/null 2>&1 &
+```
+
+In `~/.claude/settings.json`:
+
+```json
+{
+  "hooks": {
+    "Notification": [
+      {
+        "matcher": "permission_prompt|idle_prompt",
+        "hooks": [{ "type": "command", "command": "TERMCHAT_HOME=$HOME/.termchat-agent TERMCHAT_TO=alice TERMCHAT_AFTER=300 $HOME/bin/claude-pager" }]
+      }
+    ]
+  }
+}
+```
+
+`TERMCHAT_AFTER` is the wait in seconds (default 300). "Answered" means anything written to the session's transcript, which also happens when the agent goes on by itself. The line is only a nudge: you answer on the computer, or on the phone if the agent asks through `termchat mcp`. It needs `jq` and a running daemon.
+
 ### Delta: a message when a thread waits for you
 
 [Delta](https://delta.dev) runs coding agents in threads. Claude Code inside a Delta thread uses `termchat mcp` like anywhere else. To hear about any thread, whatever agent runs it, this script watches it and sends a short line when a turn ends or a comment comes. It sends the thread's name you give it, never its text or code.

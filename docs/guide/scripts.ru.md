@@ -379,6 +379,46 @@ codex mcp add termchat -- termchat mcp --to alice --expires 1d
 
 «yes» здесь — совет агенту, а не разрешение. После «yes» агент сам решает, что делать, а что ему можно запускать, по-прежнему решают его собственные настройки разрешений. Агентом, который читает чужие страницы или issues, могут управлять через них: тогда он может присылать вводящие в заблуждение вопросы. Отвечайте только на понятные вопросы и не давайте агенту видеть секреты.
 
+### Claude Code: сообщение, когда он ждёт вас за компьютером
+
+`termchat mcp` отправляет то, что решит отправить агент. Собственные вопросы Claude Code, вроде «разрешить эту команду?», остаются на компьютере. Его хук `Notification` срабатывает, когда такой вопрос подождал несколько секунд (`permission_prompt`) или когда агент простаивает минуту (`idle_prompt`). Этот скрипт, запущенный из хука, ждёт ещё несколько минут и шлёт короткую строку на телефон, только если за это время никто не ответил за компьютером. Уходит уведомление Claude Code и имя папки проекта, но никогда не переписка.
+
+```sh
+#!/bin/sh
+# claude-pager: run by Claude Code's Notification hook. If the prompt is
+# still unanswered after TERMCHAT_AFTER seconds, a short line goes to the
+# phone: the notice and the project's folder name, never the conversation.
+in=$(cat)
+field() { printf '%s' "$in" | jq -r ".$1 // empty"; }
+transcript=$(field transcript_path) message=$(field message)
+project=$(basename "$(field cwd)")
+mtime() { stat -f '%m %z' "$1" 2>/dev/null || stat -c '%Y %s' "$1"; }
+before=$(mtime "$transcript")
+(
+    sleep "${TERMCHAT_AFTER:-300}"
+    # Anything answered in the terminal writes to the transcript.
+    [ "$(mtime "$transcript")" = "$before" ] &&
+        termchat send "${TERMCHAT_TO:-me}" "Claude Code, $project: $message"
+) </dev/null >/dev/null 2>&1 &
+```
+
+В `~/.claude/settings.json`:
+
+```json
+{
+  "hooks": {
+    "Notification": [
+      {
+        "matcher": "permission_prompt|idle_prompt",
+        "hooks": [{ "type": "command", "command": "TERMCHAT_HOME=$HOME/.termchat-agent TERMCHAT_TO=alice TERMCHAT_AFTER=300 $HOME/bin/claude-pager" }]
+      }
+    ]
+  }
+}
+```
+
+`TERMCHAT_AFTER` — ожидание в секундах (по умолчанию 300). «Ответили» значит, что в транскрипт сессии что-то записалось; так бывает и когда агент продолжил сам. Строка только напоминает: отвечаете вы за компьютером или на телефоне, если агент спрашивает через `termchat mcp`. Нужны `jq` и запущенный daemon.
+
 ### Delta: сообщение, когда поток ждёт вас
 
 [Delta](https://delta.dev) запускает агентов кода в потоках. Claude Code внутри потока Delta пользуется `termchat mcp`, как и везде. Чтобы узнавать о любом потоке, какой бы агент в нём ни работал, этот скрипт следит за ним и шлёт короткую строку, когда ход закончился или пришёл комментарий. Он отправляет только имя потока, которое вы ему дали, но не его текст и не код.
