@@ -128,3 +128,7 @@ Where the code differs from the text above:
 - **Offers and parts go to the contact's primary device only**, and our own linked devices get nothing, not even the history line: a `FileOffer` is never put in a `Copy`.
 - **`termchat send-file` stays at 1 MiB**: a one-shot command cannot wait for the contact to ask. `termchat recv` does not show offers.
 - The spool folder is `<state file>.spool` next to the state file. Files no message needs are shredded on the next tick, so clearing or deleting a chat frees them too. WIPE shreds the folder.
+
+## Note (2026-11-29): group frames stay small
+
+From the 2026-11-29 review (SWE 2.1). Accepted by the owner. A group's Megolm plaintext (`GroupInner`) is refused when its padded size is above 16 KiB. Parts travel only between two people (section 5), so a group never needs the large bucket, and an honest app never sends one. Before, a member could pad a group frame to 64 KiB by hand: the relay paces group sends by count, not size, so every reader got four times the traffic. Nothing on the wire changes.

@@ -1117,6 +1117,10 @@ impl GroupInner {
     }
 
     pub fn from_padded(bytes: &[u8]) -> Result<Self, Error> {
+        // ADR-043: the large bucket is for parts, and parts are never in a group.
+        if bytes.len() > SMALL_BUCKET {
+            return Err(Error::Malformed);
+        }
         let inner: Self = decode_exact(unpad(bytes)?)?;
         inner.check_body()?;
         Ok(inner)
@@ -1544,6 +1548,31 @@ mod tests {
         let raw = postcard::to_allocvec(&with(note)).unwrap();
         assert_eq!(u32::from(raw[head.len()]), KNOWN_KINDS - 1);
         assert_eq!(raw[head.len()], 42);
+    }
+
+    #[test]
+    fn group_frames_never_take_the_large_bucket() {
+        let group = |len: usize| GroupInner {
+            sender: [1; 32],
+            group: [2; 16],
+            body: Body::Message {
+                id: 1,
+                sent_at: 0,
+                expires_in: None,
+                reply_to: None,
+                text: "a".repeat(len),
+            },
+        };
+        let biggest = group(MAX_TEXT_BYTES).to_padded().unwrap();
+        assert_eq!(biggest.len(), SMALL_BUCKET);
+        assert_eq!(
+            GroupInner::from_padded(&biggest).unwrap(),
+            group(MAX_TEXT_BYTES)
+        );
+        // A valid small frame, padded out to the large bucket.
+        let mut large = pad(postcard::to_allocvec(&group(10)).unwrap());
+        large.resize(LARGE_BUCKET, 0);
+        assert!(GroupInner::from_padded(&large).is_err());
     }
 
     #[test]
