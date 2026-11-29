@@ -774,6 +774,27 @@ pub struct Large {
 }
 
 impl FileMsg {
+    /// A document of ours, under a new random id: its bytes in `data`, or
+    /// in the spool for one sent on request (`large`, ADR-043).
+    pub fn new(
+        name: &str,
+        size: u32,
+        data: Option<Vec<u8>>,
+        large: Option<Large>,
+    ) -> Result<FileMsg, String> {
+        let mut id = [0; 4];
+        getrandom::fill(&mut id).map_err(|e| e.to_string())?;
+        Ok(FileMsg {
+            id: u32::from_le_bytes(id),
+            name: name.to_string(),
+            size,
+            done: 0,
+            picture: false,
+            data,
+            large,
+        })
+    }
+
     pub fn complete(&self) -> bool {
         usize::from(self.done) == self.parts()
     }
@@ -1273,6 +1294,21 @@ pub enum Forward {
 }
 
 impl Msg {
+    /// Our document `file` going out, queued, under the chat's timer
+    /// (ADR-017; ADR-043 when its bytes wait in the spool).
+    pub fn outgoing_file(file: FileMsg, expires_in: Option<u32>) -> Msg {
+        let at = crate::engine::now();
+        Msg {
+            mine: true,
+            text: file.name.clone(),
+            at,
+            expires_at: expires_in.map(|s| at + u64::from(s)),
+            status: Status::Queued,
+            file: Some(file),
+            ..Default::default()
+        }
+    }
+
     /// Its text, or a received document whose bytes are still here; nothing
     /// for notices, deleted messages and documents already saved or sent.
     pub fn forwardable(&self) -> Option<Forward> {

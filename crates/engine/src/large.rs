@@ -104,12 +104,16 @@ impl Engine {
         if count >= MAX_OFFERS || spooled + bytes.len() > MAX_SPOOLED_MINE {
             return Err("too many large documents waiting to be taken".into());
         }
-        let mut id = [0; 4];
-        getrandom::fill(&mut id).map_err(|e| e.to_string())?;
-        let id = u32::from_le_bytes(id);
         let mut spool = [0; 12];
         getrandom::fill(&mut spool).map_err(|e| e.to_string())?;
         let spool: String = spool.iter().map(|b| format!("{b:02x}")).collect();
+        let large = Large {
+            held: true,
+            spool: spool.clone(),
+            ..Default::default()
+        };
+        let file = FileMsg::new(name, size, None, Some(large))?;
+        let id = file.id;
         let mut sealed = Vec::with_capacity(bytes.len() + large_chunks(size) * RECORD_OVERHEAD);
         for (index, part) in bytes.chunks(LARGE_CHUNK).enumerate() {
             let index = u16::try_from(index).map_err(|_| "too many parts")?;
@@ -121,29 +125,8 @@ impl Engine {
         data::create_private(&path, true)
             .and_then(|mut f| f.write_all(&sealed).and_then(|()| f.sync_all()))
             .map_err(|e| format!("cannot keep the document: {e}"))?;
-        let expires_in = self.data.contacts[i].expires_in;
-        let at = now();
-        self.data.contacts[i].messages.push(Msg {
-            mine: true,
-            text: name.to_string(),
-            at,
-            expires_at: expires_in.map(|s| at + u64::from(s)),
-            status: Status::Queued,
-            file: Some(FileMsg {
-                id,
-                name: name.to_string(),
-                size,
-                done: 0,
-                picture: false,
-                data: None,
-                large: Some(Large {
-                    held: true,
-                    spool,
-                    ..Default::default()
-                }),
-            }),
-            ..Default::default()
-        });
+        let msg = Msg::outgoing_file(file, self.data.contacts[i].expires_in);
+        self.data.contacts[i].messages.push(msg);
         Ok(())
     }
 

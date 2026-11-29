@@ -648,28 +648,9 @@ impl Engine {
         if group.messages.iter().any(busy) {
             return Err("wait until the previous file is sent".into());
         }
-        let mut id = [0; 4];
-        getrandom::fill(&mut id).map_err(|e| e.to_string())?;
-        let at = now();
-        let expires_in = group.timer();
-        self.data.groups[g].messages.push(Msg {
-            mine: true,
-            text: name.to_string(),
-            at,
-            expires_at: expires_in.map(|s| at + u64::from(s)),
-            status: Status::Queued,
-            file: Some(FileMsg {
-                id: u32::from_le_bytes(id),
-                name: name.to_string(),
-                size,
-                done: 0,
-                picture: false,
-                data: Some(bytes),
-                large: None,
-            }),
-            unfetched: false,
-            ..Default::default()
-        });
+        let file = FileMsg::new(name, size, Some(bytes), None)?;
+        let msg = Msg::outgoing_file(file, group.timer());
+        self.data.groups[g].messages.push(msg);
         self.persist();
         self.send_chunks();
         Ok(())

@@ -3500,28 +3500,10 @@ impl Engine {
                 return Ok(());
             }
         };
-        let mut id = [0; 4];
-        getrandom::fill(&mut id).map_err(|e| e.to_string())?;
         let (key, expires_in) = (c.key, c.expires_in);
-        let at = now();
-        self.data.contacts[i].messages.push(Msg {
-            mine: true,
-            text: name.to_string(),
-            at,
-            expires_at: expires_in.map(|s| at + u64::from(s)),
-            status: Status::Queued,
-            file: Some(FileMsg {
-                id: u32::from_le_bytes(id),
-                name: name.to_string(),
-                size,
-                done: 0,
-                picture: false,
-                data: Some(bytes),
-                large: None,
-            }),
-            unfetched: false,
-            ..Default::default()
-        });
+        let file = FileMsg::new(name, size, Some(bytes), None)?;
+        let msg = Msg::outgoing_file(file, expires_in);
+        self.data.contacts[i].messages.push(msg);
         self.persist();
         match self.has_session(&key) {
             true => self.send_chunks(),
