@@ -584,6 +584,7 @@ pub enum Body {
     /// that chat only if it came in our queue for that contact.
     Copy {
         contact: Ed25519Key,
+        #[serde(deserialize_with = "one_level")]
         body: Box<Body>,
     },
     /// ADR-031: a liveness pulse for a contact's direct queue.
@@ -667,6 +668,7 @@ pub enum Body {
     /// ADR-046: a note to self, from one of our devices to another: a
     /// `Message`, `Edit`, `Delete`, `File` chunk or `React` (a star).
     Note {
+        #[serde(deserialize_with = "one_level")]
         body: Box<Body>,
     },
     /// A kind this version does not know, from a newer client (ADR-025): its
@@ -1125,19 +1127,7 @@ impl GroupInner {
             // ADR-041: receipts are between two people, never in a group.
             // ADR-042: every member would read the admin token.
             // ADR-043: offers are between two people for now.
-            Body::Heartbeat { .. }
-            | Body::Receipt { .. }
-            | Body::GroupAdminKeys { .. }
-            | Body::FileOffer { .. }
-            | Body::FileWant { .. }
-            | Body::FileAck { .. }
-            | Body::FileStop { .. }
-            | Body::FilePart { .. }
-            | Body::IntroAsk { .. }
-            | Body::IntroGrant { .. }
-            | Body::IntroDecline { .. }
-            | Body::IntroOffer { .. }
-            | Body::Note { .. } => Err(Error::Malformed),
+            body if direct_only(body) => Err(Error::Malformed),
             body => check_body(body),
         }
     }
@@ -1168,19 +1158,16 @@ impl GroupCiphertext {
     }
 }
 
-fn check_body(body: &Body) -> Result<(), Error> {
-    match body {
-        Body::Text { text, .. } | Body::Message { text, .. } | Body::Edit { text, .. }
-            if text.len() > MAX_TEXT_BYTES =>
-        {
-            Err(Error::TooLarge)
-        }
-        Body::Unknown => Err(Error::Malformed),
-        // One level: a copy of a copy is no message anyone sent.
-        // ADR-042: the admin token goes to the admin's primary device alone.
-        Body::Copy { body, .. } => match **body {
-            Body::Copy { .. }
-            | Body::Heartbeat { .. }
+/// Kinds that go to one device of one person only: never in a group
+/// message, never inside a `Copy`.
+fn direct_only(body: &Body) -> bool {
+    matches!(
+        body,
+        // ADR-041: receipts are between two people.
+        // ADR-042: the admin token goes to one admin's primary device alone.
+        // ADR-043: offers are between two people for now.
+        // ADR-046: a note goes to our own devices only.
+        Body::Heartbeat { .. }
             | Body::Receipt { .. }
             | Body::GroupAdminKeys { .. }
             | Body::FileOffer { .. }
@@ -1192,9 +1179,46 @@ fn check_body(body: &Body) -> Result<(), Error> {
             | Body::IntroGrant { .. }
             | Body::IntroDecline { .. }
             | Body::IntroOffer { .. }
-            | Body::Note { .. } => Err(Error::Malformed),
-            ref inner => check_body(inner),
-        },
+            | Body::Note { .. }
+    )
+}
+
+thread_local! {
+    /// Set while the inner body of a `Note` or `Copy` decodes.
+    static NESTED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// ADR-046 amendment 4: the inner body of a `Note` or `Copy` refuses another
+/// `Note` or `Copy` before decoding it, so no input nests deeper than two
+/// levels; `postcard` would otherwise recurse as deep as the bytes say.
+fn one_level<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Box<Body>, D::Error> {
+    struct Reset;
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            NESTED.with(|n| n.set(false));
+        }
+    }
+    if NESTED.with(|n| n.replace(true)) {
+        return Err(serde::de::Error::custom("nested body"));
+    }
+    let _reset = Reset;
+    Body::deserialize(d).map(Box::new)
+}
+
+fn check_body(body: &Body) -> Result<(), Error> {
+    match body {
+        Body::Text { text, .. } | Body::Message { text, .. } | Body::Edit { text, .. }
+            if text.len() > MAX_TEXT_BYTES =>
+        {
+            Err(Error::TooLarge)
+        }
+        Body::Unknown => Err(Error::Malformed),
+        // One level: a copy of a copy is no message anyone sent.
+        // ADR-042: the admin token goes to the admin's primary device alone.
+        Body::Copy { body, .. } if matches!(**body, Body::Copy { .. }) || direct_only(body) => {
+            Err(Error::Malformed)
+        }
+        Body::Copy { body, .. } => check_body(body),
         Body::Receipt {
             messages, files, ..
         } if messages.len() > MAX_RECEIPT_IDS || files.len() > MAX_RECEIPT_IDS => {
@@ -1665,6 +1689,86 @@ mod tests {
             }),
         };
         assert!(with(copy).to_padded().is_err());
+    }
+
+    /// ADR-046 amendment 4 (review 2026-11-29, finding 1): `Note` and `Copy`
+    /// nested as deep as each bucket holds are refused, on a small stack,
+    /// before the decode recurses; one level still decodes.
+    #[test]
+    fn nesting_is_refused_while_decoding_in_every_bucket() {
+        let leaf = Body::Delete { id: 1 };
+        let tail = postcard::to_allocvec(&leaf).unwrap();
+        // The bytes of a value that ends in `leaf`, without the leaf.
+        let head = |all: Vec<u8>| all[..all.len() - tail.len()].to_vec();
+        let note = head(
+            postcard::to_allocvec(&Body::Note {
+                body: Box::new(leaf.clone()),
+            })
+            .unwrap(),
+        );
+        let copy = head(
+            postcard::to_allocvec(&Body::Copy {
+                contact: [4; 32],
+                body: Box::new(leaf.clone()),
+            })
+            .unwrap(),
+        );
+        let inner_head = head(postcard::to_allocvec(&with(leaf.clone())).unwrap());
+        let group_head = head(
+            postcard::to_allocvec(&GroupInner {
+                sender: [1; 32],
+                group: [3; 16],
+                body: leaf.clone(),
+            })
+            .unwrap(),
+        );
+
+        // Fill the bucket with levels of the given pattern, then the leaf.
+        let nested = |head: &[u8], levels: &[&[u8]], bucket: usize| {
+            let mut raw = head.to_vec();
+            for level in levels.iter().cycle() {
+                if raw.len() + level.len() + tail.len() >= bucket {
+                    break;
+                }
+                raw.extend_from_slice(level);
+            }
+            raw.extend_from_slice(&tail);
+            raw.push(0x80);
+            raw.resize(bucket, 0);
+            raw
+        };
+        let mut cases = Vec::new();
+        for bucket in BUCKETS {
+            for levels in [
+                vec![note.as_slice()],
+                vec![copy.as_slice()],
+                vec![copy.as_slice(), note.as_slice()],
+            ] {
+                cases.push((true, nested(&inner_head, &levels, bucket)));
+                cases.push((false, nested(&group_head, &levels, bucket)));
+            }
+        }
+        std::thread::Builder::new()
+            .stack_size(256 << 10)
+            .spawn(move || {
+                for (direct, raw) in cases {
+                    if direct {
+                        assert_eq!(Inner::from_padded(&raw), Err(Error::Malformed));
+                    } else {
+                        assert_eq!(GroupInner::from_padded(&raw), Err(Error::Malformed));
+                    }
+                }
+                // One level still decodes, and the flag does not stick.
+                for _ in 0..2 {
+                    let ok = with(Body::Note {
+                        body: Box::new(leaf.clone()),
+                    });
+                    assert_eq!(Inner::from_padded(&ok.to_padded().unwrap()), Ok(ok));
+                }
+            })
+            .unwrap()
+            .join()
+            .unwrap();
     }
 
     #[test]

@@ -95,6 +95,21 @@ The receiving device already drops a `Note { Message }` whose id it holds, so a 
 
 UI only: nothing on the wire or in storage changes.
 
+## Amendment 4 (2026-11-29, accepted by the owner; after the security review of 0.40.0): no nesting at decode time
+
+**Context.** Section 2 forbids a `Note` inside a `Note`, but `check_body` runs after the decode, and `postcard` decodes as deep as the bytes say, one call per level. A `Note` costs one byte a level, so one envelope in the 16 KiB bucket holds about 16 000 levels and overflows every stack in use. A stack overflow kills the process; the envelope is not acknowledged, so the app dies again at every start until the envelope expires (finding 1 of [review-2026-11-29](../security/review-2026-11-29.md)). Anyone who can make us decrypt one message can do it: a stranger holding a public invite, a contact, a group member. `Body::Copy` is recursive the same way (33 bytes a level, at most about 500 levels today, no margin by design).
+
+**Decision.**
+
+- The inner body of `Note` and of `Copy` is decoded by a decoder of its own that refuses a `Note` or a `Copy` inside, **before** decoding it. A body is then at most two levels deep, whatever the bytes say.
+- The refusal is the same `Malformed` as today's after-the-decode check, so a message refused now was refused before: nothing on the wire changes, and no `Understands` level is needed.
+- `check_body` keeps its checks of which kinds may sit inside which; the forbidden lists for a group message and for a `Copy` become one shared list, so the two cannot drift apart.
+- Tests decode nested `Note` and `Copy` in every bucket, for `Inner` and `GroupInner`, on a small stack. The fuzzers `inner` and `group` get inputs up to 64 KiB and one seed per bucket (finding 3).
+
+**Honest limits.** A user already hit keeps the crash until they update; the hostile envelope then decodes to an error and is acknowledged. Older clients stay exposed until they update.
+
+**Rejected.** A depth counter for the whole decode: more code, and a limit to choose, while two levels are all the protocol needs. A bigger stack: it moves the limit, it does not remove it.
+
 ## Implementation notes (2026-11-24)
 
 - **Notes is a contact that is no one** (`notes`, key `NOTES_KEY`, all 0xff), so every chat feature works on it in all three apps. It has no identity slot, so no queue, key or session is ever made for it; sending to it marks the note sent and passes it to our devices.
