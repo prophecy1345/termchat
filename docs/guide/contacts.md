@@ -52,7 +52,7 @@ When two of your contacts should meet, introduce them instead of copying an invi
 - **Then Bob decides.** His chat with you shows "introduces Carol·67890": **Add** or **Ignore**. Add opens the new chat; Carol's app accepts him by itself, since she already said yes.
 - In the terminal the answers are in the chat menu too: **Ctrl+P**, then **a** (allow or add), **c** (allow incognito), **n** (decline or ignore).
 
-The new contact starts **not verified**: you passed the invite on, and the two of them should compare their safety number before trusting it. An introduction nobody answers is dropped after 7 days. Everyone needs version 0.32.0 or later; groups and chains (Bob passing Carol on) are not possible.
+The new contact starts **not verified**: you passed the invite on, and the two of them should compare their safety number before trusting it. An introduction nobody answers is dropped after 7 days. If Carol already knows Bob, her chat only says so and nothing goes back, so you cannot tell that from no answer. A contact can leave at most 5 introductions waiting with you at a time. Everyone needs version 0.32.0 or later; groups and chains (Bob passing Carol on) are not possible.
 
 ## Safety number, once per contact
 

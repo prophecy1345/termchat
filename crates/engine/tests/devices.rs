@@ -1071,3 +1071,51 @@ async fn notes_go_to_our_other_device_and_nowhere_else() {
     );
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+/// ADR-045 amendment 1: introductions (and documents on request, ADR-043)
+/// come from a contact's primary device only; the same from a linked one is
+/// dropped.
+#[tokio::test(flavor = "multi_thread")]
+async fn introductions_come_from_a_contacts_primary_device_only() {
+    use termchat_core::proto::{Body, ServerFrame};
+    use termchat_engine::Event;
+    use termchat_engine::engine::Link;
+
+    let url = start_relay().await;
+    let dir = std::env::temp_dir().join(format!("termchat-devices-intro-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut e = linked_with_bob(&dir, &url).await;
+    let (alice, laptop, bob) = (e[0].me(), e[1].me(), e[2].me());
+    pump(&mut e, |e| {
+        e[2].index(&alice).is_some_and(|i| {
+            e[2].data.contacts[i]
+                .their_devices
+                .as_ref()
+                .is_some_and(|l| l.devices.iter().any(|d| d.ed25519 == laptop))
+        }) && e[1].core().has_session(&bob)
+    })
+    .await;
+    let a = e[2].index(&alice).unwrap();
+    let recv_id = e[2].data.contacts[a].mine.as_ref().unwrap().recv_id;
+    for (from, intro) in [(1, 1), (0, 2)] {
+        let ask = Body::IntroAsk {
+            intro,
+            nickname: "carol".into(),
+            key: [9; 32],
+        };
+        let envelope = e[from].core().encrypt(&bob, ask).unwrap();
+        let frame = ServerFrame::Deliver {
+            recv_id,
+            relay_id: u64::MAX,
+            envelope,
+        };
+        let link = Link {
+            who: alice,
+            relay: url.clone(),
+        };
+        e[2].on_relay((link, Event::Frame(frame)));
+    }
+    let ids: Vec<u64> = e[2].data.intros.iter().map(|x| x.id).collect();
+    assert_eq!(ids, [2], "only the primary's introduction waits");
+    std::fs::remove_dir_all(&dir).unwrap();
+}

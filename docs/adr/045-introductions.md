@@ -75,10 +75,26 @@ Alice is trusted as far as an introducer can be: she sees nothing of the new con
 - **Bob asked first, then Carol:** reveals Carol to Bob before she agreed; Carol's consent matters more, because her address is what is shared.
 - **Introductions in groups:** a group already brings its members together on the admin's invitation (ADR-027).
 
+## Amendment 1 (2026-11-29, accepted by the owner; after the security review of 0.40.0): no answer by itself
+
+**Context.** Section 3 says an `IntroAsk` naming Carol's own key or a contact of hers "says so" instead. The code also sent `IntroDecline` to Alice at once, with no action by Carol, and only for a known key. So any contact with a changed client learned whether a key was among Carol's contacts, or one of her incognito identities (ADR-014), one key per message and without a limit: known keys were not counted against the 5 (finding 2 of [review-2026-11-29](../security/review-2026-11-29.md)). On Bob's side, `IntroOffer` had no bound at all: a contact could leave any number waiting in the state (finding 4). And the code let a contact's linked device send these kinds, while section 2 says primary devices only.
+
+**Decision.**
+
+- **Nothing goes out unless Carol acts.** An `IntroAsk` for a key Carol already knows (a contact, or any identity of hers, incognito ones included) waits like any other and shows "they wanted you to meet …, whom you already know", with **Dismiss** only. Dismiss and expiry send nothing; Alice sees "waiting" until the 7 days end, the same as for a person who ignores the request. Allow and Decline stay for unknown keys, and only Carol's tap sends their answer.
+- **Known keys count.** Every waiting `IntroAsk`, known key or not, counts against the **5** per introducer; a sixth is dropped without an answer.
+- **Bob keeps at most 5** waiting `IntroOffer` per introducer, each for 7 days; a sixth is dropped. An offer has no answer, so dropping it tells Alice nothing.
+- **Primary devices only, as section 2 says.** `IntroAsk`, `IntroGrant`, `IntroDecline` and `IntroOffer` from a contact's linked device are dropped; the same holds for the kinds of ADR-043 (`FileOffer`, `FileWant`, `FileAck`, `FileStop`, `FilePart`).
+
+**Honest limits.** A contact still learns something from Carol's own answer: a Decline proves she saw the request. That is the answer she chose to give. The line "whom you already know" still tells Carol that someone probed; it does not tell her why.
+
+**Rejected.** Treating a known key like an unknown one, with Allow: Allow would hand Bob a second invite to someone he may already have, for no gain.
+
 ## Implementation notes (2026-11-24)
 
 - `IntroAsk` carries Bob's Ed25519 key (`key`), not his whole `Identity`: the fingerprint and the match against his request need only that, and the engine keeps no other part of a contact's identity at hand.
 - The menu item is **Introduce** (no ellipsis, CONTRIBUTING rule 17); in the terminal it is **o** in the chat menu.
+- Amendment 1 (2026-11-29): an `IntroAsk` for a key we know is kept, counted and expired like any other, but asks nothing at all: the line "whom you already know" is all Carol sees, so there is no Dismiss to press. Same effect, no new control in three apps.
 
 ## Dependencies
 

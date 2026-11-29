@@ -9,8 +9,9 @@ use termchat_core::proto::INTRO_LEVEL;
 
 /// An introduction not finished by then is dropped, its code too.
 const INTRO_TTL: u64 = 7 * 86_400;
-/// Introductions waiting for our answer, per introducer.
-const MAX_ASKED: usize = 5;
+/// Introductions waiting here, per introducer and side: asked of us as
+/// Carol, offered to us as Bob (ADR-045 amendment 1).
+const MAX_WAITING: usize = 5;
 
 /// What the chat with the introducer asks of us, for the apps.
 pub enum PendingIntro {
@@ -115,7 +116,7 @@ impl Engine {
                 alice,
                 nickname,
                 bob,
-            } if *alice == alice_key => Some(PendingIntro::Ask {
+            } if *alice == alice_key && !self.knows(bob) => Some(PendingIntro::Ask {
                 id: intro.id,
                 nickname: clean(nickname),
                 fingerprint: short(bob),
@@ -133,6 +134,16 @@ impl Engine {
             }),
             _ => None,
         })
+    }
+
+    /// One of our identities, or a contact of any of them.
+    fn knows(&self, key: &Ed25519Key) -> bool {
+        self.slot_of(key).is_some() || self.index(key).is_some()
+    }
+
+    /// `MAX_WAITING` introductions of this kind are already here.
+    fn intros_full(&self, kind: impl Fn(&IntroPart) -> bool) -> bool {
+        self.data.intros.iter().filter(|x| kind(&x.part)).count() >= MAX_WAITING
     }
 
     fn intro_at(&self, id: u64, alice: &Ed25519Key) -> Option<usize> {
@@ -260,19 +271,14 @@ impl Engine {
             } => {
                 let asked =
                     |p: &IntroPart| matches!(p, IntroPart::Asked { alice, .. } if *alice == from);
-                let waiting = self.data.intros.iter().filter(|x| asked(&x.part)).count();
-                if waiting >= MAX_ASKED || self.data.intros.iter().any(|x| x.id == intro) {
+                if self.intros_full(asked) || self.data.intros.iter().any(|x| x.id == intro) {
                     return;
                 }
                 let name = format!("{}·{}", clean(&nickname), short(&key));
-                if self.slot_of(&key).is_some() || self.index(&key).is_some() {
-                    let _ = self.transmit(&from, Body::IntroDecline { intro });
-                    self.system(
-                        i,
-                        format!("they wanted you to meet {name}, whom you already know"),
-                    );
-                    return;
-                }
+                // ADR-045 amendment 1: a key we know waits and counts like
+                // any other, asks nothing and sends nothing, so the answer
+                // never tells the introducer whom we know.
+                let known = self.knows(&key);
                 self.data.intros.push(Intro {
                     id: intro,
                     at: now(),
@@ -282,6 +288,13 @@ impl Engine {
                         bob: key,
                     },
                 });
+                if known {
+                    self.system(
+                        i,
+                        format!("they wanted you to meet {name}, whom you already know"),
+                    );
+                    return;
+                }
                 self.system(
                     i,
                     format!("they want to introduce you to {name}: allow or decline"),
@@ -335,9 +348,11 @@ impl Engine {
                 invite,
             } => {
                 let carol = invite.identity.ed25519;
-                if self.data.intros.iter().any(|x| x.id == intro)
-                    || self.slot_of(&carol).is_some()
-                    || self.index(&carol).is_some()
+                let offered =
+                    |p: &IntroPart| matches!(p, IntroPart::Offered { alice, .. } if *alice == from);
+                if self.intros_full(offered)
+                    || self.data.intros.iter().any(|x| x.id == intro)
+                    || self.knows(&carol)
                 {
                     return;
                 }

@@ -2351,9 +2351,22 @@ impl Engine {
             }
             // Queue addresses and reader grants are not part of the signed roster.
             // Only the admin's primary device may send them or revoke a reader.
+            // ADR-045 amendment 1: introductions and documents on request
+            // (ADR-043) come from a contact's primary device only, too.
             if matches!(
                 got.body,
-                Body::GroupInvite { .. } | Body::GroupMove { .. } | Body::GroupLeave { .. }
+                Body::GroupInvite { .. }
+                    | Body::GroupMove { .. }
+                    | Body::GroupLeave { .. }
+                    | Body::IntroAsk { .. }
+                    | Body::IntroGrant { .. }
+                    | Body::IntroDecline { .. }
+                    | Body::IntroOffer { .. }
+                    | Body::FileOffer { .. }
+                    | Body::FileWant { .. }
+                    | Body::FileAck { .. }
+                    | Body::FileStop { .. }
+                    | Body::FilePart { .. }
             ) {
                 return self.persist();
             }
