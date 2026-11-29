@@ -19,7 +19,7 @@ serde_json = "1.0.154"
 serde = { version = "1.0.229", features = ["derive"] }
 termchat-core = { path = "../core" }
 termchat-engine = { path = "../engine", default-features = false }
-tokio = { version = "1.53.3", features = ["rt-multi-thread", "macros", "time", "sync", "net", "signal", "io-util"] }
+tokio = { version = "1.53.3", features = ["rt-multi-thread", "macros", "time", "sync", "net", "signal", "io-util", "io-std"] }
 zeroize = "1.9.1"
 # ADR-037: the safety-number QR code in the terminal; the same crate and
 # version the desktop app uses, no image library.

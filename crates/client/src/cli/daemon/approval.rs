@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use termchat_core::proto::{Ed25519Key, MAX_TEXT_BYTES};
-use termchat_engine::{Engine, data::Status};
+use termchat_engine::{Engine, data::Status, engine::NOTES_KEY};
 use tokio::sync::mpsc;
 
 use super::{Fail, Mark, last_mark, ok, status_of};
@@ -21,6 +21,7 @@ enum Outcome {
     UnknownContact,
     TimedOut,
     Ineligible,
+    NoDevice,
     Busy,
     SendFailed,
     Unavailable,
@@ -34,6 +35,7 @@ impl Outcome {
     fn result(self) -> Result<(), Fail> {
         let (code, why) = match self {
             Self::Approved => return Ok(()),
+            Self::NoDevice => (5, "no device of yours takes notes to answer"),
             Self::Declined => (1, "approval declined"),
             Self::Invalid => (2, "invalid approval request"),
             Self::UnknownContact => (3, "contact not found or ambiguous"),
@@ -89,15 +91,21 @@ pub(super) fn register(
                 .filter(|s| !s.trim().is_empty())
                 .ok_or(Outcome::Invalid)
         };
-        let query = field("to")?;
         let question = field("text")?;
         let timeout = request["timeout"]
             .as_u64()
             .filter(|&n| n > 0)
             .ok_or(Outcome::Invalid)?;
-        let i = e.find(query).map_err(|_| Outcome::UnknownContact)?;
-        let key = e.data.contacts[i].key;
-        e.verified_contact(&key).map_err(|_| Outcome::Ineligible)?;
+        // ADR-049: in Notes, any device of ours answers.
+        let (i, key) = if request["notes"] == true {
+            let i = e.notes_reach_a_device().ok_or(Outcome::NoDevice)?;
+            (i, NOTES_KEY)
+        } else {
+            let i = e.find(field("to")?).map_err(|_| Outcome::UnknownContact)?;
+            let key = e.data.contacts[i].key;
+            e.verified_contact(&key).map_err(|_| Outcome::Ineligible)?;
+            (i, key)
+        };
         if pending.iter().any(|p| p.key == key) {
             return Err(Outcome::Busy);
         }
@@ -162,8 +170,8 @@ pub(super) fn progress(
         if p.reply.is_closed() {
             return false;
         }
-        let outcome = match e.verified_contact(&p.key) {
-            Err(_) => Some(Outcome::Ineligible),
+        let outcome = match eligible(e, &p.key) {
+            Err(outcome) => Some(outcome),
             Ok(i) => p.check(e, i, answer),
         };
         if let Some(outcome) = outcome {
@@ -171,6 +179,15 @@ pub(super) fn progress(
         }
         outcome.is_none()
     });
+}
+
+/// Where a pending question still may be answered from: Notes with a device
+/// of ours, or the verified contact.
+fn eligible(e: &Engine, key: &Ed25519Key) -> Result<usize, Outcome> {
+    if *key == NOTES_KEY {
+        return e.notes_reach_a_device().ok_or(Outcome::NoDevice);
+    }
+    e.verified_contact(key).map_err(|_| Outcome::Ineligible)
 }
 
 impl Approval {

@@ -1123,3 +1123,71 @@ async fn introductions_come_from_a_contacts_primary_device_only() {
     assert_eq!(ids, [2], "only the primary's introduction waits");
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+/// ADR-049: a new note from our other device reaches the daemon's observer
+/// as from Notes; an edit does not, and a contact's text stays theirs.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_note_from_our_device_is_observed_as_from_notes() {
+    let url = start_relay().await;
+    let dir = std::env::temp_dir().join(format!("termchat-notes-ask-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut e = linked_with_bob(&dir, &url).await;
+    let level = termchat_core::proto::NOTES_LEVEL;
+    pump(&mut e, |e| {
+        e[0].data
+            .contacts
+            .iter()
+            .any(|c| c.own && c.understands >= level)
+    })
+    .await;
+    assert!(e[0].notes_reach_a_device().is_some());
+    assert!(e[2].notes_reach_a_device().is_none());
+
+    let mut seen: Vec<(bool, String)> = Vec::new();
+
+    let laptop = e[1].notes().unwrap();
+    e[1].send(laptop, "yes 0123456789abcdef").unwrap();
+    observe(&mut e, &mut seen, |s| !s.is_empty(), 0).await;
+    assert_eq!(seen, [(true, "yes 0123456789abcdef".to_string())]);
+
+    // An edit of that note, then a contact's text: neither is from Notes.
+    e[1].edit_message(laptop, 0, "no 0123456789abcdef").unwrap();
+    let alice = e[2].find("alice").unwrap();
+    e[2].send(alice, "yes 0123456789abcdef").unwrap();
+    observe(&mut e, &mut seen, |s| s.len() >= 2, 500).await;
+    assert_eq!(seen[1], (false, "yes 0123456789abcdef".to_string()));
+    assert_eq!(seen.len(), 2, "{seen:?}");
+}
+
+/// Pumps like `pump`, with `e[0]` telling what it observes into `seen`;
+/// then `linger` ms more, to catch what should not come.
+async fn observe(
+    e: &mut [Box<Engine>],
+    seen: &mut Vec<(bool, String)>,
+    until: impl Fn(&[(bool, String)]) -> bool,
+    linger: u64,
+) {
+    use termchat_engine::engine::NOTES_KEY;
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let mut stop: Option<Instant> = None;
+    while stop.is_none_or(|t| Instant::now() < t) {
+        assert!(Instant::now() < deadline, "timed out with {seen:?}");
+        if stop.is_none() && until(seen) {
+            stop = Some(Instant::now() + Duration::from_millis(linger));
+        }
+        for (n, x) in e.iter_mut().enumerate() {
+            while let Ok(ev) = x.events.try_recv() {
+                if n == 0 {
+                    x.on_relay_observing_direct_text(ev, &mut |key, text| {
+                        seen.push((key == NOTES_KEY, text.to_string()));
+                    });
+                } else {
+                    x.on_relay(ev);
+                }
+            }
+            x.tick();
+            x.happened.clear();
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}

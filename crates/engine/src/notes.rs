@@ -116,6 +116,11 @@ impl Engine {
         self.react(i, m, if starred { None } else { Some(0) })
     }
 
+    /// ADR-049: Notes, with a device of ours that takes them, to ask from.
+    pub fn notes_reach_a_device(&self) -> Option<usize> {
+        self.notes().filter(|_| !self.note_devices().is_empty())
+    }
+
     /// Our own devices that take notes now.
     fn note_devices(&self) -> Vec<Ed25519Key> {
         let c = self.data.contacts.iter();

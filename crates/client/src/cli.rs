@@ -21,10 +21,12 @@ mod daemon;
 mod group;
 #[cfg(unix)]
 mod hook;
+#[cfg(unix)]
+mod mcp;
 mod run;
 mod unit;
 
-pub const COMMANDS: [&str; 16] = [
+pub const COMMANDS: [&str; 17] = [
     "init",
     "daemon",
     "invite",
@@ -38,6 +40,7 @@ pub const COMMANDS: [&str; 16] = [
     "ask",
     "run",
     "hook",
+    "mcp",
     "page",
     "resolve",
     "systemd-unit",
@@ -67,6 +70,8 @@ const USAGE: &str = "usage:
                                         (prints a unit that tells them when a unit fails)
   termchat hook --token-file PATH --route NAME=contact:CONTACT|group:GROUP [...]
                                         (monitoring webhooks; termchat hook --help)
+  termchat mcp (--to CONTACT | --notes) [--expires 1h]
+                                        (MCP server for coding agents; termchat mcp --help)
 identity options: --password-file PATH | --password-stdin, --timeout SECS (default 60)
 state folder: TERMCHAT_HOME, or ~/.termchat";
 
@@ -349,6 +354,13 @@ async fn command(args: &[String]) -> Result<(), Fail> {
         return hook::run(&args[1..]).await;
         #[cfg(not(unix))]
         return fail(2, "termchat hook needs Linux or macOS");
+    }
+    // ADR-049: flags of its own; the daemon holds the identity.
+    if args.first().is_some_and(|c| c == "mcp") {
+        #[cfg(unix)]
+        return mcp::run(&args[1..]).await;
+        #[cfg(not(unix))]
+        return fail(2, "termchat mcp needs Linux or macOS");
     }
     let a = parse(args)?;
     if a.command == "run" {

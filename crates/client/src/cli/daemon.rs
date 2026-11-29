@@ -268,7 +268,14 @@ fn handle(
 ) {
     let s = |k: &str| request[k].as_str().map(str::to_string);
     let timeout = Duration::from_secs(request["timeout"].as_u64().unwrap_or(60));
+    // ADR-049: Notes instead of a contact, for `send`.
+    let notes = request["notes"] == true;
     let find = |e: &Engine, q: Option<String>| -> Result<usize, Fail> {
+        if notes {
+            return e
+                .notes_reach_a_device()
+                .ok_or_else(|| Fail(5, "no device of yours takes notes".into()));
+        }
         let q = q.ok_or_else(|| Fail(2, "no contact given".into()))?;
         e.find(&q).map_err(|why| Fail(3, why))
     };
@@ -500,6 +507,11 @@ fn hand(r: &mut Reader, record: String) {
         r.backlog.fetch_add(1, Ordering::Relaxed);
     }
     r.got += 1;
+}
+
+/// What an `ask` answer line means (ADR-049 reads it as `termchat ask` does).
+pub(super) fn approval_result(line: &str) -> Result<(), Fail> {
+    approval::result(line)
 }
 
 /// The command side: through a running daemon, if one answers for this

@@ -356,6 +356,29 @@ From the webhook receiver, a route pages instead of sending: `--route oncall=pag
 
 An acknowledgement only stops the reminders. It authorizes nothing on the server, and nothing a contact sends can run a command there.
 
+## A pager for coding agents
+
+A coding agent (Claude Code, Codex, Cursor and others) can tell you on your phone that a long task is done, or ask a yes or no question and wait for your answer. `termchat mcp` is a local MCP server for it, through the running daemon. It needs Linux or macOS and a running `termchat daemon` for the same `TERMCHAT_HOME`. [ADR-049](../adr/049-mcp-pager.md)
+
+Pick where the messages go, once, in the config line. The agent cannot change it.
+
+- **Your own Notes** (`--notes`): the daemon runs your own identity, and your phone is linked to it as a device. The agent's messages appear in Notes on every device of yours. To answer a question, write the answer line as a new note on your phone.
+- **One contact** (`--to CONTACT`): give the agent an identity of its own with its own `TERMCHAT_HOME`, as under “Setting up a server”, and make your phone its only, verified contact. The messages appear in a chat of their own. Answer in that chat.
+
+```sh
+claude mcp add termchat -- termchat mcp --notes
+codex mcp add termchat -- termchat mcp --to alice --expires 1d
+```
+
+The agent gets two tools and nothing else:
+
+- `notify(text)` sends a text of at most 4,000 bytes.
+- `ask(question, minutes)` sends the question with a one-time code, as `termchat ask` does, and waits 1 to 60 minutes (10 by default). Answer with `yes CODE` or `no CODE`. The agent gets `yes`, `no` or `no answer`.
+
+At most 10 messages a minute and 60 an hour go out per server. `--expires` makes them disappear on the phone after that time. The agent cannot read your messages, see your contacts or send files.
+
+A “yes” here is advice to the agent, not a permission. After a “yes” the agent decides what to do, and its own permission settings still decide what it may run. An agent that reads untrusted pages or issues can be steered by them: it may then send you misleading questions. Answer only questions you understand, and keep secrets out of what the agent can see.
+
 ## Your own AI bot
 
 termchat has no AI inside, and nothing you write reaches a model unless you send it there. If you want one, run it as a contact of its own: [`deploy/ai-bot/termchat-ai-bot`](https://github.com/prophecy1345/termchat/blob/main/deploy/ai-bot/termchat-ai-bot) answers each message with a language model, next to a [daemon](#a-daemon-for-a-bot-that-answers) on a machine of yours. It needs only Python 3.

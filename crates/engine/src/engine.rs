@@ -2265,6 +2265,21 @@ impl Engine {
         }
     }
 
+    /// A note from one of our devices, filed; a new note's text, once
+    /// saved, goes to `observe` as from `NOTES_KEY` (ADR-049).
+    fn own_note(&mut self, body: Body, observe: &mut dyn FnMut(Ed25519Key, &str)) -> bool {
+        let text = match &body {
+            Body::Message { text, .. } => Some(text.clone()),
+            _ => None,
+        };
+        self.note_in(body);
+        let saved = self.persist();
+        if let Some(text) = text.filter(|_| saved) {
+            observe(NOTES_KEY, &text);
+        }
+        saved
+    }
+
     /// Decrypts and stores one delivery from the queue of `who`: one of our
     /// identities (its invite queue) or a contact (our queue for them).
     /// `true` once it is safe to ack: the message is on disk, or there was
@@ -2338,7 +2353,7 @@ impl Engine {
                         }
                     }
                     // ADR-046: a note from another device of ours.
-                    Body::Note { body } => self.note_in(*body),
+                    Body::Note { body } => return self.own_note(*body, observe),
                     _ => {}
                 }
                 return self.persist();
@@ -2519,8 +2534,7 @@ impl Engine {
             }
             // ADR-046: notes come only from our own devices.
             Body::Note { body } if self.data.contacts[i].own => {
-                self.note_in(*body);
-                return self.persist();
+                return self.own_note(*body, observe);
             }
             Body::Note { .. } => return self.persist(),
             // ADR-045: introductions, between accepted contacts only.

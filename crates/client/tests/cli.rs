@@ -82,6 +82,287 @@ async fn pump(phone: &mut Engine, mut done: impl FnMut(&Engine) -> bool) {
     }
 }
 
+/// ADR-049: one tools/call through a fresh `termchat mcp`, while `phone`
+/// runs; the answer's text and whether it is an error.
+#[cfg(unix)]
+async fn mcp_once(
+    phone: &mut Engine,
+    home: &Path,
+    flags: &[&str],
+    call: &str,
+    mut meanwhile: impl FnMut(&mut Engine),
+) -> (String, bool) {
+    use std::io::Write;
+    let mut child = Command::new(env!("CARGO_BIN_EXE_termchat"))
+        .env("TERMCHAT_HOME", home)
+        .arg("mcp")
+        .args(flags)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let line = format!(r#"{{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{call}}}"#);
+    writeln!(child.stdin.take().unwrap(), "{line}").unwrap();
+    let run = tokio::task::spawn_blocking(move || child.wait_with_output().unwrap());
+    tokio::pin!(run);
+    let out = loop {
+        tokio::select! {
+            out = &mut run => break out.unwrap(),
+            Some(ev) = phone.events.recv() => phone.on_relay(ev),
+            () = tokio::time::sleep(Duration::from_millis(50)) => {}
+        }
+        phone.tick();
+        meanwhile(phone);
+    };
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    let text = v["result"]["content"][0]["text"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    (text, v["result"]["isError"] == true)
+}
+
+/// ADR-049: an `ask` in Notes is answered by a note from our linked phone;
+/// with no device that takes notes, both tools say so instead of "sent".
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn mcp_in_notes_is_answered_from_our_phone() {
+    let url = start_relay().await;
+    let dir = tmp("mcp-notes");
+    let pw = secret(&dir, PASSWORD, 0o600);
+    let engine = |name| {
+        Engine::setup(
+            &dir.join(name).join("state"),
+            &Setup {
+                relay_url: &url,
+                onion_url: None,
+                tor: false,
+                nickname: name,
+                password: PASSWORD,
+            },
+        )
+        .unwrap()
+    };
+    let (laptop, mut phone) = (engine("laptop"), engine("new"));
+    let home = dir.join("laptop");
+    let daemon = |home: &Path| {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_termchat"))
+            .env("TERMCHAT_HOME", home)
+            .args(["daemon", "--password-file", pw.to_str().unwrap()])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let sock = home.join("daemon.sock");
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while !sock.exists() {
+            assert!(Instant::now() < deadline && child.try_wait().unwrap().is_none());
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        child
+    };
+    let notify = r#"{"name":"notify","arguments":{"text":"done"}}"#;
+    let ask = r#"{"name":"ask","arguments":{"question":"Proceed with step 3?","minutes":2}}"#;
+
+    // No linked device yet: nothing is "sent" into the void.
+    let laptop_key = laptop.me();
+    drop(laptop);
+    let mut alone = daemon(&home);
+    for call in [notify, ask] {
+        let (text, error) = mcp_once(&mut phone, &home, &["--notes"], call, |_| {}).await;
+        assert!(
+            error && text.contains("no device of yours takes notes"),
+            "{text}"
+        );
+    }
+    let _ = alone.kill();
+    let _ = alone.wait();
+    // Killed, it left its socket; the next daemon makes its own.
+    let _ = std::fs::remove_file(home.join("daemon.sock"));
+
+    // Link the phone to the laptop's identity.
+    let mut laptop = match Engine::unlock(&home.join("state"), PASSWORD.as_bytes()).unwrap() {
+        termchat_engine::Unlocked::Open(x) => x,
+        _ => panic!("state"),
+    };
+    assert_eq!(laptop.me(), laptop_key);
+    let both =
+        async |laptop: &mut Engine, phone: &mut Engine, done: &dyn Fn(&Engine, &Engine) -> bool| {
+            let deadline = Instant::now() + Duration::from_secs(30);
+            while !done(laptop, phone) {
+                assert!(Instant::now() < deadline, "timed out linking");
+                for x in [&mut *laptop, &mut *phone] {
+                    while let Ok(ev) = x.events.try_recv() {
+                        x.on_relay(ev);
+                    }
+                    x.tick();
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        };
+    both(&mut laptop, &mut phone, &|l, p| {
+        l.data.invite_queue.is_some() && p.data.invite_queue.is_some()
+    })
+    .await;
+    let code = phone.link_code().unwrap();
+    let at_laptop = laptop.add_device(&code).unwrap();
+    both(&mut laptop, &mut phone, &|l, p| {
+        p.pending_link().is_some() && !l.link_waiting(at_laptop)
+    })
+    .await;
+    let at_phone = phone.pending_link().unwrap();
+    phone.confirm_link(at_phone);
+    laptop.confirm_link(at_laptop);
+    both(&mut laptop, &mut phone, &|l, p| {
+        p.data.devices.is_some() && l.notes_reach_a_device().is_some()
+    })
+    .await;
+    drop(laptop);
+
+    let mut linked = daemon(&home);
+    let (text, error) = mcp_once(&mut phone, &home, &["--notes"], notify, |_| {}).await;
+    assert_eq!((text.as_str(), error), ("sent", false));
+
+    // The question arrives in the phone's Notes; a new note answers it.
+    let mut answered = None;
+    let answer = |phone: &mut Engine| {
+        let notes = phone.notes().unwrap();
+        let question = phone.data.contacts[notes]
+            .messages
+            .iter()
+            .find(|m| m.text.starts_with("Proceed with step 3?"))
+            .map(|m| m.text.clone());
+        if let (None, Some(q)) = (&answered, question) {
+            let code = q.rsplit(' ').next().unwrap().to_string();
+            phone.send(notes, &format!("yes {code}")).unwrap();
+            answered = Some(code);
+        }
+    };
+    let result = mcp_once(&mut phone, &home, &["--notes"], ask, answer).await;
+    assert_eq!(result, ("yes".to_string(), false));
+    let _ = linked.kill();
+    let _ = linked.wait();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// ADR-049: an agent's `notify` and `ask` reach the one contact on the
+/// command line, through the daemon; the answer comes back as yes.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn mcp_notifies_and_asks_the_contact_on_its_command_line() {
+    use std::io::{BufRead, BufReader, Write};
+
+    let url = start_relay().await;
+    let dir = tmp("mcp");
+    let pw = secret(&dir, PASSWORD, 0o600);
+    let engine = |name| {
+        Engine::setup(
+            &dir.join(name).join("state"),
+            &Setup {
+                relay_url: &url,
+                onion_url: None,
+                tor: false,
+                nickname: name,
+                password: PASSWORD,
+            },
+        )
+        .unwrap()
+    };
+    let (mut box_, mut alice) = (engine("box"), engine("alice"));
+    pair(&mut box_, &mut alice).await;
+    let chat = alice.index(&box_.me()).unwrap();
+    drop(box_);
+    let home = dir.join("box");
+    let spawn = |args: &[&str], stdin: Stdio| {
+        Command::new(env!("CARGO_BIN_EXE_termchat"))
+            .env("TERMCHAT_HOME", &home)
+            .args(args)
+            .stdin(stdin)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap()
+    };
+    let mut daemon = spawn(
+        &["daemon", "--password-file", pw.to_str().unwrap()],
+        Stdio::null(),
+    );
+    pump(&mut alice, |_| home.join("daemon.sock").exists()).await;
+
+    let mut mcp = spawn(&["mcp", "--to", "alice", "--expires", "1h"], Stdio::piped());
+    let mut input = mcp.stdin.take().unwrap();
+    let output = BufReader::new(mcp.stdout.take().unwrap());
+    let (tx, mut answers) = tokio::sync::mpsc::unbounded_channel();
+    std::thread::spawn(move || {
+        for line in output.lines().map_while(Result::ok) {
+            let v: serde_json::Value = serde_json::from_str(&line).unwrap();
+            if tx.send(v).is_err() {
+                break;
+            }
+        }
+    });
+    let calls = [
+        r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}"#,
+        r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"notify","arguments":{"text":"build 42 is done"}}}"#,
+        r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"ask","arguments":{"question":"Drop the old migration?","minutes":5}}}"#,
+    ];
+    for call in calls {
+        writeln!(input, "{call}").unwrap();
+    }
+    let mut got = std::collections::HashMap::new();
+    let has = |got: &std::collections::HashMap<i64, serde_json::Value>, id| got.contains_key(&id);
+    let mut collect = async |alice: &mut Engine,
+                             got: &mut std::collections::HashMap<i64, serde_json::Value>,
+                             id| {
+        pump(alice, |_| {
+            while let Ok(v) = answers.try_recv() {
+                got.insert(v["id"].as_i64().unwrap(), v);
+            }
+            has(got, id)
+        })
+        .await;
+    };
+    collect(&mut alice, &mut got, 2).await;
+    assert_eq!(
+        got[&2]["result"]["content"][0]["text"], "sent",
+        "{:?}",
+        got[&2]
+    );
+
+    let mine = |e: &Engine, start: &str| {
+        e.data.contacts[chat]
+            .messages
+            .iter()
+            .position(|m| !m.mine && m.text.starts_with(start))
+    };
+    pump(&mut alice, |e| mine(e, "build 42 is done").is_some()).await;
+    let done = &alice.data.contacts[chat].messages[mine(&alice, "build 42").unwrap()];
+    assert!(done.expires_at.is_some(), "--expires reaches the message");
+    pump(&mut alice, |e| mine(e, "Drop the old migration?").is_some()).await;
+    let m = mine(&alice, "Drop the old migration?").unwrap();
+    let text = alice.data.contacts[chat].messages[m].text.clone();
+    let code = text.rsplit(' ').next().unwrap().to_string();
+    alice.send(chat, &format!("yes {code}")).unwrap();
+    collect(&mut alice, &mut got, 3).await;
+    assert_eq!(
+        got[&3]["result"]["content"][0]["text"], "yes",
+        "{:?}",
+        got[&3]
+    );
+
+    drop(input);
+    let status = mcp.wait().unwrap();
+    assert!(status.success());
+    let mut err = String::new();
+    std::io::Read::read_to_string(&mut mcp.stderr.take().unwrap(), &mut err).unwrap();
+    assert!(!err.contains(&code) && !err.contains("migration"), "{err}");
+    let _ = daemon.kill();
+    let _ = daemon.wait();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
 async fn ask_accepts_only_the_current_reply_from_the_verified_contact() {
