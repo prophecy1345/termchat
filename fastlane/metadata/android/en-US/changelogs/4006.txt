@@ -1,0 +1,1 @@
+Viewing a very large photo needs less than half the memory it did, so phones with less memory can open it.

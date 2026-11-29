@@ -3,6 +3,14 @@
 Shown inside termchat.app: Ctrl+P, n in the terminal, Settings → What's new in
 the desktop app.
 
+## 0.40.6
+
+- Viewing a very large photo needs less than half the memory it did
+  (about 160 MB instead of up to 485 MB at the 40-megapixel limit), so
+  phones with less memory can open it.
+- Terminal: the alert receiver remembers at most 1000 alert texts for
+  counting repeats, instead of every text of the last day.
+
 ## 0.40.5
 
 - A group message larger than any app sends (64 KiB) is refused. Before,
