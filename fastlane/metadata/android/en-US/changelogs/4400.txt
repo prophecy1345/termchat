@@ -1,0 +1,1 @@
+Answer a script's request for a secret with Send secret: the value goes hidden, disappears from the other side in a minute and leaves no copy on your devices.

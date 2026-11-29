@@ -3,6 +3,19 @@
 Shown inside termchat.app: Ctrl+P, n in the terminal, Settings → What's new in
 the desktop app.
 
+## 0.44.0
+
+- Terminal: `termchat ask-secret alice "staging DB password?"` asks a
+  verified contact for a secret and prints the answer's value to stdout,
+  for a script to use (ADR-051). The value is taken only with the
+  question's one-time code, and the daemon keeps it nowhere.
+- Android: under such a question, **Send secret** takes the value in a
+  hidden field. Any app sends a secret answer to the contact's main
+  device only, with no copy to your other devices, and keeps just
+  "secret sent" once it is out.
+- Release builds: macOS is now built twice and compared byte for byte,
+  as Linux and Android already were.
+
 ## 0.43.0
 
 - Terminal: `termchat mcp --phone-after 5m` asks a coding agent's question
