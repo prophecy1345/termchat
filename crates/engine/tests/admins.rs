@@ -20,14 +20,14 @@ const BOB: usize = 1;
 const CAROL: usize = 2;
 const DAVE: usize = 3;
 
-async fn start_relay() -> String {
+async fn start_relay(limits: Limits) -> String {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("ws://127.0.0.1:{}/", listener.local_addr().unwrap().port());
     let config = Config {
         trust_proxy: false,
         db: None,
         reports: None,
-        limits: Limits::default(),
+        limits,
     };
     tokio::spawn(termchat_relay::serve(listener, None, config));
     url
@@ -45,7 +45,11 @@ fn engine(dir: &Path, name: &str, url: &str) -> Box<Engine> {
 }
 
 async fn world(name: &str) -> (Vec<Box<Engine>>, String, PathBuf) {
-    let url = start_relay().await;
+    world_with(name, Limits::default()).await
+}
+
+async fn world_with(name: &str, limits: Limits) -> (Vec<Box<Engine>>, String, PathBuf) {
+    let url = start_relay(limits).await;
     let dir = std::env::temp_dir().join(format!("termchat-admins-{name}-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let mut e: Vec<Box<Engine>> = ["alice", "bob", "carol", "dave"]
@@ -482,4 +486,95 @@ async fn the_main_admin_leaves_before_the_link_is_up_and_bob_still_takes_over() 
     })
     .await;
     std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// Review 2026-11-29c, F2: the relay holds 32 readers. A move that asks for
+/// more still finishes, and the removed member is out.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_move_past_32_readers_still_removes_the_member() {
+    // Every reader is a queue made from one IP: room for 33 of them.
+    let limits = Limits {
+        queues_per_ip: termchat_relay::Rate {
+            burst: 100.0,
+            per_sec: 1.0,
+        },
+        ..Limits::default()
+    };
+    let (mut e, _url, dir) = world_with("full", limits).await;
+    befriend(&mut e, BOB, ALICE).await;
+    befriend(&mut e, CAROL, ALICE).await;
+    e[ALICE].create_group("family").unwrap();
+    pump(&mut e, |e| e[ALICE].data.groups[0].reader.is_some()).await;
+    invite(&mut e, ALICE, BOB).await;
+    invite(&mut e, ALICE, CAROL).await;
+    // 31 invites nobody answers: with Alice and Bob, 33 readers to ask for.
+    e[ALICE].data.groups[0].asking = (1..=31u8).map(|n| [n; 32]).collect();
+    let carol = e[CAROL].me();
+    e[ALICE].remove_from_group(0, &carol).unwrap();
+    pump(&mut e, |e| {
+        let (a, b) = (&e[ALICE].data.groups[0], &e[BOB].data.groups[0]);
+        a.moving.is_none() && a.send_id == b.send_id && !e[CAROL].group_access(0)
+    })
+    .await;
+    assert_eq!(members(&e[ALICE]), 2);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// `done` for every engine but `skip`, whose events wait.
+async fn pump_without(e: &mut [Box<Engine>], skip: usize, done: impl Fn(&[Box<Engine>]) -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(40);
+    while !done(e) {
+        assert!(Instant::now() < deadline, "timed out");
+        let mut any = false;
+        for (n, x) in e.iter_mut().enumerate() {
+            if n == skip {
+                continue;
+            }
+            while let Ok(ev) = x.events.try_recv() {
+                x.on_relay(ev);
+                any = true;
+            }
+            x.tick();
+            x.happened.clear();
+        }
+        if !any {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+}
+
+/// Review 2026-11-29c, F1 (ADR-042, section 6): the main admin sets a timer
+/// while a helper adds a member, both as roster N+1. The one first in the
+/// queue wins, the other is made again on top, and everyone ends alike.
+#[tokio::test(flavor = "multi_thread")]
+async fn two_admins_changing_the_group_at_once_end_alike() {
+    let (mut e, _url, dir) = world("race").await;
+    group_with_helper(&mut e).await;
+    befriend(&mut e, DAVE, BOB).await;
+    settle(&mut e).await;
+    let i = e[BOB].index(&e[DAVE].me()).unwrap();
+    e[BOB].invite_to_group(0, i).unwrap();
+    pump_without(&mut e, ALICE, |e| e[DAVE].data.group_invites.len() == 1).await;
+    e[DAVE].accept_group(0).unwrap();
+    pump_without(&mut e, ALICE, |e| members(&e[BOB]) == 4).await;
+    // Alice has not read Bob's roster: hers has the same number.
+    e[ALICE].set_group_timer(0, Some(3600)).unwrap();
+    let same = |e: &[Box<Engine>]| {
+        let r = |x: &Engine| x.data.groups[0].roster.clone().unwrap();
+        let a = r(&e[ALICE]);
+        e.iter().all(|x| {
+            let r = r(x);
+            r.no == a.no && r.signature == a.signature && x.group_access(0)
+        }) && a.members.len() == 4
+            && a.expires_in == Some(3600)
+    };
+    pump(&mut e, same).await;
+    e[CAROL].send_group(0, "after the race").unwrap();
+    pump(&mut e, |e| {
+        [ALICE, BOB, DAVE]
+            .iter()
+            .all(|&x| said(&e[x], "after the race"))
+    })
+    .await;
+    let _ = std::fs::remove_dir_all(dir);
 }

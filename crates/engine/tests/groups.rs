@@ -345,6 +345,8 @@ async fn the_admins_timer_holds_for_all_and_a_pending_invite_survives_a_move() {
     .await;
 
     // The admin's timer reaches the member and holds for what they send.
+    // ADR-042, section 6: once the admin's last roster is back from the queue.
+    pump(&mut e, |e| e[0].data.groups[0].unconfirmed.is_none()).await;
     e[0].set_group_timer(0, Some(3600)).unwrap();
     pump(&mut e, |e| e[2].data.groups[0].timer() == Some(3600)).await;
     assert!(

@@ -3,7 +3,7 @@
 //! A child of `engine`, for its private state.
 
 use super::*;
-use crate::data::{FileMsg, Group, GroupInvite, GroupMoving};
+use crate::data::{FileMsg, Group, GroupInvite, GroupMoving, Unconfirmed};
 use std::sync::atomic::Ordering;
 use termchat_core::check_admin_change;
 use termchat_core::proto::{
@@ -23,6 +23,9 @@ const MOVE_RETRY: Duration = Duration::from_secs(30);
 const RETIRE_AFTER: u64 = 24 * 3600;
 
 const GROUP_ACCESS_LOST: &str = "this device is not in the group";
+const TOO_MANY_DEVICES: &str = "a group holds at most 32 devices; one could not join";
+const ON_ITS_WAY: &str = "the last change to the group is on its way; try again in a moment";
+const FULL: &str = "a group holds at most 32 devices, linked ones included";
 const CUT_OFF: &str = "the relay no longer knows your place in this group: an admin may have cut you off; ask the main admin";
 const GROUP_SAVE_FAILED: &str = "could not save the group message before sending";
 const GROUP_ENCRYPT_FAILED: &str = "could not encrypt the group message";
@@ -65,6 +68,14 @@ impl Engine {
                 .members()
                 .iter()
                 .any(|m| m.ed25519 == self.identity_key())
+    }
+
+    /// Readers group `g` can still take: the relay holds 32, one per device
+    /// (ADR-028, point 6), counting those invited and asked for.
+    fn reader_room(&self, g: usize) -> usize {
+        let group = &self.data.groups[g];
+        let used = group.devices().len() + group.invited.len() + group.asking.len();
+        proto::MAX_GROUP_MEMBERS.saturating_sub(used)
     }
 
     fn group_locally_joined(&self, g: usize) -> bool {
@@ -357,10 +368,8 @@ impl Engine {
         if group.members().iter().any(|m| m.ed25519 == key) || group.asking.contains(&key) {
             return Err("already in the group or invited".into());
         }
-        if group.members().len() + group.invited.len() + group.asking.len()
-            >= proto::MAX_GROUP_MEMBERS
-        {
-            return Err("a group has at most 32 members".into());
+        if self.reader_room(g) == 0 {
+            return Err(FULL.into());
         }
         if unheard {
             // shortcut: an app too old to say its level at all keeps this waiting
@@ -382,6 +391,9 @@ impl Engine {
             .flat_map(|d| d.devices.iter().map(|x| x.ed25519))
             .filter(|k| *k != key)
             .collect();
+        if self.reader_room(g) < 1 + devices.len() {
+            return Err(FULL.into());
+        }
         self.data.groups[g].asking.push(key);
         self.data.groups[g].asking.extend(&devices);
         self.persist();
@@ -470,6 +482,10 @@ impl Engine {
             reader: Some(inv.reader),
             next_client_id: getrandom::u64().unwrap_or(0) >> 2,
             admins,
+            unconfirmed: Some(Unconfirmed {
+                before: None,
+                at: 0,
+            }),
             ..Default::default()
         });
         let g = self.data.groups.len() - 1;
@@ -1102,6 +1118,7 @@ impl Engine {
         self.subscribe_group(g);
         self.share_key(g);
         self.flush_group(g);
+        self.take_joins(g);
     }
 
     pub(super) fn on_group_frame(&mut self, g: usize, frame: ServerFrame) {
@@ -1377,6 +1394,22 @@ impl Engine {
             } if self.data.groups[g].moving.is_some() => {
                 self.retry_group_move_later(g);
             }
+            // Review 2026-11-29c, F2: the relay holds 32 readers. Answers come
+            // in the order asked, so the refused one is the first waiting; a
+            // move goes on without it.
+            ServerFrame::Error {
+                client_id: None,
+                code: ErrorCode::QueueFull,
+            } if !self.data.groups[g].asking.is_empty() => {
+                self.data.groups[g].asking.remove(0);
+                self.note(TOO_MANY_DEVICES);
+                let group = &self.data.groups[g];
+                if group.asking.is_empty() && group.moving.as_ref().is_some_and(|m| m.old.is_some())
+                {
+                    self.finish_move(g);
+                }
+                self.persist();
+            }
             // A member's reader has no key yet: try again shortly, as for a contact.
             ServerFrame::Error {
                 code: ErrorCode::NoKeys,
@@ -1483,7 +1516,13 @@ impl Engine {
 
     /// What a member wrote in group `g`.
     fn group_body(&mut self, g: usize, device: Ed25519Key, body: Body) {
-        if device == self.me() || self.removed() || self.data.groups[g].left {
+        if device == self.me() {
+            if let Body::GroupRoster { roster } = &body {
+                self.roster_echo(g, roster);
+            }
+            return;
+        }
+        if self.removed() || self.data.groups[g].left {
             return;
         }
         // ADR-028: a device speaks for its member; ours for us.
@@ -1636,10 +1675,30 @@ impl Engine {
         if sender != roster.admin {
             return;
         }
-        let Some(lists) = self.roster_lists(g, &roster, false) else {
+        // The roster an invite gave us, now read from the queue: it stands.
+        if self.data.groups[g]
+            .roster
+            .as_ref()
+            .is_some_and(|r| r.signature == roster.signature)
+        {
+            self.data.groups[g].unconfirmed = None;
+            return;
+        }
+        // ADR-042, section 6: a rival of our unconfirmed roster that came
+        // first wins; it is judged against what ours replaced.
+        let rival = self.rival_base(g, &roster);
+        let lists = match &rival {
+            Some((base, by_main)) => self.roster_lists_from(g, base, &roster, *by_main),
+            None => self.roster_lists(g, &roster, false),
+        };
+        let Some(lists) = lists else {
             return;
         };
-        let current = self.data.groups[g].roster.as_ref();
+        let lost = rival.map(|(base, _)| self.drop_proposal(g, base, roster.no));
+        let current = match &lost {
+            Some((base, ..)) => Some(base),
+            None => self.data.groups[g].roster.as_ref(),
+        };
         let had_access = self.group_access(g);
         let losing_member = current.is_some_and(|r| {
             r.members
@@ -1650,28 +1709,162 @@ impl Engine {
         let me = self.me();
         self.note_inviter(g, &roster);
         self.data.groups[g].set_roster(roster, &me);
+        self.data.groups[g].unconfirmed = None;
         let moves = self.take_admin_lists(g, lists, no);
-        if had_access && !self.group_access(g) {
+        // Who our lost roster added waits for it to be repeated on top.
+        if had_access && !self.group_access(g) && lost.is_none() {
             self.lose_group_access(g);
             return;
         }
         if moves {
             self.move_as_main(g);
-        } else if losing_member && self.data.groups[g].main_admin() != Some(me) {
+        } else if losing_member && lost.is_none() && self.data.groups[g].main_admin() != Some(me) {
             self.wait_for_group_move(g);
         }
         self.know_members(g);
         self.replay_pending_keys(g);
         self.share_key(g);
         self.flush_group(g);
+        match lost {
+            Some((base, mine, list)) => self.repeat_proposal(g, base, mine, list),
+            None => self.take_joins(g),
+        }
+    }
+
+    /// The next member waiting to join, once no roster of ours is on its way.
+    fn take_joins(&mut self, g: usize) {
+        if self.data.groups[g].proposing() || self.data.groups[g].joins.is_empty() {
+            return;
+        }
+        let (who, reader) = self.data.groups[g].joins.remove(0);
+        self.add_to_roster(g, who, reader);
+        self.resend_devices(g);
+        self.publish_devices(g, who);
+    }
+
+    /// Our own roster back from the queue: nothing of its number came
+    /// before it, so it stands (ADR-042, section 6).
+    fn roster_echo(&mut self, g: usize, roster: &Roster) {
+        let group = &mut self.data.groups[g];
+        let Some(current) = group.roster.as_ref() else {
+            return;
+        };
+        if roster.no == current.no && roster.signature == current.signature {
+            group.unconfirmed = None;
+            return self.take_joins(g);
+        } else if roster.no < current.no
+            && let Some(u) = group.unconfirmed.as_mut()
+            && u.before.as_ref().is_none_or(|b| b.no < roster.no)
+        {
+            u.before = Some(roster.clone());
+        }
+    }
+
+    /// The roster to judge `roster` against when it rivals our unconfirmed
+    /// one of the same number, and whether only the main admin may win.
+    fn rival_base(&self, g: usize, roster: &Roster) -> Option<(Roster, bool)> {
+        let group = &self.data.groups[g];
+        let u = group.unconfirmed.as_ref()?;
+        let current = group.roster.as_ref()?;
+        if roster.no > current.no || roster.signature == current.signature {
+            return None;
+        }
+        match &u.before {
+            Some(b) => (b.no.checked_add(1) == Some(roster.no)).then(|| (b.clone(), false)),
+            // From an invite we know no roster before ours: only the main
+            // admin, who may change anything, outranks it.
+            None => {
+                let base = Roster {
+                    no: current.no.checked_sub(1)?,
+                    ..current.clone()
+                };
+                (roster.no == current.no).then_some((base, true))
+            }
+        }
+    }
+
+    /// Our rosters from `no` on lost: back to `base`. What we had signed, and
+    /// our admin list among it, to repeat.
+    fn drop_proposal(
+        &mut self,
+        g: usize,
+        base: Roster,
+        no: u64,
+    ) -> (Roster, Option<Roster>, Option<AdminList>) {
+        let me = self.me();
+        let group = &mut self.data.groups[g];
+        let mine = group.roster.clone().filter(|r| r.admin == me);
+        let list = group
+            .admins
+            .iter()
+            .find(|l| l.no >= no && l.signer == me)
+            .cloned();
+        group.admins.retain(|l| l.no < no);
+        (base, mine, list)
+    }
+
+    /// ADR-042, section 6: our change lost to another admin's; made again on
+    /// top of theirs where it still can be, and said either way.
+    fn repeat_proposal(
+        &mut self,
+        g: usize,
+        base: Roster,
+        mine: Option<Roster>,
+        list: Option<AdminList>,
+    ) {
+        let Some(lost) = mine else {
+            return;
+        };
+        let winner = self.data.groups[g].roster.as_ref().map(|r| r.admin);
+        let name = winner
+            .and_then(|k| self.data.groups[g].name_of(&k).map(clean))
+            .unwrap_or_else(|| "another admin".into());
+        self.group_system(
+            g,
+            format!("{name} changed the group at the same time; making your change again"),
+        );
+        let now: Vec<Ed25519Key> = self.data.groups[g]
+            .members()
+            .iter()
+            .map(|m| m.ed25519)
+            .collect();
+        for m in lost.members.iter().filter(|m| !now.contains(&m.ed25519)) {
+            if !base.members.iter().any(|b| b.ed25519 == m.ed25519) {
+                self.data.groups[g].joins.push((m.ed25519, m.reader));
+            }
+        }
+        if lost.expires_in != base.expires_in
+            && let Err(e) = self.set_group_timer(g, lost.expires_in)
+        {
+            self.note(e);
+        }
+        if let Some(l) = list.filter(|l| l.resign.is_none())
+            && let Err(e) = self.publish_admins(g, l.admins, None, None)
+        {
+            self.note(format!("change not applied: {e}"));
+        }
+        self.take_joins(g);
     }
 
     /// ADR-042: whether `roster`, signed by `roster.admin`, may follow ours,
     /// with the admin lists heard for it; those lists, oldest first, if so.
     /// `by_main`: only the main admin's will do, as for a move.
     fn roster_lists(&self, g: usize, roster: &Roster, by_main: bool) -> Option<Vec<AdminList>> {
+        let current = self.data.groups[g].roster.as_ref()?;
+        self.roster_lists_from(g, current, roster, by_main)
+    }
+
+    /// As `roster_lists`, against `current` instead of the roster we hold.
+    fn roster_lists_from(
+        &self,
+        g: usize,
+        current: &Roster,
+        roster: &Roster,
+        by_main: bool,
+    ) -> Option<Vec<AdminList>> {
         let group = &self.data.groups[g];
-        let current = group.roster.as_ref()?;
+        // The admin lists in force at `current`.
+        let held: Vec<&AdminList> = group.admins.iter().filter(|l| l.no <= current.no).collect();
         // ADR-042, amendment 4: never more than a step ahead, so nobody takes
         // the last number and freezes the group.
         let ahead = current.no.saturating_add(proto::MAX_ROSTER_STEP);
@@ -1692,7 +1885,9 @@ impl Engine {
             .filter(|l| l.no <= roster.no)
             .collect();
         heard.sort_by_key(|l| l.no);
-        let mut set = group.admin_keys();
+        let mut set = held
+            .last()
+            .map_or_else(|| vec![current.admin], |l| l.admins.clone());
         let mut before = set.clone();
         let mut since = current.no;
         let mut lists: Vec<AdminList> = Vec::new();
@@ -1725,7 +1920,7 @@ impl Engine {
         let named = set
             .iter()
             .all(|a| roster.members.iter().any(|m| m.ed25519 == *a));
-        (named || group.admins.is_empty() && lists.is_empty()).then_some(lists)
+        (named || held.is_empty() && lists.is_empty()).then_some(lists)
     }
 
     /// ADR-042: takes the lists that came with roster `no` and says what
@@ -1813,7 +2008,8 @@ impl Engine {
         // Review: a sender's new chain replaces their old one, so a member
         // who floods lists crowds out only their own.
         pending.retain(|(k, _)| *k != from);
-        let fresh = chain.into_iter().filter(|l| l.no > at && l.group == gid);
+        // Of our own number too: a rival roster may bring one (section 6).
+        let fresh = chain.into_iter().filter(|l| l.no >= at && l.group == gid);
         pending.extend(fresh.take(proto::MAX_ADMIN_CHAIN).map(|l| (from, l)));
     }
 
@@ -2042,6 +2238,7 @@ impl Engine {
             .outbox
             .retain(|body| !matches!(body, Body::GroupRoster { .. } | Body::GroupDevices { .. }));
         group.set_roster(roster.clone(), &me);
+        group.unconfirmed = None;
         if let Some(mine) = reader_of(&me) {
             group.reader = Some(mine);
         }
@@ -2252,6 +2449,9 @@ impl Engine {
         let Some(mut roster) = group.roster.clone() else {
             return Err("the group is not ready yet".into());
         };
+        if group.proposing() {
+            return Err(ON_ITS_WAY.into());
+        }
         let me = self.me();
         roster.expires_in = expires_in;
         roster.no = roster
@@ -2260,7 +2460,11 @@ impl Engine {
             .ok_or("the group cannot change any more")?;
         roster.admin = me;
         roster.signature = self.core().sign_roster(&roster.signed_bytes());
+        let before = self.data.groups[g].roster.clone();
         self.data.groups[g].set_roster(roster.clone(), &me);
+        if roster.members.len() > 1 {
+            self.data.groups[g].propose(before);
+        }
         self.persist();
         if roster.members.len() > 1 {
             self.send_group_body(g, Body::GroupRoster { roster });
@@ -2317,6 +2521,7 @@ impl Engine {
             return;
         };
         let group = &mut self.data.groups[g];
+        let before = group.roster.clone();
         let Some(roster) = group.roster.as_mut() else {
             return;
         };
@@ -2356,8 +2561,11 @@ impl Engine {
         // The newcomer gets our key first: a key reads only what is sent
         // after it, and the roster that names them must read (ADR-027).
         self.know_members(g);
+        // Their key may have come before we could name them.
+        self.replay_pending_keys(g);
         self.share_key(g);
         if roster.members.len() > 1 {
+            self.data.groups[g].propose(before);
             self.send_group_body(g, Body::GroupRoster { roster });
         }
     }
@@ -2512,6 +2720,11 @@ impl Engine {
             }
             if !welcome || new.is_empty() || self.data.groups[g].moving.is_some() {
                 continue;
+            }
+            let mut new = new;
+            if new.len() > self.reader_room(g) {
+                new.truncate(self.reader_room(g));
+                self.note(TOO_MANY_DEVICES);
             }
             let group = &mut self.data.groups[g];
             group.asking.extend(&new);
@@ -2793,9 +3006,8 @@ impl Engine {
                     return;
                 };
                 let (_, grant) = self.data.groups[g].invited.remove(at);
-                self.add_to_roster(g, from, grant.send_id);
-                self.resend_devices(g);
-                self.publish_devices(g, from);
+                self.data.groups[g].joins.push((from, grant.send_id));
+                self.take_joins(g);
             }
             body @ Body::GroupKey { .. } => self.group_key_from(from, body),
             Body::GroupMove {
@@ -2832,6 +3044,7 @@ impl Engine {
                 let me = self.me();
                 let group = &mut self.data.groups[g];
                 group.set_roster(roster, &me);
+                group.unconfirmed = None;
                 group.send_id = send_id;
                 group.reader = Some(reader.clone());
                 self.take_admin_lists(g, lists, no);
@@ -2901,6 +3114,10 @@ impl Engine {
         let me = self.me();
         let group = &self.data.groups[g];
         let mut roster = group.roster.clone().ok_or("the group is not ready yet")?;
+        // A takeover happens once, when the main admin's goodbye comes.
+        if group.proposing() && resign.is_none() {
+            return Err(ON_ITS_WAY.into());
+        }
         let old = group.admin_keys();
         let since = roster.no;
         if let Some(members) = members {
@@ -2923,7 +3140,9 @@ impl Engine {
         list.signature = self.core().sign_admins(&list);
         // Our own rules hold for us too: the same check every member makes.
         check_admin_change(&group.id, &old, since, &list).map_err(|_| "not allowed")?;
+        let before = group.roster.clone();
         self.data.groups[g].set_roster(roster.clone(), &me);
+        self.data.groups[g].propose(before);
         let moves = self.take_admin_lists(g, vec![list], roster.no);
         let gid = self.data.groups[g].id;
         let chain = self.data.groups[g].admins.clone();
@@ -3029,6 +3248,9 @@ impl Engine {
                 .cloned()
                 .collect()
         });
+        if group.proposing() {
+            return Err(ON_ITS_WAY.into());
+        }
         // A member who was no helper gets the token before the roster.
         if !old.contains(who) {
             self.send_admin_keys(g, who);
@@ -3188,6 +3410,23 @@ impl Engine {
 }
 
 impl Group {
+    /// ADR-042, section 6: we sent a roster that replaced `before`; it
+    /// stands once it comes back from the queue. The oldest base is kept.
+    fn propose(&mut self, before: Option<Roster>) {
+        self.unconfirmed
+            .get_or_insert(Unconfirmed { before, at: now() });
+    }
+
+    /// A roster of ours is on its way: the next waits for it, so it is never
+    /// built on one that may lose its number to another admin's.
+    /// shortcut: a roster the relay refused never comes back; after a
+    /// minute we sign again anyway. Resend refused rosters if that is seen.
+    fn proposing(&self) -> bool {
+        self.unconfirmed
+            .as_ref()
+            .is_some_and(|u| u.at > 0 && now() < u.at + 60)
+    }
+
     /// Ours, before the relay made it: we are its only roster entry's admin.
     fn is_admin_to_be(&self) -> bool {
         self.admin.is_none() && self.send_id == [0; 16] && self.reader.is_none()

@@ -235,6 +235,24 @@ pub struct Group {
     /// through their reader in it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub retiring: Option<Retiring>,
+    /// ADR-042, section 6: our roster has not come back from the queue yet,
+    /// so another of the same number may still win.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub unconfirmed: Option<Unconfirmed>,
+    /// Members who joined, or whose add lost a race, waiting for our last
+    /// roster to come back before theirs is signed: (key, reader's send_id).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub joins: Vec<(Ed25519Key, QueueId)>,
+}
+
+/// The roster ours replaced, to judge a rival of the same number against:
+/// none when ours came in an invite.
+#[derive(Clone, Serialize, Deserialize)]
+pub struct Unconfirmed {
+    pub before: Option<Roster>,
+    /// When we sent ours (unix seconds); 0 for one from an invite.
+    #[serde(default)]
+    pub at: u64,
 }
 
 /// The queue a move left (ADR-042, amendment 3): deleted once everyone
