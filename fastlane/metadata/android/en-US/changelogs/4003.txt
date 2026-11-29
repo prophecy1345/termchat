@@ -1,0 +1,1 @@
+Deleting, editing, answering or forwarding always acts on the message you picked, even if an older disappearing one ran out meanwhile. Shared files show their size as the chat does. Smaller fixes.

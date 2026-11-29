@@ -3,6 +3,21 @@
 Shown inside termchat.app: Ctrl+P, n in the terminal, Settings → What's new in
 the desktop app.
 
+## 0.40.3
+
+- Deleting, editing, answering or forwarding a message always acts on
+  the one you picked. Before, if an older disappearing message ran out
+  while the question was open, the action could hit the message next to
+  it, and "delete for both" could delete another of yours.
+- Terminal: m on a disappearing message and e on a document say why
+  they do nothing.
+- Android: Renew says the public invite is new only when it is; a
+  shared file shows its size as the chat does.
+- Desktop: a wrong word in the wipe dialog says so, and a search in
+  Notes says "Nothing found" when the filter hides every hit.
+- The daemon's socket is never reachable before it is private.
+- Less code in every app, the same behaviour (PLAN L.1).
+
 ## 0.40.2
 
 - Introductions no longer answer by themselves. When a contact asked you
