@@ -152,7 +152,9 @@ const RECORD_AAD: &[u8] = b"termchat-spool-v1";
 
 /// ADR-043: one spool record under the state file's data key, the same AEAD
 /// as the state file. `aad` names the record (transfer and part), so records
-/// cannot be swapped or moved between transfers. Survives `rekey`.
+/// cannot be swapped within a transfer. A received transfer's id is chosen by
+/// its sender, so two transfers with the same id could swap parts by someone
+/// who can write the spool folder. Survives `rekey`.
 pub fn seal_record(key: &FileKey, aad: &[u8], plaintext: &[u8]) -> Result<Vec<u8>, Error> {
     let nonce = random::<NONCE>()?;
     let body = aead(key.dek.as_slice())?

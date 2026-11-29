@@ -93,7 +93,7 @@ Apart from that, termchat.app never opens, previews or renders a file, and never
 ## Disappearing messages and no history
 
 - **Disappearing messages** (**Ctrl+T** in the terminal, the timer button next to the field in the apps): off → 5 minutes → 1 hour → 1 day → 1 week. It applies to what you send from then on, and the message disappears on both sides when its time is up. The chat title shows `⏱`.
-- **No history** (**Ctrl+E** in the terminal, ⋮ → **No history** in the apps): this chat is never written to disk. It is gone when you lock or quit.
+- **No history** (**Ctrl+E** in the terminal, ⋮ → **No history** in the apps): this chat's history is never written to disk. It is gone when you lock or quit. A large document still passes through the encrypted spool folder while it arrives, and is cleared from it at the next start.
 
 ## Pin and archive chats
 
