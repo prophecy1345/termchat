@@ -1751,7 +1751,7 @@ impl Engine {
         };
         if roster.no == current.no && roster.signature == current.signature {
             group.unconfirmed = None;
-            return self.take_joins(g);
+            self.take_joins(g);
         } else if roster.no < current.no
             && let Some(u) = group.unconfirmed.as_mut()
             && u.before.as_ref().is_none_or(|b| b.no < roster.no)
