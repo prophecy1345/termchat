@@ -1,5 +1,5 @@
 ---
-title: "A pager for your coding agent: termchat.app 0.41 and 0.42"
+title: "A pager for your coding agent: termchat.app 0.41 to 0.43"
 description: "termchat mcp lets Claude Code, Codex and other coding agents tell you on your phone that a task is done, or ask a yes or no question and wait. End to end encrypted, one recipient, nothing to read. Since 0.42 the phone answers with one tap."
 date: 2026-11-29
 lang: en
@@ -74,6 +74,18 @@ For threads whose agent does not call `notify` itself, the [scripting guide](/do
 
 One thing to know: Delta syncs the whole thread to Zed's servers, the conversation, the tool calls and the files of the working copy. That is fine for an open-source repository. For a private one, keep secrets, server access and signing keys out of the sessions you run there.
 
+## 0.43: the computer first
+
+In real use, one thing was off: when I sat at the laptop, every question still buzzed in my pocket. 0.43 adds `--phone-after`:
+
+```sh
+claude mcp add termchat -- termchat mcp --to alice --phone-after 5m
+```
+
+Now `ask` first shows the question in the agent's own window, as a yes or no dialog. Only if nobody answers there within five minutes does it go to the phone, with its one-time code, as before. The first answer wins. A tap on the phone closes the dialog on the laptop. An answer on the laptop after the phone was asked sends the phone a short line, "answered on the computer". This uses MCP elicitation, which Claude Code shows in a terminal session; with a client that cannot show such dialogs, the phone is asked at once, as before. The decision is [ADR-049, amendment 1](https://github.com/prophecy1345/termchat/blob/main/docs/adr/049-mcp-pager.md).
+
+That covers questions the agent asks. Claude Code's own prompts, "allow this command?", never reach an MCP server, and answering them from a phone would make the phone a remote control for the laptop. So the [scripting guide](/docs/scripts/) has a small `Notification` hook instead: when such a prompt has waited five minutes with nobody at the laptop, the phone gets one line with the project's folder name. It is a nudge to come back, not a button.
+
 ## What is still true
 
 - The daemon, and with it `termchat mcp`, runs on Linux and macOS.
@@ -81,4 +93,4 @@ One thing to know: Delta syncs the whole thread to Zed's servers, the conversati
 - What the agent writes into `notify` may include code or secrets it read. `--expires` makes those messages disappear from the phone after a time you choose.
 - The relay sees what it always sees, as the [threat model](/threat-model/) says: when a message goes and roughly how big it is, never its text.
 
-Setup, both ways, is in the [scripting guide](/docs/scripts/). Update to 0.42 from the [download page](/#install), with Homebrew, or from the notice in the app.
+Setup, both ways, is in the [scripting guide](/docs/scripts/). Update to 0.43 from the [download page](/#install), with Homebrew, or from the notice in the app.
