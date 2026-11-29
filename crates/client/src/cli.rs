@@ -711,14 +711,14 @@ async fn add(e: &mut Engine, a: &Args, deadline: Instant) -> Result<(), Fail> {
 }
 
 fn contacts(e: &Engine) {
-    for [name, fingerprint, state] in contact_rows(e) {
+    for ([name, fingerprint, state], _) in contact_rows(e) {
         println!("{name}\t{fingerprint}\t{state}");
     }
 }
 
-/// Name, fingerprint and state of each contact.
-fn contact_rows(e: &Engine) -> Vec<[String; 3]> {
-    let rows = e.data.contacts.iter().filter(|c| !c.own).map(|c| {
+/// Name, fingerprint and state of each contact, and whether it is verified.
+fn contact_rows(e: &Engine) -> impl Iterator<Item = ([String; 3], bool)> {
+    e.data.contacts.iter().filter(|c| !c.own).map(|c| {
         let state = match () {
             _ if e.is_request(&c.key) => "request",
             _ if c.left => "left",
@@ -727,13 +727,13 @@ fn contact_rows(e: &Engine) -> Vec<[String; 3]> {
             _ if c.theirs.is_none() => "waiting for them",
             _ => "ok",
         };
-        [
+        let row = [
             e.name(c),
             termchat_core::fingerprint(&c.key),
             state.to_string(),
-        ]
-    });
-    rows.collect()
+        ];
+        (row, c.verified)
+    })
 }
 
 /// The contact `query` names. Not found: what waits on the relay may be
