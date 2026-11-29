@@ -1,0 +1,1 @@
+A group message larger than any app sends is refused, so one member can no longer flood the others with padding.

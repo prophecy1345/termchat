@@ -3,6 +3,13 @@
 Shown inside termchat.app: Ctrl+P, n in the terminal, Settings → What's new in
 the desktop app.
 
+## 0.40.5
+
+- A group message larger than any app sends (64 KiB) is refused. Before,
+  a member could pad one out by hand and give every member four times the
+  traffic (review 2026-11-29b, ADR-043 note).
+- Site: Astro 7.4.13.
+
 ## 0.40.4
 
 - The formatting buttons (bold, code, quote and the rest) work the same
