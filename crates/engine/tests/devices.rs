@@ -101,8 +101,12 @@ async fn a_laptop_links_to_the_phone_once_both_screens_agree() {
     assert!(e[phone].link_waiting(at_phone));
 
     // The laptop hears from the phone, and both show the phone's fingerprint.
-    pump(&mut e, |e| e[1].pending_link().is_some()).await;
-    assert!(!e[phone].link_waiting(at_phone));
+    // The phone stops waiting only once the laptop's answer is back: one
+    // more trip through the relay.
+    pump(&mut e, |e| {
+        e[laptop].pending_link().is_some() && !e[phone].link_waiting(at_phone)
+    })
+    .await;
     assert_eq!(e[phone].link_fingerprint(), e[laptop].link_fingerprint());
     // Nothing is linked before both screens are confirmed.
     settle(&mut e, 500).await;
