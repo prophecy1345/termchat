@@ -340,10 +340,14 @@ impl Bucket {
     }
 
     fn take(&mut self, rate: Rate, now: Instant) -> bool {
+        self.take_n(rate, 1.0, now)
+    }
+
+    fn take_n(&mut self, rate: Rate, n: f64, now: Instant) -> bool {
         self.refill(rate, now);
-        let ok = self.tokens >= 1.0;
+        let ok = self.tokens >= n;
         if ok {
-            self.tokens -= 1.0;
+            self.tokens -= n;
         }
         ok
     }
@@ -888,11 +892,17 @@ fn put(
     envelope: Envelope,
     now: Instant,
 ) -> Result<Option<ErrorCode>, ErrorCode> {
+    let invite = db(relay.db.is_invite(&to))?;
     let q = relay
         .mem
         .entry(to)
         .or_insert_with(|| QueueMem::new(limits, now));
     let paced = match envelope.body.len() > MEDIUM_BODY_BYTES {
+        // ADR-050: strangers write here, so no parts budget, and size costs pace.
+        _ if invite => {
+            let cost = envelope.body.len().div_ceil(MEDIUM_BODY_BYTES).max(1);
+            q.sends.take_n(limits.sends_per_queue, cost as f64, now)
+        }
         true => q.parts.take(limits.parts_per_queue, now),
         false => q.sends.take(limits.sends_per_queue, now),
     };

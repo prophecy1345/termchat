@@ -270,6 +270,19 @@ impl Db {
     }
 
     /// Envelopes and bytes waiting in the queue.
+    /// Only an invite queue has a fallback key (ADR-023): strangers write to it.
+    pub fn is_invite(&self, queue: &QueueId) -> Result<bool> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT fallback_key IS NOT NULL FROM queues WHERE recv_id = ?",
+                [queue],
+                |r| r.get(0),
+            )
+            .optional()?
+            .unwrap_or(false))
+    }
+
     pub fn queue_stats(&self, queue: &QueueId) -> Result<(usize, u64)> {
         self.conn.query_row(
             "SELECT COUNT(*), COALESCE(SUM(size), 0) FROM messages WHERE queue = ?",

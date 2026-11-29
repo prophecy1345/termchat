@@ -414,6 +414,66 @@ async fn parts_are_paced_apart_from_text() {
     );
 }
 
+/// ADR-050: an invite queue (it has a fallback key) gives parts no budget of
+/// their own, and a body costs one send per started 8 KiB.
+#[tokio::test]
+async fn an_invite_queue_charges_large_envelopes_by_size() {
+    let url = start(Limits {
+        sends_per_queue: Rate {
+            burst: 10.0,
+            per_sec: 0.001,
+        },
+        parts_per_queue: Rate {
+            burst: 100.0,
+            per_sec: 100.0,
+        },
+        ..Limits::default()
+    })
+    .await;
+    let mut owner = Ws::new(&url).await;
+    let invite = owner.create().await;
+    let contact = owner.create().await;
+    owner
+        .send(ClientFrame::PublishKeys {
+            recv_id: invite.recv_id,
+            token: invite.token,
+            one_time: vec![],
+            fallback: Some(SignedKey {
+                key: [1; 32],
+                signature: [1; 64],
+            }),
+        })
+        .await;
+    assert!(matches!(owner.recv().await, ServerFrame::KeyCount { .. }));
+    let mut w = Ws::new(&url).await;
+    let large = |client_id, send_id| ClientFrame::Send {
+        client_id,
+        send_id,
+        envelope: Envelope {
+            body: vec![7; termchat_proto::MAX_BODY_BYTES],
+            ..env(1)
+        },
+    };
+    // 68 KiB costs 9 of the 10.
+    w.send(large(1, invite.send_id)).await;
+    assert_eq!(w.recv().await, ServerFrame::Accepted { client_id: 1 });
+    w.send(large(2, invite.send_id)).await;
+    assert_eq!(w.recv().await, err(Some(2), ErrorCode::RateLimited));
+    assert_eq!(
+        w.put(3, invite.send_id, 1).await,
+        ServerFrame::Accepted { client_id: 3 }
+    );
+    assert_eq!(
+        w.put(4, invite.send_id, 1).await,
+        err(Some(4), ErrorCode::RateLimited)
+    );
+    // A contact queue keeps the parts budget.
+    for id in 5..=7 {
+        w.send(large(id, contact.send_id)).await;
+        assert_eq!(w.recv().await, ServerFrame::Accepted { client_id: id });
+    }
+}
+
 #[tokio::test]
 async fn queue_creation_is_limited_per_ip() {
     let url = start(Limits {

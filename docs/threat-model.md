@@ -52,7 +52,7 @@ that (ADR-023).
    it. The relay rate-limits writes per queue and new queues per IP.
 8. **Exhausting one-time prekeys:** a fallback key on the invite queue and a
    per-queue limit.
-9. **Queue flooding:** a quota and a TTL per queue.
+9. **Queue flooding:** a quota and a TTL per queue; an invite queue paces large envelopes by size, so a flood fills it no faster than with small ones (ADR-050).
 10. **Forwarding someone else's ciphertext** (misattribution): the encrypted
     message carries the sender's and recipient's keys and the client checks them.
 11. **Revealing the user's IP to the relay and the provider** (optional,
