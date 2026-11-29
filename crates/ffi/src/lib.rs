@@ -674,19 +674,15 @@ fn msg_view(
     let mut counts: Vec<ReactionCount> = Vec::new();
     let mut my_reaction = m.my_reaction;
     if let (Some((_, reactions)), Some(id)) = (group, m.id) {
-        my_reaction = None;
-        for &(k, r) in reactions.get(&id).into_iter().flatten() {
-            if k == me {
-                my_reaction = Some(r);
-            }
-            match counts.iter_mut().find(|c| c.reaction == r) {
-                Some(c) => c.count += 1,
-                None => counts.push(ReactionCount {
-                    reaction: r,
-                    count: 1,
-                }),
-            }
-        }
+        let list = reactions.get(&id).map(Vec::as_slice).unwrap_or_default();
+        my_reaction = list.iter().find(|(k, _)| *k == me).map(|&(_, r)| r);
+        counts = termchat_engine::data::reaction_buckets(list)
+            .into_iter()
+            .map(|(reaction, who)| ReactionCount {
+                reaction,
+                count: who.len() as u32,
+            })
+            .collect();
     }
     let quoted = m.reply_to.and_then(|r| {
         // In a group the id alone names it.

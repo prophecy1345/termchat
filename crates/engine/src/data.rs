@@ -1289,6 +1289,19 @@ pub enum Forward {
     File(String, Vec<u8>),
 }
 
+/// The reactions to one message by kind, each kind once in the order it
+/// first came, with who chose it: every app draws them so.
+pub fn reaction_buckets(items: &[(Ed25519Key, u8)]) -> Vec<(u8, Vec<Ed25519Key>)> {
+    let mut out: Vec<(u8, Vec<Ed25519Key>)> = Vec::new();
+    for &(k, r) in items {
+        match out.iter_mut().find(|(x, _)| *x == r) {
+            Some((_, who)) => who.push(k),
+            None => out.push((r, vec![k])),
+        }
+    }
+    out
+}
+
 /// A document's size as every app shows it: B, then KB rounded up, then MB.
 pub fn size_text(n: u32) -> String {
     match n {
@@ -1756,6 +1769,14 @@ mod tests {
         let again = chunks(outgoing(vec![2; 10]))[0].clone();
         assert!(!data.take_group_chunk(0, [2; 32], again, 0));
         assert_eq!(data.groups[0].messages.len(), 1);
+    }
+
+    #[test]
+    fn reactions_group_by_kind_in_first_order() {
+        let (a, b, c) = ([1; 32], [2; 32], [3; 32]);
+        let got = reaction_buckets(&[(a, 2), (b, 0), (c, 2)]);
+        assert_eq!(got, vec![(2, vec![a, c]), (0, vec![b])]);
+        assert!(reaction_buckets(&[]).is_empty());
     }
 
     /// Sizes read the same in the history and before sharing (L.2).

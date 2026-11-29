@@ -19,7 +19,7 @@ use crate::app::{
     AdminChange, App, Compose, Doc, Main, Popup, ROW_KEY, Screen, Share, TAB_KEY, TABS, TOAST_KEY,
     Toast, Unlock,
 };
-use crate::data::{Contact, Status};
+use crate::data::{Contact, Status, reaction_buckets};
 use crate::form::Form;
 use crate::input::Input;
 use crate::settings::Settings;
@@ -917,17 +917,10 @@ fn chat_pane(
         }
         // In a group: each reaction once, with how many chose it.
         if let Some(list) = msg.id.and_then(|id| reactions.get(&id)) {
-            let mut counts: Vec<(u8, usize)> = Vec::new();
-            for &(_, r) in list {
-                match counts.iter_mut().find(|(x, _)| *x == r) {
-                    Some((_, n)) => *n += 1,
-                    None => counts.push((r, 1)),
-                }
-            }
-            for (r, n) in counts {
+            for (r, who) in reaction_buckets(list) {
                 spans.extend([Span::raw("  "), reaction(t, r)]);
-                if n > 1 {
-                    spans.push(Span::styled(n.to_string(), muted));
+                if who.len() > 1 {
+                    spans.push(Span::styled(who.len().to_string(), muted));
                 }
             }
         }

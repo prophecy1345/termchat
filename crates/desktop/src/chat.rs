@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 
 use eframe::egui::{self, Align, Align2, Color32, Layout, RichText, Stroke};
 use termchat_core::proto::{REACTIONS, Ref};
-use termchat_engine::data::{Contact, Group, Msg, MsgKey, Status};
+use termchat_engine::data::{Contact, Group, Msg, MsgKey, Status, reaction_buckets};
 use termchat_engine::engine::{IntroAnswer, NoteFilter, PendingIntro, note_shown};
 use termchat_engine::engine::{
     LATER, OLDER_APP, REACTION_NAMES, TIMERS, age, clean_text, later_label, later_text, next_timer,
@@ -2104,18 +2104,12 @@ fn messages(ui: &mut egui::Ui, p: &Pal, v: View) -> Option<Act> {
                 }
                 // In a group: each reaction once, how many, and who on hover.
                 if let (Some(g), Some(list)) = (v.group, theirs) {
-                    let mut counts: Vec<(u8, Vec<String>)> = Vec::new();
-                    for &(k, r) in list {
-                        let who = match k == v.me {
-                            true => "you".to_string(),
-                            false => termchat_engine::clean(g.name_of(&k).unwrap_or("someone")),
-                        };
-                        match counts.iter_mut().find(|(x, _)| *x == r) {
-                            Some((_, names)) => names.push(who),
-                            None => counts.push((r, vec![who])),
-                        }
-                    }
-                    for (r, names) in counts {
+                    let who = |k: &Key| match *k == v.me {
+                        true => "you".to_string(),
+                        false => termchat_engine::clean(g.name_of(k).unwrap_or("someone")),
+                    };
+                    for (r, keys) in reaction_buckets(list) {
+                        let names: Vec<String> = keys.iter().map(who).collect();
                         let hint =
                             format!("{}: {}", REACTION_NAMES[usize::from(r)], names.join(", "));
                         sprite(ui, p, r, 1.5, false).on_hover_text(hint);
