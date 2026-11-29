@@ -852,9 +852,14 @@ impl Chat {
     fn group_chat(&mut self, ui: &mut egui::Ui, p: &Pal, g: usize, show_formatting: bool) {
         self.group_header(ui, p, g);
         self.search_bar(ui, p);
+        self.history(ui, p, Open::Group(g), show_formatting);
+    }
+
+    /// The input at the bottom, then the history of chat or group `at`.
+    fn history(&mut self, ui: &mut egui::Ui, p: &Pal, at: Open, show_formatting: bool) {
         egui::Panel::bottom("input")
             .frame(egui::Frame::new().fill(p.bg).inner_margin(10))
-            .show(ui, |ui| self.input_row(ui, p, Open::Group(g)));
+            .show(ui, |ui| self.input_row(ui, p, at));
         egui::CentralPanel::default()
             .frame(egui::Frame::new().inner_margin(12))
             .show(ui, |ui| {
@@ -864,21 +869,31 @@ impl Chat {
                     .auto_shrink(false)
                     .stick_to_bottom(true)
                     .show(ui, |ui| {
-                        let group = &self.engine.data.groups[g];
-                        let me = self.engine.me();
+                        let data = &self.engine.data;
+                        let (filter, group, rich) = match at {
+                            Open::Chat(i) => {
+                                let notes = data.contacts[i].notes;
+                                (
+                                    notes.then_some(&self.note_filter),
+                                    None,
+                                    self.engine.rich(i),
+                                )
+                            }
+                            Open::Group(g) => (None, Some(&data.groups[g]), true),
+                        };
                         let view = View {
-                            filter: None,
-                            msgs: &group.messages,
-                            group: Some(group),
-                            reactions: group.reactions_by_message(),
-                            me,
-                            rich: true,
+                            filter,
+                            msgs: self.msgs(at),
+                            group,
+                            reactions: group.map(|g| g.reactions_by_message()).unwrap_or_default(),
+                            me: self.engine.me(),
+                            rich,
                             show_formatting,
                             query: self.search.as_deref(),
                             picked: self.picked.as_deref(),
                         };
                         if let Some(act) = messages(ui, p, view) {
-                            self.act(Open::Group(g), act);
+                            self.act(at, act);
                         }
                     });
             });
@@ -1013,35 +1028,7 @@ impl Chat {
         if self.engine.data.contacts[i].notes {
             self.note_filters(ui, p);
         }
-        egui::Panel::bottom("input")
-            .frame(egui::Frame::new().fill(p.bg).inner_margin(10))
-            .show(ui, |ui| self.input_row(ui, p, Open::Chat(i)));
-        egui::CentralPanel::default()
-            .frame(egui::Frame::new().inner_margin(12))
-            .show(ui, |ui| {
-                let all = ui.max_rect().expand(12.0);
-                crate::synth::backdrop(ui, p, all, false);
-                egui::ScrollArea::vertical()
-                    .auto_shrink(false)
-                    .stick_to_bottom(true)
-                    .show(ui, |ui| {
-                        let notes = self.engine.data.contacts[i].notes;
-                        let view = View {
-                            filter: notes.then_some(&self.note_filter),
-                            msgs: &self.engine.data.contacts[i].messages,
-                            group: None,
-                            reactions: Default::default(),
-                            me: self.engine.me(),
-                            rich: self.engine.rich(i),
-                            show_formatting,
-                            query: self.search.as_deref(),
-                            picked: self.picked.as_deref(),
-                        };
-                        if let Some(act) = messages(ui, p, view) {
-                            self.act(Open::Chat(i), act);
-                        }
-                    });
-            });
+        self.history(ui, p, Open::Chat(i), show_formatting);
     }
 
     fn act(&mut self, at: Open, act: Act) {
