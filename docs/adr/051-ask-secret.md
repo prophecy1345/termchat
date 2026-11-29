@@ -60,3 +60,9 @@ One `ask` or `ask-secret` waits at a time per contact (ADR-032). The value is at
 - Against a local relay: a value with spaces and non-ASCII reaches stdout byte for byte; `no`, timeout, wrong code, another contact, a linked device, an edit and a copy never give `0`; after a match the daemon's history holds no value and the saved state file does not contain it; stderr never does.
 - Android, desktop, terminal: **Send secret** sends a disappearing answer and deletes it from the sender's history after the relay took it.
 - Guide: a section with the CI masking advice and the warnings above.
+
+## Implementation notes (2026-11-29)
+
+- **The engine does the forgetting**, for any message of the form `secret CODE VALUE`, typed or not: it goes to the contact's primary device only, never as a copy to our own devices, and once the relay has it our side keeps the line "secret sent" instead. A masked field adds nothing to that on the desktop and in the terminal, where the code can be selected and the line typed.
+- **Send secret** with a masked field is on Android only, where typing the code is the hard part; the answer goes with a 60-second timer.
+- The question's hint line says "termchat.app 0.44 or later keeps no copy of the value once sent": older apps do keep it.

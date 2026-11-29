@@ -261,6 +261,18 @@ The command writes nothing to stdout. It returns `0` for approval, `1` for refus
 
 Anyone who can send as Alice's primary device, including someone with her unlocked phone, can approve a pending request. The question and reply may appear in chat history and notifications, and the question may appear in shell history or CI logs. Keep secrets out of the question.
 
+## Ask a person for a secret
+
+`termchat ask-secret` asks the same way and takes a value back: a password, a token, a key someone else holds. The value goes to stdout, exactly as sent and with no newline added, so a script takes it without it ever sitting in a file. [ADR-051](../adr/051-ask-secret.md)
+
+```sh
+DB_PASSWORD=$(termchat ask-secret alice "staging DB password for the 02:00 migration" --timeout 10m) || exit 1
+```
+
+Alice answers `secret CODE VALUE`. On Android she taps **Send secret** under the question and types the value into a hidden field. Elsewhere she types the line. Either way the value goes to the server only: not to her other devices, and on her side the line becomes "secret sent" once the relay has it. The server takes it only with the current code from her verified primary device, removes it from its history and saves that before your script gets it. `no CODE` declines. The exit codes are those of `ask`; stdout is empty unless the answer came.
+
+Treat the value as untrusted input from whoever holds Alice's phone: quote it, never run it. Keep it out of logs yourself: no `echo`, no `set -x`, and in GitHub Actions mask it first with `echo "::add-mask::$DB_PASSWORD"`. Do not pass it to other programs as an argument, where the process list shows it. Values are 1 to 1024 bytes on one line. `ask-secret` is not available to coding agents through `termchat mcp`: the value would end up in the model's context.
+
 ## Report how a command ended
 
 `termchat run` wraps a command. When the command ends, it sends one message with the result, how long it took, the host and the last lines of output (ADR-035).
