@@ -240,7 +240,7 @@ fun Chat(m: Model, index: UInt, ask: String? = null) {
                     m.changed()
                 }
                 val marked = msg.id?.let { Picked(it, msg.mine) in picked.orEmpty() } ?: false
-                Bubble(msg, c.rich, act, download = download, view = { viewing = msg.fileId }, star = if (c.notes) ({ runCatching { a.toggleStar(at) }.onFailure { m.note = it.message ?: "$it" }; m.changed() }) else null, picking = picked != null, marked = marked, formatted = m.showFormatting && query == null, answer = { line -> runCatching { a.send(index, line) }.onFailure { m.note = it.message ?: "$it" }; m.changed() }) { keep ->
+                Bubble(msg, c.rich, act, download = download, view = { viewing = msg.fileId }, star = if (c.notes) ({ runCatching { a.toggleStar(at) }.onFailure { m.note = it.message ?: "$it" }; m.changed() }) else null, picking = picked != null, marked = marked, formatted = m.showFormatting && query == null, answer = { line -> runCatching { a.send(index, line) }.onFailure { m.note = it.message ?: "$it" }; m.changed() }, secret = { code, value -> runCatching { a.sendSecret(index, code, value) }.onFailure { m.note = it.message ?: "$it" }; m.changed() }) { keep ->
                     val id = msg.fileId
                     if (id != null) if (keep) {
                         saving = id
@@ -533,7 +533,7 @@ private fun Header(m: Model, c: ContactView, ask: (String) -> Unit) {
 }
 
 @Composable
-internal fun Bubble(msg: MessageView, rich: Boolean, act: (String) -> Unit, group: Boolean = false, download: () -> Unit = {}, view: () -> Unit = {}, star: (() -> Unit)? = null, picking: Boolean = false, marked: Boolean = false, formatted: Boolean, answer: (String) -> Unit = {}, file: (save: Boolean) -> Unit) {
+internal fun Bubble(msg: MessageView, rich: Boolean, act: (String) -> Unit, group: Boolean = false, download: () -> Unit = {}, view: () -> Unit = {}, star: (() -> Unit)? = null, picking: Boolean = false, marked: Boolean = false, formatted: Boolean, answer: (String) -> Unit = {}, secret: (code: String, value: String) -> Unit = { _, _ -> }, file: (save: Boolean) -> Unit) {
     if (msg.system) {
         Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
             val box = Modifier.border(1.dp, Tc.line, corner).padding(horizontal = 12.dp, vertical = 6.dp)
@@ -642,6 +642,20 @@ internal fun Bubble(msg: MessageView, rich: Boolean, act: (String) -> Unit, grou
             Row(Modifier.padding(top = 6.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 Flat("Yes", enabled = !sent, color = Tc.lime) { sent = true; answer(msg.answers[0]) }
                 Flat("No", enabled = !sent, color = Tc.dim) { sent = true; answer(msg.answers[1]) }
+            }
+        }
+        // ADR-051: a question from ask-secret: typed hidden, sent to disappear.
+        if (msg.secretCode.isNotEmpty()) {
+            var value by remember(msg.secretCode) { mutableStateOf(TextFieldValue("")) }
+            var sent by remember(msg.secretCode) { mutableStateOf(false) }
+            Field(value, { value = it }, "the secret", Modifier.padding(top = 6.dp).fillMaxWidth(), secret = true)
+            Row(Modifier.padding(top = 6.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Flat("Send secret", enabled = !sent && value.text.isNotEmpty(), color = Tc.lime) {
+                    sent = true
+                    secret(msg.secretCode, value.text)
+                    value = TextFieldValue("")
+                }
+                Flat("No", enabled = !sent, color = Tc.dim) { sent = true; answer("no ${msg.secretCode}") }
             }
         }
         val failed = msg.mine && msg.status !in setOf("sent", "sending", "queued")
