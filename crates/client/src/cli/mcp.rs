@@ -212,6 +212,12 @@ async fn serve(
             client.answered(msg);
             continue;
         }
+        // Before any call is spawned: a call right behind `initialize`
+        // must already know what the client can show.
+        if msg["method"] == "initialize" {
+            let can = msg["params"]["capabilities"]["elicitation"].is_object();
+            client.elicit.store(can, Ordering::Relaxed);
+        }
         let (target, sent, tx) = (target.clone(), sent.clone(), tx.clone());
         let client = client.clone();
         // `ask` waits for minutes; pings and other calls go on meanwhile.
@@ -246,8 +252,6 @@ async fn answer(
     let method = msg["method"].as_str().unwrap_or_default();
     let result = match method {
         "initialize" => {
-            let can = msg["params"]["capabilities"]["elicitation"].is_object();
-            client.elicit.store(can, Ordering::Relaxed);
             let asked = msg["params"]["protocolVersion"].as_str();
             let version = asked.filter(|v| KNOWN.contains(v)).unwrap_or(PROTOCOL);
             json!({
