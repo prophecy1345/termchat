@@ -236,3 +236,13 @@ What the relay sees: nothing new.
 4. Special attention to the security audit: the feature is risky.
 5. Only the main admin makes helpers.
 6. A helper can only invite; only the main admin removes.
+
+## Implementation note (2026-11-29): section 6 in the code
+
+From review [2026-11-29c](../security/review-2026-11-29c.md), finding F1. Section 6 was not implemented: each admin kept their own N+1 and the group split for good. Now:
+
+- An admin's own roster is unconfirmed until it comes back from the queue. A rival N+1 read first is judged against the roster ours replaced and taken; ours and its admin list are dropped, the app says "X changed the group at the same time; making your change again", and the change is made again on top (added members, timer, admin list; a resign is not repeated).
+- A roster from an invite is unconfirmed until read from the queue. With no roster before it, only the main admin's can replace it.
+- An admin signs no new roster while their last is on its way, at most a minute: two in a row could both lose, and the second would still be taken. Joins wait in line; the timer and admin changes answer "try again in a moment".
+
+Nothing changes on the wire.

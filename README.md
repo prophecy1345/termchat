@@ -20,7 +20,8 @@ November 2026): findings and fixes of the [first](docs/security/review-2026-11.m
 pass; a review by SWE 2.1 for 0.40.4 ([findings and fixes](docs/security/review-2026-11-29b.md));
 code audits for [0.34.0](docs/security/review-2026-11-25.md) and, by Codex, for 0.40.0
 ([findings and fixes](docs/security/review-2026-11-28.md)). The code is written with Claude
-Opus; the reviews are done by other models, never by the one that wrote the code.
+Opus; the reviews are done by other models, never by the one that wrote the code, except
+one self-review of the group code, marked as such ([findings and fixes](docs/security/review-2026-11-29c.md)).
 
 termchat.app is a free, non-commercial, open-source project created and maintained as a
 personal hobby. It has no advertising, subscriptions, paid features or commercial
