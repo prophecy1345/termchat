@@ -58,57 +58,8 @@ pub fn insert(text: &mut String, selection: Option<CCursorRange>, icon: Icon) ->
         .as_sorted_char_range();
     let start = text.byte_index_from_char_index(range.start).0;
     let end = text.byte_index_from_char_index(range.end).0;
-    let selected = &text[start..end];
-    let (before, after) = match icon {
-        Icon::Bold => ("**", "**"),
-        Icon::Italic => ("*", "*"),
-        Icon::Strike => ("~~", "~~"),
-        Icon::Code => ("`", "`"),
-        Icon::Link if start == end => ("[", "]()"),
-        Icon::Link => {
-            text.insert_str(end, "]()");
-            text.insert(start, '[');
-            return CCursor::new(text[..end + 3].chars().count());
-        }
-        Icon::CodeBlock => (
-            if start == 0 || text[..start].ends_with('\n') {
-                "```\n"
-            } else {
-                "\n```\n"
-            },
-            if end == text.len() || text[end..].starts_with('\n') {
-                "\n```"
-            } else {
-                "\n```\n"
-            },
-        ),
-        Icon::Quote | Icon::List => {
-            let prefix = if icon == Icon::Quote { "> " } else { "- " };
-            let line = text[..start].rfind('\n').map_or(0, |n| n + 1);
-            let mut replacement = prefix.to_owned();
-            let mut lines = text[line..end].split_inclusive('\n').peekable();
-            while let Some(chunk) = lines.next() {
-                replacement.push_str(chunk);
-                if lines.peek().is_some() {
-                    replacement.push_str(prefix);
-                }
-            }
-            let cursor = line + replacement.len();
-            text.replace_range(line..end, &replacement);
-            return CCursor::new(text[..cursor].chars().count());
-        }
-        _ => return CCursor::new(text[..end].chars().count()),
-    };
-    let cursor = text[..end].chars().count() + before.chars().count();
-    // The end marker goes after the selection, or below its last line in a fence.
-    let after = if icon == Icon::CodeBlock && selected.ends_with('\n') {
-        &after[1..]
-    } else {
-        after
-    };
-    text.insert_str(end, after);
-    text.insert_str(start, before);
-    CCursor::new(cursor)
+    let cursor = termchat_engine::markdown::apply(text, start..end, icon);
+    CCursor::new(text[..cursor].chars().count())
 }
 
 pub struct Link {

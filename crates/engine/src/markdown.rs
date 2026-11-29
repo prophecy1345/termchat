@@ -3,6 +3,7 @@
 #![forbid(unsafe_code)]
 
 use crate::engine::clean_text;
+use crate::icons::Icon;
 use termchat_proto::MAX_TEXT_BYTES;
 
 #[derive(Debug, PartialEq, Eq)]
@@ -326,6 +327,63 @@ fn inline(line: &str) -> Vec<Span> {
     spans
 }
 
+/// ADR-048: a formatting button on `text` with `selection` (bytes, start
+/// first): wraps it, fences it, or prefixes each of its lines. Where the
+/// cursor goes, in bytes: inside new markup, or after a link's label.
+/// The same in every app; an empty selection is the cursor.
+pub fn apply(text: &mut String, selection: std::ops::Range<usize>, mark: Icon) -> usize {
+    let (start, end) = (selection.start, selection.end);
+    let selected = &text[start..end];
+    let (before, after) = match mark {
+        Icon::Bold => ("**", "**"),
+        Icon::Italic => ("*", "*"),
+        Icon::Strike => ("~~", "~~"),
+        Icon::Code => ("`", "`"),
+        Icon::Link if start == end => ("[", "]()"),
+        Icon::Link => {
+            text.insert_str(end, "]()");
+            text.insert(start, '[');
+            return end + 3;
+        }
+        Icon::CodeBlock => (
+            if start == 0 || text[..start].ends_with('\n') {
+                "```\n"
+            } else {
+                "\n```\n"
+            },
+            if end == text.len() || text[end..].starts_with('\n') {
+                "\n```"
+            } else {
+                "\n```\n"
+            },
+        ),
+        Icon::Quote | Icon::List => {
+            let prefix = if mark == Icon::Quote { "> " } else { "- " };
+            let line = text[..start].rfind('\n').map_or(0, |n| n + 1);
+            let mut replacement = prefix.to_owned();
+            let mut lines = text[line..end].split_inclusive('\n').peekable();
+            while let Some(chunk) = lines.next() {
+                replacement.push_str(chunk);
+                if lines.peek().is_some() {
+                    replacement.push_str(prefix);
+                }
+            }
+            text.replace_range(line..end, &replacement);
+            return line + replacement.len();
+        }
+        _ => return end,
+    };
+    // The end marker goes after the selection, or below its last line in a fence.
+    let after = if mark == Icon::CodeBlock && selected.ends_with('\n') {
+        &after[1..]
+    } else {
+        after
+    };
+    text.insert_str(end, after);
+    text.insert_str(start, before);
+    end + before.len()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -502,5 +560,45 @@ mod tests {
                 }])
             );
         }
+    }
+
+    fn applied(text: &str, sel: std::ops::Range<usize>, mark: Icon) -> (String, usize) {
+        let mut t = text.to_string();
+        let at = apply(&mut t, sel, mark);
+        assert!(t.is_char_boundary(at));
+        (t, at)
+    }
+
+    #[test]
+    fn marks_wrap_fence_and_prefix_as_every_app_did() {
+        // Unicode: byte offsets on char boundaries, the cursor inside.
+        let t = "дай 🙂 ок";
+        let (s, e) = (t.find('🙂').unwrap(), t.find(" ок").unwrap());
+        assert_eq!(
+            applied(t, s..e, Icon::Bold),
+            ("дай **🙂** ок".into(), e + 2)
+        );
+        // Link: no selection, the cursor in the label; with one, in the address.
+        assert_eq!(applied("x", 1..1, Icon::Link), ("x[]()".into(), 2));
+        assert_eq!(
+            applied("see this", 4..8, Icon::Link),
+            ("see [this]()".into(), 11)
+        );
+        // A fence on its own lines; a selection ending in a newline keeps it.
+        assert_eq!(
+            applied("beforeafter", 6..6, Icon::CodeBlock),
+            ("before\n```\n\n```\nafter".into(), 11)
+        );
+        assert_eq!(
+            applied("a\ncode\nb", 2..7, Icon::CodeBlock),
+            ("a\n```\ncode\n```\nb".into(), 11)
+        );
+        // Quote and list: every selected line, from the start of the first.
+        assert_eq!(
+            applied("one\ntwo\nthree", 5..9, Icon::Quote),
+            ("one\n> two\n> three".into(), 13)
+        );
+        assert_eq!(applied("а\nбв", 5..5, Icon::List), ("а\n- бв".into(), 7));
+        assert_eq!(applied("x", 0..1, Icon::Menu), ("x".into(), 1));
     }
 }

@@ -30,6 +30,42 @@ pub enum MarkdownSpan {
     Link { label: String, address: String },
 }
 
+/// What a formatting button leaves in the field.
+#[derive(uniffi::Record)]
+pub struct MarkEdit {
+    pub text: String,
+    /// In UTF-16 units, as Android counts.
+    pub cursor: u32,
+}
+
+/// ADR-048: formatting button `mark` (an icon's name) on `text` with the
+/// selection from `start` to `end`, in UTF-16 units, as every app does it.
+#[uniffi::export]
+pub fn apply_mark(text: String, start: u32, end: u32, mark: String) -> MarkEdit {
+    // A UTF-16 index to a byte one, down to a char boundary if inside one.
+    let byte = |at: u32| {
+        let mut units = 0;
+        for (b, c) in text.char_indices() {
+            units += c.len_utf16();
+            if units > at as usize {
+                return b;
+            }
+        }
+        text.len()
+    };
+    let (a, b) = (byte(start.min(end)), byte(start.max(end)));
+    let mut text = text.clone();
+    let cursor = match termchat_engine::icons::ALL
+        .iter()
+        .find(|i| i.name() == mark)
+    {
+        Some(&icon) => markdown::apply(&mut text, a..b, icon),
+        None => b,
+    };
+    let cursor = text[..cursor].encode_utf16().count() as u32;
+    MarkEdit { text, cursor }
+}
+
 #[uniffi::export]
 pub fn parse_markdown(text: String) -> Option<Vec<MarkdownBlock>> {
     Some(
@@ -74,5 +110,24 @@ impl From<Span> for MarkdownSpan {
             Span::Code { text } => Self::Code { text },
             Span::Link { label, address } => Self::Link { label, address },
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn marks_count_utf16_as_android_does() {
+        // 🙂 is two UTF-16 units: a selection around it lands on its bytes.
+        let edit = apply_mark("a🙂b".into(), 1, 3, "bold".into());
+        assert_eq!((edit.text.as_str(), edit.cursor), ("a**🙂**b", 5));
+        // Backwards works; inside a surrogate pair rounds down to the char.
+        let edit = apply_mark("a🙂b".into(), 3, 1, "italic".into());
+        assert_eq!(edit.text, "a*🙂*b");
+        let edit = apply_mark("a🙂b".into(), 2, 2, "code".into());
+        assert_eq!((edit.text.as_str(), edit.cursor), ("a``🙂b", 2));
+        let edit = apply_mark("x".into(), 9, 9, "nothing".into());
+        assert_eq!((edit.text.as_str(), edit.cursor), ("x", 1));
     }
 }

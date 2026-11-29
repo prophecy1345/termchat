@@ -27,6 +27,7 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import app.termchat.engine.MarkdownBlock
 import app.termchat.engine.MarkdownSpan
+import app.termchat.engine.applyMark
 import app.termchat.engine.parseMarkdown
 
 internal enum class Mark(val icon: String, val label: String) {
@@ -34,35 +35,10 @@ internal enum class Mark(val icon: String, val label: String) {
     Code("code", "Inline code"), CodeBlock("code_block", "Code block"), Link("link", "Link"),
     Quote("quote", "Quote"), List("list", "List");
 
+    /** The engine applies it, as in the other apps (ADR-048). */
     fun insert(field: TextFieldValue): TextFieldValue {
-        val text = field.text
-        val start = field.selection.min
-        val end = field.selection.max
-        val selected = text.substring(start, end)
-        if (this == Quote || this == List) {
-            val line = text.lastIndexOf('\n', start - 1) + 1
-            val prefix = if (this == Quote) "> " else "- "
-            val lines = text.substring(line, end)
-            val body = lines.removeSuffix("\n").split('\n').joinToString("\n") { prefix + it }
-            val inserted = body + if (lines.endsWith('\n')) "\n" else ""
-            return TextFieldValue(text.replaceRange(line, end, inserted), TextRange(line + inserted.length))
-        }
-        val (before, after) = when (this) {
-            Bold -> "**" to "**"
-            Italic -> "*" to "*"
-            Strike -> "~~" to "~~"
-            Code -> "`" to "`"
-            Link -> "[" to "]()"
-            CodeBlock -> {
-                val open = if (start == 0 || text[start - 1] == '\n') "```\n" else "\n```\n"
-                val close = (if (selected.endsWith('\n')) "" else "\n") + "```" +
-                    if (end == text.length || text[end] == '\n') "" else "\n"
-                open to close
-            }
-            Quote, List -> error("line formatting handled above")
-        }
-        val cursor = end + before.length + if (this == Link && selected.isNotEmpty()) 2 else 0
-        return TextFieldValue(text.replaceRange(start, end, before + selected + after), TextRange(cursor))
+        val edit = applyMark(field.text, field.selection.start.toUInt(), field.selection.end.toUInt(), icon)
+        return TextFieldValue(edit.text, TextRange(edit.cursor.toInt()))
     }
 }
 

@@ -13,7 +13,7 @@ use tokio::runtime::Runtime;
 use tokio::task::JoinHandle;
 
 mod markdown;
-pub use markdown::{MarkdownBlock, MarkdownSpan, parse_markdown};
+pub use markdown::{MarkEdit, MarkdownBlock, MarkdownSpan, apply_mark, parse_markdown};
 
 uniffi::setup_scaffolding!();
 

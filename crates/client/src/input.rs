@@ -4,6 +4,7 @@
 use std::ops::Deref;
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use termchat_engine::icons::Icon;
 use zeroize::Zeroizing;
 
 #[derive(Default, Clone, PartialEq, Eq)]
@@ -40,37 +41,22 @@ impl Input {
         self.cursor += s.len();
     }
 
+    /// F2-F9: the formatting buttons of ADR-048 at the cursor; F10: a new line.
     pub fn format(&mut self, key: u8) {
-        let (before, after) = match key {
-            2 => ("**", "**"),
-            3 => ("*", "*"),
-            4 => ("~~", "~~"),
-            5 => ("`", "`"),
-            6 => (
-                if self.text[..self.cursor].ends_with('\n') || self.cursor == 0 {
-                    "```\n"
-                } else {
-                    "\n```\n"
-                },
-                if self.text[self.cursor..].starts_with('\n') || self.cursor == self.text.len() {
-                    "\n```"
-                } else {
-                    "\n```\n"
-                },
-            ),
-            7 => ("[", "]()"),
-            8 | 9 => {
-                let start = self.text[..self.cursor].rfind('\n').map_or(0, |n| n + 1);
-                let prefix = if key == 8 { "> " } else { "- " };
-                self.text.insert_str(start, prefix);
-                self.cursor += prefix.len();
-                return;
-            }
-            10 => ("\n", ""),
+        let mark = match key {
+            2 => Icon::Bold,
+            3 => Icon::Italic,
+            4 => Icon::Strike,
+            5 => Icon::Code,
+            6 => Icon::CodeBlock,
+            7 => Icon::Link,
+            8 => Icon::Quote,
+            9 => Icon::List,
+            10 => return self.insert("\n"),
             _ => return,
         };
-        self.text.insert_str(self.cursor, after);
-        self.insert(before);
+        self.cursor =
+            termchat_engine::markdown::apply(&mut self.text, self.cursor..self.cursor, mark);
     }
 
     /// Empties the field and returns what was in it.
