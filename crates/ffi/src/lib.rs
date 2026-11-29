@@ -267,8 +267,6 @@ pub struct MessageView {
 pub struct ReactionCount {
     pub reaction: u8,
     pub count: u32,
-    /// Who chose it: names, "you" for us.
-    pub names: Vec<String>,
 }
 
 /// A small private group (ADR-027).
@@ -642,25 +640,17 @@ fn msg_view(
 ) -> MessageView {
     let mut counts: Vec<ReactionCount> = Vec::new();
     let mut my_reaction = m.my_reaction;
-    if let (Some((g, reactions)), Some(id)) = (group, m.id) {
+    if let (Some((_, reactions)), Some(id)) = (group, m.id) {
         my_reaction = None;
         for &(k, r) in reactions.get(&id).into_iter().flatten() {
-            let who = match k == me {
-                true => {
-                    my_reaction = Some(r);
-                    "you".to_string()
-                }
-                false => engine::clean(g.name_of(&k).unwrap_or("someone")),
-            };
+            if k == me {
+                my_reaction = Some(r);
+            }
             match counts.iter_mut().find(|c| c.reaction == r) {
-                Some(c) => {
-                    c.count += 1;
-                    c.names.push(who);
-                }
+                Some(c) => c.count += 1,
                 None => counts.push(ReactionCount {
                     reaction: r,
                     count: 1,
-                    names: vec![who],
                 }),
             }
         }
