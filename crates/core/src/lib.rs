@@ -130,6 +130,7 @@ struct Seen {
     fallback: u64,
 }
 
+#[derive(Default)]
 struct Contact {
     curve25519: Curve25519Key,
     /// Wrote to us first; not accepted yet.
@@ -223,10 +224,7 @@ impl Client {
             .entry(identity.ed25519)
             .or_insert_with(|| Contact {
                 curve25519: identity.curve25519,
-                is_request: false,
-                nickname: None,
-                sessions: Vec::new(),
-                member: false,
+                ..Default::default()
             });
         // ADR-030: a signed identity replaces what someone else said of the key.
         if contact.member {
@@ -458,9 +456,7 @@ impl Client {
                 Contact {
                     curve25519: identity.curve25519,
                     is_request: true,
-                    nickname: None,
-                    sessions: Vec::new(),
-                    member: false,
+                    ..Default::default()
                 },
             );
         }
@@ -742,10 +738,8 @@ impl Client {
     ) -> Result<(), Error> {
         let c = self.contacts.entry(ed25519).or_insert(Contact {
             curve25519,
-            is_request: false,
-            nickname: None,
-            sessions: Vec::new(),
             member: true,
+            ..Default::default()
         });
         // ADR-030: what someone else says never changes a key we hold.
         match c.curve25519 == curve25519 {
@@ -759,10 +753,7 @@ impl Client {
     pub fn add_from_primary(&mut self, ed25519: Ed25519Key, curve25519: Curve25519Key) {
         let c = self.contacts.entry(ed25519).or_insert(Contact {
             curve25519,
-            is_request: false,
-            nickname: None,
-            sessions: Vec::new(),
-            member: false,
+            ..Default::default()
         });
         if c.member {
             if c.curve25519 != curve25519 {
