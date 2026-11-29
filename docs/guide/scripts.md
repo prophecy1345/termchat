@@ -387,7 +387,7 @@ A “yes” here is advice to the agent, not a permission. After a “yes” the
 
 ### Claude Code: a message when it waits for you on the computer
 
-`termchat mcp` sends what the agent decides to send. Claude Code's own prompts, such as "allow this command?", stay on the computer. Its `Notification` hook runs when such a prompt has waited a few seconds (`permission_prompt`) or when it has been idle for a minute (`idle_prompt`). This script, run from the hook, waits a few minutes more and sends a short line to your phone only if nobody answered on the computer meanwhile. It sends Claude Code's notice and the project's folder name, never the conversation.
+`termchat mcp` sends what the agent decides to send. Claude Code's own prompts, such as "allow this command?", stay on the computer. Its `Notification` hook runs when such a prompt has waited a few seconds (`permission_prompt`). This script, run from the hook, waits a few minutes more and sends a short line to your phone only if nobody answered on the computer meanwhile. It sends Claude Code's notice and the project's folder name, never the conversation.
 
 ```sh
 #!/bin/sh
@@ -415,7 +415,7 @@ In `~/.claude/settings.json`:
   "hooks": {
     "Notification": [
       {
-        "matcher": "permission_prompt|idle_prompt",
+        "matcher": "permission_prompt",
         "hooks": [{ "type": "command", "command": "TERMCHAT_HOME=$HOME/.termchat-agent TERMCHAT_TO=alice TERMCHAT_AFTER=300 $HOME/bin/claude-pager" }]
       }
     ]
