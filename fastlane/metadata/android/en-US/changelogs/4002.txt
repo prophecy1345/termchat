@@ -1,0 +1,1 @@
+Introductions no longer answer by themselves, so a contact cannot learn whom you know. At most 5 waiting introductions per contact. Group documents with a reused id are refused.

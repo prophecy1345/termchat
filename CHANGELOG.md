@@ -3,6 +3,22 @@
 Shown inside termchat.app: Ctrl+P, n in the terminal, Settings → What's new in
 the desktop app.
 
+## 0.40.2
+
+- Introductions no longer answer by themselves. When a contact asked you
+  to meet someone you already know, your app told them so at once; a
+  changed app could use that to learn whom you know, or that an
+  incognito identity is yours. Now such a request waits like any other
+  and sends nothing back; only an answer you give yourself goes out
+  (ADR-045 amendment 1).
+- A contact can leave at most 5 introductions waiting with you, of
+  either kind; introductions and large documents come from a contact's
+  main device only.
+- In a group, a document that reuses the id of an earlier one is
+  refused, so Save, View and Discard always act on the one you picked.
+- Desktop: the save dialog of a group document no longer copies the
+  whole file every frame.
+
 ## 0.40.1
 
 - Security fix, please update: one message with a note nested inside
