@@ -277,8 +277,7 @@ jobs:
           src/scripts/homebrew-formula.sh "$GITHUB_REF_NAME" SHA256SUMS gui > termchat-gui.rb
       # Signed (Sigstore) statement: these files came from this repo, this commit,
       # this workflow. Verify with: gh attestation verify <file> --repo <owner>/termchat
-      # Free GitHub plans attest public repositories only; while this one is
-      # private the release ships with checksums alone.
+      # Free GitHub plans attest public repositories only, hence the guard.
       - if: ${{ !github.event.repository.private }}
         uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be # v2.4.0
         with:
