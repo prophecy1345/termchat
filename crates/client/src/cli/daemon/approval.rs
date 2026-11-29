@@ -113,8 +113,7 @@ pub(super) fn register(
             "{:016x}",
             getrandom::u64().map_err(|_| Outcome::Unavailable)?
         );
-        let text =
-            format!("{question}\n\nTo approve, send: yes {code}\nTo decline, send: no {code}");
+        let text = termchat_engine::data::approval_question(question, &code);
         if text.len() > MAX_TEXT_BYTES {
             return Err(Outcome::Invalid);
         }

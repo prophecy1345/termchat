@@ -373,7 +373,7 @@ codex mcp add termchat -- termchat mcp --to alice --expires 1d
 The agent gets two tools and nothing else:
 
 - `notify(text)` sends a text of at most 4,000 bytes.
-- `ask(question, minutes)` sends the question with a one-time code, as `termchat ask` does, and waits 1 to 60 minutes (10 by default). Answer with `yes CODE` or `no CODE`. The agent gets `yes`, `no` or `no answer`.
+- `ask(question, minutes)` sends the question with a one-time code, as `termchat ask` does, and waits 1 to 60 minutes (10 by default). Answer with `yes CODE` or `no CODE`; on Android, tap **Yes** or **No** under the question. The agent gets `yes`, `no` or `no answer`.
 
 At most 10 messages a minute and 60 an hour go out per server. `--expires` makes them disappear on the phone after that time. The agent cannot read your messages, see your contacts or send files.
 

@@ -1318,6 +1318,25 @@ pub fn reaction_buckets(items: &[(Ed25519Key, u8)]) -> Vec<(u8, Vec<Ed25519Key>)
     out
 }
 
+/// ADR-032: a question from `termchat ask` or `termchat mcp`, with the two
+/// exact replies that answer it.
+pub fn approval_question(question: &str, code: &str) -> String {
+    format!("{question}\n\nTo approve, send: yes {code}\nTo decline, send: no {code}")
+}
+
+/// ADR-032 amendment 1: the two replies `text` offers, if it ends as
+/// `approval_question` makes it; the apps put them on two buttons.
+pub fn approval_answers(text: &str) -> Option<[String; 2]> {
+    let mut lines = text.lines().rev();
+    let no = lines.next()?.strip_prefix("To decline, send: ")?;
+    let yes = lines.next()?.strip_prefix("To approve, send: ")?;
+    let code = yes.strip_prefix("yes ")?;
+    let ok = no.strip_prefix("no ") == Some(code)
+        && code.len() == 16
+        && code.bytes().all(|b| b.is_ascii_hexdigit());
+    ok.then(|| [yes.to_string(), no.to_string()])
+}
+
 /// A document's size as every app shows it: B, then KB rounded up, then MB.
 pub fn size_text(n: u32) -> String {
     match n {
@@ -1672,6 +1691,24 @@ fn is_zero(n: &u64) -> bool {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn an_approval_question_offers_its_two_replies() {
+        let q = approval_question("Deploy?\nbuild 42", "0123456789abcdef");
+        let [yes, no] = approval_answers(&q).unwrap();
+        assert_eq!(
+            (yes.as_str(), no.as_str()),
+            ("yes 0123456789abcdef", "no 0123456789abcdef")
+        );
+        // Another code on each line, a short code, or more text after: none.
+        let mixed =
+            "q\n\nTo approve, send: yes 0123456789abcdef\nTo decline, send: no 0123456789abcdee";
+        assert!(approval_answers(mixed).is_none());
+        assert!(approval_answers(&approval_question("q", "0123")).is_none());
+        assert!(approval_answers(&format!("{q}\nok?")).is_none());
+        assert!(approval_answers("To decline, send: no 0123456789abcdef").is_none());
+    }
+
     use super::*;
 
     #[test]

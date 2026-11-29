@@ -282,6 +282,9 @@ pub struct MessageView {
     pub author_slot: Option<u32>,
     /// In a group: each reaction once, with how many chose it.
     pub counts: Vec<ReactionCount>,
+    /// ADR-032 amendment 1: a question from `ask` not answered yet: its
+    /// "yes CODE" and "no CODE", for two buttons. Empty otherwise.
+    pub answers: Vec<String>,
 }
 
 #[derive(uniffi::Record)]
@@ -682,6 +685,29 @@ impl Account {
     }
 }
 
+/// ADR-032 amendment 1: the replies question `m` offers, while none of the
+/// `later` messages of ours gave one. A question comes from them, or in
+/// Notes from another device of ours.
+fn answers(m: &Msg, later: &[Msg], notes: bool) -> Vec<String> {
+    if m.deleted || m.file.is_some() || (m.mine && !notes) {
+        return Vec::new();
+    }
+    let Some(replies) = termchat_engine::data::approval_answers(&m.text) else {
+        return Vec::new();
+    };
+    let answered = later.iter().any(|x| {
+        x.mine
+            && replies
+                .iter()
+                .any(|r| x.text.trim().eq_ignore_ascii_case(r))
+    });
+    if answered {
+        Vec::new()
+    } else {
+        replies.to_vec()
+    }
+}
+
 /// One message for the app; `group` when it is a group's (ADR-027).
 fn msg_view(
     m: &Msg,
@@ -756,6 +782,7 @@ fn msg_view(
             }
             _ => None,
         },
+        answers: Vec::new(),
         author_slot: match (group, m.author) {
             (Some(_), Some(k)) if !m.mine => Some(termchat_engine::themes::name_slot(&k) as u32),
             _ => None,
@@ -1013,8 +1040,14 @@ impl Account {
 
     pub fn messages(&self, index: u32) -> Result<Vec<MessageView>> {
         self.with(index, |e, i| {
-            let all = &e.data.contacts[i].messages;
-            all.iter().map(|m| msg_view(m, all, None, e.me())).collect()
+            let c = &e.data.contacts[i];
+            let all = &c.messages;
+            let views = all.iter().enumerate().map(|(n, m)| {
+                let mut v = msg_view(m, all, None, e.me());
+                v.answers = answers(m, &all[n + 1..], c.notes);
+                v
+            });
+            views.collect()
         })
     }
 
@@ -1801,6 +1834,31 @@ mod tests {
     impl Listener for Quiet {
         fn on_event(&self, _: Event) {}
         fn on_change(&self) {}
+    }
+
+    #[test]
+    fn a_question_offers_two_answers_until_one_is_sent() {
+        let msg = |mine: bool, text: &str| {
+            let mut m = Msg::default();
+            (m.mine, m.text) = (mine, text.to_string());
+            m
+        };
+        let q = termchat_engine::data::approval_question("Deploy?", "0123456789abcdef");
+        let theirs = msg(false, &q);
+        assert_eq!(
+            answers(&theirs, &[], false),
+            ["yes 0123456789abcdef", "no 0123456789abcdef"]
+        );
+        // Our own question in a chat: no buttons; in Notes, from our other device: buttons.
+        assert!(answers(&msg(true, &q), &[], false).is_empty());
+        assert_eq!(answers(&msg(true, &q), &[], true).len(), 2);
+        // Answered, by us, in any case: gone; their message with the text does not count.
+        let later = [
+            msg(false, "yes 0123456789abcdef"),
+            msg(true, "NO 0123456789ABCDEF"),
+        ];
+        assert!(answers(&theirs, &later, false).is_empty());
+        assert_eq!(answers(&theirs, &later[..1], false).len(), 2);
     }
 
     #[test]
