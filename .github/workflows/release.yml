@@ -122,7 +122,7 @@ jobs:
         run: |
           rustup target add ${{ matrix.target }}
           BUILD=${{ matrix.zig && 'zigbuild' || 'build' }} scripts/build-release.sh ${{ matrix.target }}
-          dir=termchat-${{ github.ref_name }}-${{ matrix.target }}
+          dir=termchat-$GITHUB_REF_NAME-${{ matrix.target }}
           mkdir "$dir"
           cp target/${{ matrix.target }}/release/termchat${{ matrix.exe }} target/${{ matrix.target }}/release/termchat-relay${{ matrix.exe }} LICENSE README.md "$dir/"
           # Tor bridges (ADR-015), from the pinned source in third_party/lyrebird.
@@ -138,7 +138,7 @@ jobs:
           gui_target=${gui%.2.28}
           rustup target add "$gui_target"
           PACKAGES="-p termchat-desktop" BUILD=${{ matrix.zig && 'zigbuild' || 'build' }} scripts/build-release.sh "$gui"
-          scripts/package-gui.sh "$gui_target" "termchat-gui-${{ github.ref_name }}-$gui_target" "$dir/lyrebird${{ matrix.exe }}"
+          scripts/package-gui.sh "$gui_target" "termchat-gui-$GITHUB_REF_NAME-$gui_target" "$dir/lyrebird${{ matrix.exe }}"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: ${{ matrix.target }}
@@ -172,8 +172,8 @@ jobs:
           # The APK for GitHub and F-Droid, the bundle for Google Play.
           (cd android && ./gradlew --no-daemon assembleRelease && ./gradlew --no-daemon bundleRelease)
           rm -f "$RUNNER_TEMP/release.jks"
-          cp android/app/build/outputs/apk/release/app-arm64-v8a-release*.apk "termchat-${{ github.ref_name }}-android-arm64.apk"
-          cp android/app/build/outputs/bundle/release/app-release.aab "termchat-${{ github.ref_name }}-android.aab"
+          cp android/app/build/outputs/apk/release/app-arm64-v8a-release*.apk "termchat-$GITHUB_REF_NAME-android-arm64.apk"
+          cp android/app/build/outputs/bundle/release/app-release.aab "termchat-$GITHUB_REF_NAME-android.aab"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: android
@@ -259,7 +259,7 @@ jobs:
       # with equal bytes, not only built the same way (macOS and Windows
       # have no second build).
       - run: |
-          tag="${{ github.ref_name }}"
+          tag="$GITHUB_REF_NAME"
           for arch in x86_64 aarch64; do
             rm -rf check && mkdir check
             tar -xzf "termchat-$tag-$arch-unknown-linux-musl.tar.gz" -C check
@@ -273,8 +273,8 @@ jobs:
           rm -rf check published.txt
       - run: |
           sha256sum termchat-*.tar.gz termchat-*.zip termchat-*.apk termchat-*.aab > SHA256SUMS
-          src/scripts/homebrew-formula.sh "${{ github.ref_name }}" SHA256SUMS > termchat.rb
-          src/scripts/homebrew-formula.sh "${{ github.ref_name }}" SHA256SUMS gui > termchat-gui.rb
+          src/scripts/homebrew-formula.sh "$GITHUB_REF_NAME" SHA256SUMS > termchat.rb
+          src/scripts/homebrew-formula.sh "$GITHUB_REF_NAME" SHA256SUMS gui > termchat-gui.rb
       # Signed (Sigstore) statement: these files came from this repo, this commit,
       # this workflow. Verify with: gh attestation verify <file> --repo <owner>/termchat
       # Free GitHub plans attest public repositories only; while this one is
@@ -290,4 +290,4 @@ jobs:
             SHA256SUMS
       - env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "${{ github.ref_name }}" termchat-*.tar.gz termchat-*.zip termchat-*.apk termchat-*.aab SHA256SUMS termchat.rb termchat-gui.rb --repo "${{ github.repository }}" --draft --generate-notes
+        run: gh release create "$GITHUB_REF_NAME" termchat-*.tar.gz termchat-*.zip termchat-*.apk termchat-*.aab SHA256SUMS termchat.rb termchat-gui.rb --repo "${{ github.repository }}" --draft --generate-notes
