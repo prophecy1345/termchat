@@ -2914,6 +2914,33 @@ impl Engine {
         }
     }
 
+    /// Chat `i` muted for the next span, or no longer: until when.
+    pub fn cycle_chat_mute(&mut self, i: usize) -> Option<u64> {
+        self.edit(i, |c| c.muted_until = next_mute(c.muted_until));
+        self.data.contacts.get(i)?.muted_until
+    }
+
+    /// Group `g` muted for the next span, or no longer: until when.
+    pub fn cycle_group_mute(&mut self, g: usize) -> Option<u64> {
+        let group = self.data.groups.get_mut(g)?;
+        group.muted_until = next_mute(group.muted_until);
+        let until = group.muted_until;
+        self.persist();
+        until
+    }
+
+    /// Chat `i`'s disappearing timer moves on: off, 5m, 1h, 1d, 1w.
+    pub fn cycle_chat_timer(&mut self, i: usize) -> Option<u32> {
+        self.edit(i, |c| c.expires_in = next_timer(c.expires_in));
+        self.data.contacts.get(i)?.expires_in
+    }
+
+    /// As `cycle_chat_timer`, for group `g`: only its main admin may.
+    pub fn cycle_group_timer(&mut self, g: usize) -> Result<Option<u32>, String> {
+        let next = next_timer(self.data.groups.get(g).ok_or("no such group")?.timer());
+        self.set_group_timer(g, next).map(|()| next)
+    }
+
     /// Their last few messages, joined, within the protocol limit (ADR-006).
     pub fn report_text(&self, i: usize) -> Option<String> {
         const LAST: usize = 5;

@@ -1166,17 +1166,7 @@ impl Chat {
                 ui.set_width(560.0);
                 ui.heading("Leave the group");
                 ui.add_space(6.0);
-                ui.label("The others are told. The chat stays here, read-only.");
-                // ADR-042, section 4: who runs the group after us.
-                let group = &self.engine.data.groups[g];
-                let admins = group.admin_keys();
-                if admins.first() == Some(&self.engine.me()) {
-                    let next = admins.get(1).and_then(|k| group.name_of(k));
-                    ui.label(match next {
-                        Some(n) => format!("{} becomes the main admin.", termchat_engine::clean(n)),
-                        None => "Nobody can change the group after you: make someone an admin first, or hand it over.".into(),
-                    });
-                }
+                ui.label(self.engine.data.groups[g].leave_note(self.engine.me()));
                 let (go, stay) = buttons(ui, p, "Leave");
                 if go {
                     if let Err(e) = self.engine.leave_group(g) {

@@ -44,6 +44,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.graphics.asImageBitmap
 import app.termchat.engine.ContactView
+import app.termchat.engine.age
 import app.termchat.engine.MessageKey
 import app.termchat.engine.MessageView
 import app.termchat.engine.Picked

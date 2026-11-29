@@ -8,8 +8,7 @@ use termchat_core::proto::{REACTIONS, Ref};
 use termchat_engine::data::{Contact, Group, Msg, MsgKey, Status, reaction_buckets};
 use termchat_engine::engine::{IntroAnswer, NoteFilter, PendingIntro, note_shown};
 use termchat_engine::engine::{
-    LATER, OLDER_APP, REACTION_NAMES, TIMERS, age, clean_text, later_label, later_text, next_timer,
-    now, span,
+    LATER, OLDER_APP, REACTION_NAMES, TIMERS, age, clean_text, later_label, later_text, now, span,
 };
 use termchat_engine::icons::Icon;
 use termchat_engine::notify::{self, SOUND_GAP};
@@ -970,9 +969,7 @@ impl Chat {
             self.open_search();
         }
         if mute_next {
-            let group = &mut self.engine.data.groups[g];
-            group.muted_until = termchat_engine::engine::next_mute(group.muted_until);
-            self.engine.persist();
+            self.engine.cycle_group_mute(g);
         }
     }
 
@@ -1385,9 +1382,7 @@ impl Chat {
                 self.engine.resort();
             }
             Some(Menu::Mute) => {
-                self.engine.edit(i, |c| {
-                    c.muted_until = termchat_engine::engine::next_mute(c.muted_until)
-                });
+                self.engine.cycle_chat_mute(i);
             }
             Some(Menu::Block) => {
                 let on = !self.engine.data.contacts[i].blocked;
@@ -1539,17 +1534,12 @@ impl Chat {
                                     }
                                 });
                             if t.clicked() {
-                                match at {
-                                    Open::Chat(i) => self
-                                        .engine
-                                        .edit(i, |c| c.expires_in = next_timer(c.expires_in)),
-                                    Open::Group(g) => {
-                                        if let Err(e) =
-                                            self.engine.set_group_timer(g, next_timer(timer))
-                                        {
-                                            self.status = e;
-                                        }
-                                    }
+                                let done = match at {
+                                    Open::Chat(i) => Ok(self.engine.cycle_chat_timer(i)),
+                                    Open::Group(g) => self.engine.cycle_group_timer(g),
+                                };
+                                if let Err(e) = done {
+                                    self.status = e;
                                 }
                             }
                         });

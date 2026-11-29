@@ -882,11 +882,10 @@ impl Main {
             }
             // ADR-027: in a group, these keys mean the group's own actions.
             (true, KeyCode::Char('t')) if self.group_index().is_some() => {
-                if let Some(g) = self.group_index() {
-                    let next = next_timer(self.engine.data.groups[g].timer());
-                    if let Err(e) = self.engine.set_group_timer(g, next) {
-                        self.status = e;
-                    }
+                if let Some(g) = self.group_index()
+                    && let Err(e) = self.engine.cycle_group_timer(g)
+                {
+                    self.status = e;
                 }
             }
             (true, KeyCode::Char('d')) if self.group_index().is_some() => {
@@ -894,18 +893,8 @@ impl Main {
             }
             (true, KeyCode::Char('v')) => {
                 let until = match self.group_index() {
-                    Some(g) => {
-                        let group = &mut self.engine.data.groups[g];
-                        group.muted_until = engine::next_mute(group.muted_until);
-                        let until = group.muted_until;
-                        self.engine.persist();
-                        until
-                    }
-                    None if self.current().is_some() => {
-                        self.engine
-                            .edit(i, |c| c.muted_until = engine::next_mute(c.muted_until));
-                        self.current().and_then(|c| c.muted_until)
-                    }
+                    Some(g) => self.engine.cycle_group_mute(g),
+                    None if self.current().is_some() => self.engine.cycle_chat_mute(i),
                     None => return,
                 };
                 self.status = format!("mute: {}", engine::mute_label(until));
@@ -979,9 +968,9 @@ impl Main {
                     _ => {}
                 }
             }
-            (true, KeyCode::Char('t')) => self
-                .engine
-                .edit(i, |c| c.expires_in = next_timer(c.expires_in)),
+            (true, KeyCode::Char('t')) => {
+                self.engine.cycle_chat_timer(i);
+            }
             (true, KeyCode::Char('x')) => {
                 if let Some(text) = self.engine.report_text(i) {
                     self.popup = Some(Popup::Report(text));

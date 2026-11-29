@@ -200,7 +200,7 @@ fun Group(m: Model, index: UInt) {
             runCatching { a.deleteGroupHere(index, picked.orEmpty().toList()) }.onFailure(fail)
             picked = null
         }
-        "leave" -> Confirm(m, "Leave the group?", leaveText(g), "Leave", { dialog = null }) {
+        "leave" -> Confirm(m, "Leave the group?", g.leaveNote, "Leave", { dialog = null }) {
             runCatching { a.leaveGroup(index) }.onFailure(fail)
         }
         "stepdown" -> Confirm(m, "Step down?", "You stay a member; the main admin moves the group.", "Step down", { dialog = null }) {
@@ -246,13 +246,6 @@ private fun RemoveMember(m: Model, index: UInt, fp: String, name: String, fail: 
     }
 }
 
-/** ADR-042, section 4: what leaving says about who runs the group after us. */
-fun leaveText(g: GroupView): String {
-    val base = "The others are told. The chat stays here, read-only."
-    if (!g.mainAdmin) return base
-    return base + (g.nextAdmin?.let { " $it becomes the main admin." }
-        ?: " Nobody can change the group after you: make someone an admin first, or hand it over.")
-}
 
 @Composable
 private fun GroupHeader(m: Model, g: GroupView, ask: (String) -> Unit) {

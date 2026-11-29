@@ -20,6 +20,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import app.termchat.engine.ContactView
+import app.termchat.engine.age
 import app.termchat.engine.sizeText
 
 /** The contact list, most recent first. */
@@ -204,7 +205,7 @@ fun Chats(m: Model) {
     dialog?.let { (c, which) -> ContactDialog(m, c, which) { dialog = null } }
     leaving?.let { g ->
         val view = a.groups().firstOrNull { it.index == g }
-        Confirm(m, "Leave the group?", view?.let { leaveText(it) } ?: "The others are told. The chat stays here, read-only.", "Leave", { leaving = null }) {
+        Confirm(m, "Leave the group?", view?.leaveNote ?: "The others are told. The chat stays here, read-only.", "Leave", { leaving = null }) {
             runCatching { a.leaveGroup(g) }.onFailure { m.note = it.message ?: "$it" }
         }
     }

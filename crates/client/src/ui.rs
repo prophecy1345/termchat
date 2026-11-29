@@ -2064,20 +2064,8 @@ fn popup_pane(
             window(f, t, h, "delete here", lines, &buttons, 60, true);
         }
         Popup::LeaveGroup => {
-            let mut text =
-                "Leave this group?\nThe others are told; the chat stays here, read-only."
-                    .to_string();
-            // ADR-042, section 4: who runs the group after us.
-            if let Some(g) = m.current_group() {
-                let admins = g.admin_keys();
-                if admins.first() == Some(&m.engine.me()) {
-                    match admins.get(1).and_then(|k| g.name_of(k)) {
-                        Some(n) => text.push_str(&format!("\n{} becomes the main admin.", clean(n))),
-                        None => text.push_str("\nNobody can change the group after you:\nmake someone an admin first, or hand it over."),
-                    }
-                }
-            }
-            let lines = plain(&text);
+            let note = m.current_group().map(|g| g.leave_note(m.engine.me()));
+            let lines = plain(&format!("Leave this group?\n{}", note.unwrap_or_default()));
             let buttons = [
                 ("y leave", true, key(KeyCode::Char('y'))),
                 ("esc stay", false, esc),

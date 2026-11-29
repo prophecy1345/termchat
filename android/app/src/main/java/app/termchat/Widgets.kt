@@ -48,6 +48,8 @@ import app.termchat.engine.icons
 import app.termchat.engine.contactIcons
 import app.termchat.engine.ContactIconDrawing
 import app.termchat.engine.Place
+import app.termchat.engine.laterChoices
+import app.termchat.engine.shortSpan
 import androidx.compose.ui.graphics.StrokeJoin
 
 val corner = RoundedCornerShape(6.dp)
@@ -143,15 +145,11 @@ internal fun Field(
     )
 }
 
-/** PLAN Q4: how much later a message can go, as the engine's `LATER`. */
-internal val LATER = listOf(600L, 3600L, 3 * 3600L, 8 * 3600L, 86_400L)
+/** PLAN Q4: how much later a message can go, from the engine. */
+internal val LATER = laterChoices().map { it.toLong() }
 
-/** "10m", "3h", "1d", as the engine's `span`. */
-internal fun laterSpan(s: Long) = when {
-    s < 3600 -> "${s / 60}m"
-    s < 86_400 -> "${s / 3600}h"
-    else -> "${s / 86_400}d"
-}
+/** "10m", "3h", "1d", from the engine. */
+internal fun laterSpan(s: Long) = shortSpan(s.toULong())
 
 /** When a message waiting for later goes: the local time, with the day if not today. */
 internal fun laterAt(context: android.content.Context, at: ULong): String {
@@ -336,22 +334,8 @@ internal fun MenuItem(label: String, dot: Boolean = false, go: () -> Unit) {
     )
 }
 
-fun age(at: ULong): String {
-    val s = (System.currentTimeMillis() / 1000 - at.toLong()).coerceAtLeast(0)
-    return when {
-        s < 60 -> "now"
-        s < 3600 -> "${s / 60}m"
-        s < 86_400 -> "${s / 3600}h"
-        else -> "${s / 86_400}d"
-    }
-}
-
-fun span(seconds: UInt?): String = when (val s = seconds?.toLong()) {
-    null -> "off"
-    in 0 until 3600 -> "${s / 60}m"
-    in 3600 until 86_400 -> "${s / 3600}h"
-    else -> "${s / 86_400}d"
-}
+/** A chat's timer: "off", or as the engine writes it. */
+fun span(seconds: UInt?): String = seconds?.let { shortSpan(it.toULong()) } ?: "off"
 
 val TextStyle.dim get() = copy(color = Tc.dim)
 

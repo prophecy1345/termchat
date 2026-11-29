@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use termchat_core::proto::{Ed25519Key, Invite};
 use termchat_engine::data::{Contact, Group, Msg, MsgKey, Status};
-use termchat_engine::engine::{self, Setup, next_timer};
+use termchat_engine::engine::{self, Setup};
 use termchat_engine::{Engine, Happened, Unlocked};
 use tokio::runtime::Runtime;
 use tokio::task::JoinHandle;
@@ -301,8 +301,8 @@ pub struct GroupView {
     pub admin: bool,
     /// We are the main admin: we remove, name, set the timer, make admins.
     pub main_admin: bool,
-    /// Who becomes the main admin if we, the main admin, leave.
-    pub next_admin: Option<String>,
+    /// What leaving says: who runs the group after us (ADR-042).
+    pub leave_note: String,
     /// We left or were removed: read-only.
     pub left: bool,
     /// The admin's disappearing timer, seconds.
@@ -360,6 +360,24 @@ pub struct Reaction {
     pub name: String,
     pub pixels: Vec<u8>,
     pub slot: u32,
+}
+
+/// How long ago, short: "now", "5m", "2h", "3d".
+#[uniffi::export]
+pub fn age(at: u64) -> String {
+    engine::age(at)
+}
+
+/// A duration, short and rounded down: "10m", "3h", "1d".
+#[uniffi::export]
+pub fn short_span(seconds: u64) -> String {
+    engine::span(seconds)
+}
+
+/// How much later a message can go, or a reminder ring, in seconds (PLAN Q4).
+#[uniffi::export]
+pub fn later_choices() -> Vec<u64> {
+    engine::LATER.to_vec()
 }
 
 /// A document's size as the history shows it.
@@ -1014,11 +1032,7 @@ impl Account {
                 unread: u32::try_from(x.unread).unwrap_or(u32::MAX),
                 admin: x.is_admin(),
                 main_admin: x.is_admin() && x.main_admin() == Some(e.me()),
-                next_admin: x
-                    .admin_keys()
-                    .get(1)
-                    .and_then(|k| x.name_of(k))
-                    .map(engine::clean),
+                leave_note: x.leave_note(e.me()),
                 left: x.left,
                 expires_in: x.timer(),
                 last_at: x.messages.last().map_or(0, |m| m.at),
@@ -1177,11 +1191,7 @@ impl Account {
 
     /// The admin moves the group's timer on: off, 5m, 1h, 1d, 1w.
     pub fn next_group_timer(&self, group: u32) -> Result<Option<u32>> {
-        self.with_group(group, |e, g| {
-            let next = next_timer(e.data.groups[g].timer());
-            e.set_group_timer(g, next).map(|()| next)
-        })?
-        .map_err(Into::into)
+        Ok(self.with_group(group, |e, g| e.cycle_group_timer(g))??)
     }
 
     /// The admin removes the member with this fingerprint.
@@ -1619,24 +1629,19 @@ impl Account {
     /// Cycles the mute like Ctrl+V: off, an hour, a day, always.
     pub fn next_mute(&self, index: u32) -> Result<()> {
         self.with(index, |e, i| {
-            e.edit(i, |c| c.muted_until = engine::next_mute(c.muted_until));
+            e.cycle_chat_mute(i);
         })
     }
 
     pub fn next_group_mute(&self, group: u32) -> Result<()> {
         self.with_group(group, |e, g| {
-            let x = &mut e.data.groups[g];
-            x.muted_until = engine::next_mute(x.muted_until);
-            e.persist();
+            e.cycle_group_mute(g);
         })
     }
 
     /// Cycles the disappearing timer like Ctrl+T; returns the new one.
     pub fn next_timer(&self, index: u32) -> Result<Option<u32>> {
-        self.with(index, |e, i| {
-            e.edit(i, |c| c.expires_in = next_timer(c.expires_in));
-            e.data.contacts[i].expires_in
-        })
+        self.with(index, |e, i| e.cycle_chat_timer(i))
     }
 
     pub fn set_blocked(&self, index: u32, on: bool) -> Result<()> {

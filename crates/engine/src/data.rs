@@ -360,6 +360,22 @@ impl Group {
         by
     }
 
+    /// What leaving says (ADR-042, section 4): who runs the group after us,
+    /// when we are its main admin by the roster.
+    pub fn leave_note(&self, me: Ed25519Key) -> String {
+        let mut text = String::from("The others are told. The chat stays here, read-only.");
+        let admins = self.admin_keys();
+        if admins.first() == Some(&me) {
+            text.push_str(&match admins.get(1).and_then(|k| self.name_of(k)) {
+                Some(n) => format!(" {} becomes the main admin.", crate::engine::clean(n)),
+                None => " Nobody can change the group after you: make someone an admin \
+                          first, or hand it over."
+                    .into(),
+            });
+        }
+        text
+    }
+
     /// The reactions to the message with `id`, one per member.
     pub fn reactions_to(&self, id: u64) -> impl Iterator<Item = (Ed25519Key, u8)> + '_ {
         self.reactions
