@@ -3,6 +3,16 @@
 Shown inside termchat.app: Ctrl+P, n in the terminal, Settings → What's new in
 the desktop app.
 
+## 0.40.1
+
+- Security fix, please update: one message with a note nested inside
+  itself thousands of times closed the app, and again at every start,
+  until the message expired on the relay after 14 days. Anyone who could
+  write to you could send it: a contact, a group member, or someone with
+  your invite. It is now refused while it is read (ADR-046 amendment 4).
+  Nothing was read or changed; it only stopped the app.
+- The nightly fuzzing now reaches the largest message sizes.
+
 ## 0.40.0
 
 - Remind me: bring a message back later, in 10 minutes to a day. Remind

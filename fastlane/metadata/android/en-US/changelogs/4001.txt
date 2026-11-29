@@ -1,0 +1,1 @@
+Security fix, please update: one hostile message could close the app at every start until it expired. It is now refused while it is read.
