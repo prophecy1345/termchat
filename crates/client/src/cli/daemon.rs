@@ -81,11 +81,16 @@ pub(super) async fn serve(e: &mut Engine, home: &Path) -> Result<(), Fail> {
     let path = home.join(SOCKET);
     // We hold the state lock, so a socket here is a crashed daemon's.
     let _ = std::fs::remove_file(&path);
+    // Made under another name and renamed once it is 0600, so the socket
+    // never shows at its path with looser rights.
+    let fresh = home.join(format!("{SOCKET}.new"));
+    let _ = std::fs::remove_file(&fresh);
     let listener =
-        UnixListener::bind(&path).map_err(|why| Fail(1, format!("cannot listen: {why}")))?;
+        UnixListener::bind(&fresh).map_err(|why| Fail(1, format!("cannot listen: {why}")))?;
     {
         use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))
+        std::fs::set_permissions(&fresh, std::fs::Permissions::from_mode(0o600))
+            .and_then(|()| std::fs::rename(&fresh, &path))
             .map_err(|why| Fail(1, format!("cannot protect the socket: {why}")))?;
     }
     use tokio::signal::unix::{SignalKind, signal};
