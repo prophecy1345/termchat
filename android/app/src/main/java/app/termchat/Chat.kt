@@ -44,13 +44,15 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.graphics.asImageBitmap
 import app.termchat.engine.ContactView
+import app.termchat.engine.MessageKey
 import app.termchat.engine.MessageView
 import app.termchat.engine.Picked
 import app.termchat.engine.Place
+import app.termchat.engine.maxDocumentBytes
 import app.termchat.engine.reactions
 
 /** ADR-043: the largest document, as in the Rust core. */
-private const val MAX_FILE = 25 shl 20
+private val MAX_FILE = maxDocumentBytes().toInt()
 
 /** A picked document's name and bytes, at most 25 MiB (ADR-043): opaque, never opened. */
 internal fun readDocument(context: android.content.Context, uri: android.net.Uri): Pair<String, ByteArray> {
@@ -82,8 +84,8 @@ internal fun readDocument(context: android.content.Context, uri: android.net.Uri
 /** ADR-025: the seven reactions as arcade sprites, from the Rust core. */
 internal val REACTIONS = reactions()
 
-/** What Send does (ADR-025): answer message `at`, or put new text in our message `at`. */
-private data class Compose(val at: UInt, val edit: Boolean, val label: String)
+/** What Send does (ADR-025): answer message `key`, or put new text in our message `key`. By key, since rows move as older messages expire. */
+private data class Compose(val key: MessageKey, val edit: Boolean, val label: String)
 
 /** One chat (ADR-011, section 5). */
 @Composable
@@ -106,8 +108,8 @@ fun Chat(m: Model, index: UInt, ask: String? = null) {
         if (text.text != it.text && compose?.edit != true) a.setDraft(index, it.text)
         text = it
     }
-    var unsend by remember(index) { mutableStateOf<UInt?>(null) }
-    var forwarding by remember(index) { mutableStateOf<UInt?>(null) }
+    var unsend by remember(index) { mutableStateOf<MessageKey?>(null) }
+    var forwarding by remember(index) { mutableStateOf<MessageKey?>(null) }
     var reminding by remember(index) { mutableStateOf<ULong?>(null) }
     // Messages picked to delete on this device, by id and side; `null`: not picking.
     var picked by remember(index) { mutableStateOf<Set<Picked>?>(null) }
@@ -208,13 +210,14 @@ fun Chat(m: Model, index: UInt, ask: String? = null) {
         ) {
             items(shown.asReversed()) { (i, msg) ->
                 val at = i.toUInt()
+                val key = MessageKey(msg.id, msg.mine, msg.at)
                 val act: (String) -> Unit = { what ->
                     when (what) {
-                        "answer" -> compose = Compose(at, false, msg.text.lineSequence().first())
-                        "edit" -> { compose = Compose(at, true, ""); text = TextFieldValue(msg.text, TextRange(msg.text.length)); a.setDraft(index, "") }
-                        "delete" -> unsend = at
+                        "answer" -> compose = Compose(key, false, msg.text.lineSequence().first())
+                        "edit" -> { compose = Compose(key, true, ""); text = TextFieldValue(msg.text, TextRange(msg.text.length)); a.setDraft(index, "") }
+                        "delete" -> unsend = key
                         "copy" -> copySensitive(context, msg.text)
-                        "forward" -> forwarding = at
+                        "forward" -> forwarding = key
                         "remind" -> reminding = msg.id
                         "pick" -> msg.id?.let { id ->
                             val p = Picked(id, msg.mine)
@@ -367,8 +370,8 @@ fun Chat(m: Model, index: UInt, ask: String? = null) {
                         val cm = compose
                         when {
                             cm == null -> a.send(index, text.text)
-                            cm.edit -> a.editMessage(index, cm.at, text.text)
-                            else -> a.reply(index, cm.at, text.text)
+                            cm.edit -> a.editMessage(index, cm.key, text.text)
+                            else -> a.reply(index, cm.key, text.text)
                         }
                     }
                         .onSuccess { a.setDraft(index, ""); text = TextFieldValue(); compose = null; m.note = ""; m.changed() }
@@ -781,7 +784,7 @@ internal fun ContactDialog(m: Model, c: ContactView, which: String, close: () ->
 
 /** Where a message goes when forwarded: any chat or group, as a new message of ours. */
 @Composable
-internal fun ForwardTo(m: Model, from: Place, at: UInt, done: () -> Unit) {
+internal fun ForwardTo(m: Model, from: Place, at: MessageKey, done: () -> Unit) {
     val a = m.account ?: return done()
     val send = { to: Place ->
         runCatching { a.forward(from, at, to) }

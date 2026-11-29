@@ -8,7 +8,7 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent,
 use ratatui::layout::Position;
 use termchat_core::proto::{Ed25519Key, REACTIONS, Ref};
 
-use crate::data::{self, Contact, Group, Msg};
+use crate::data::{self, Contact, Group, Msg, MsgKey};
 use crate::engine::{
     self, Engine, Happened, IntroAnswer, NoteFilter, PendingIntro, Setup, Unlocked, next_timer,
 };
@@ -142,8 +142,9 @@ pub enum Popup {
     Delete,
     /// The exact text that would be disclosed to the relay operator.
     Report(String),
-    /// Delete our message at this index for both sides (ADR-025)?
-    Unsend(usize),
+    /// Delete our message for both sides (ADR-025)? By key: rows move
+    /// while the question is open.
+    Unsend(MsgKey),
     /// ADR-027: the name of a new group.
     NewGroup(Input),
     /// The open group's members, with the highlighted row.
@@ -154,7 +155,7 @@ pub enum Popup {
     Introduce(usize),
     /// Message `at` of the open chat goes to the chosen chat or group.
     Forward {
-        at: usize,
+        at: MsgKey,
         to: usize,
     },
     /// Remove this member from the open group?
@@ -1109,6 +1110,10 @@ impl Main {
             KeyCode::Up => self.picked = Some(all[pos.saturating_sub(1)]),
             KeyCode::Down => self.picked = all.get(pos + 1).copied(),
             KeyCode::Char('m') if k.modifiers.is_empty() => match id {
+                // The engine refuses it: the reminder would outlive the timer.
+                Some(_) if msg.expires_at.is_some() => {
+                    self.status = "a disappearing message is kept for no reminder".into();
+                }
                 Some(id) => self.popup = Some(Popup::Remind { id, row: 0 }),
                 None => self.status = "this message is too old to remind of".into(),
             },
@@ -1141,6 +1146,9 @@ impl Main {
                 false => self.status = engine::OLDER_APP.into(),
             },
             KeyCode::Char('e') if !mine => self.status = not_ours.into(),
+            KeyCode::Char('e') if msg.file.is_some() => {
+                self.status = "a document cannot be edited; send it again".into();
+            }
             KeyCode::Char('e') => match (rich, id) {
                 (true, Some(id)) => {
                     self.compose = Compose::Edit(id);
@@ -1152,7 +1160,10 @@ impl Main {
                 _ => self.status = engine::OLDER_APP.into(),
             },
             KeyCode::Char('f') => match self.messages().get(at).and_then(|m| m.forwardable()) {
-                Some(_) => self.popup = Some(Popup::Forward { at, to: 0 }),
+                Some(_) => {
+                    let at = MsgKey::of(msg);
+                    self.popup = Some(Popup::Forward { at, to: 0 });
+                }
                 None => {
                     self.status = "nothing here to forward: a saved document goes from disk".into()
                 }
@@ -1177,7 +1188,7 @@ impl Main {
                 }
             }
             KeyCode::Char('d') if !mine => self.status = not_ours.into(),
-            KeyCode::Char('d') => self.popup = Some(Popup::Unsend(at)),
+            KeyCode::Char('d') => self.popup = Some(Popup::Unsend(MsgKey::of(msg))),
             KeyCode::Char(c @ '1'..='9') => {
                 let n = c as u8 - b'1';
                 if n < REACTIONS {
@@ -1917,11 +1928,15 @@ impl Main {
                 }
                 None
             }
-            Popup::Unsend(at) => {
-                if k.code == KeyCode::Char('y')
-                    && let Err(e) = self.engine.delete_message(i, at)
-                {
-                    self.status = e;
+            Popup::Unsend(key) => {
+                if k.code == KeyCode::Char('y') {
+                    let at = key.row(self.messages()).ok_or("the message is gone");
+                    if let Err(e) = at
+                        .map_err(String::from)
+                        .and_then(|at| self.engine.delete_message(i, at))
+                    {
+                        self.status = e;
+                    }
                 }
                 self.picked = None;
                 None
@@ -2038,7 +2053,8 @@ impl Main {
                         to: (to + 1).min(last),
                     }),
                     KeyCode::Enter => {
-                        let what = self.messages().get(at).and_then(|m| m.forwardable());
+                        let msgs = self.messages();
+                        let what = at.row(msgs).and_then(|n| msgs[n].forwardable());
                         let sent = match (what, to.checked_sub(n)) {
                             (None, _) => Err("the message is gone".to_string()),
                             (Some(w), Some(g)) => self.engine.forward_group(g, w),

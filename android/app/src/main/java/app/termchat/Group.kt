@@ -21,6 +21,7 @@ import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import app.termchat.engine.GroupView
+import app.termchat.engine.MessageKey
 import app.termchat.engine.Picked
 
 /** One small private group (ADR-027): like a chat, with members and an admin. */
@@ -38,13 +39,14 @@ fun Group(m: Model, index: UInt) {
     // "members", "invite", "leave", "stepdown", "make:", "unmake:", "hand:" or
     // "handleave:" and a fingerprint (ADR-042), or a member's fingerprint to remove.
     var dialog by remember(index) { mutableStateOf<String?>(null) }
-    var compose by remember(index) { mutableStateOf<Triple<UInt, Boolean, String>?>(null) }
+    // An answer or an edit of a message, by key: rows move as older ones expire.
+    var compose by remember(index) { mutableStateOf<Triple<MessageKey, Boolean, String>?>(null) }
     val updateText: (TextFieldValue) -> Unit = {
         if (text.text != it.text && compose?.second != true) a.setGroupDraft(index, it.text)
         text = it
     }
-    var unsend by remember(index) { mutableStateOf<UInt?>(null) }
-    var forwarding by remember(index) { mutableStateOf<UInt?>(null) }
+    var unsend by remember(index) { mutableStateOf<MessageKey?>(null) }
+    var forwarding by remember(index) { mutableStateOf<MessageKey?>(null) }
     var reminding by remember(index) { mutableStateOf<ULong?>(null) }
     // Messages picked to delete on this device; `null`: not picking.
     var picked by remember(index) { mutableStateOf<Set<Picked>?>(null) }
@@ -100,13 +102,14 @@ fun Group(m: Model, index: UInt) {
         ) {
             items(messages.withIndex().toList().asReversed()) { (i, msg) ->
                 val at = i.toUInt()
+                val key = MessageKey(msg.id, msg.mine, msg.at)
                 Bubble(msg, true, { what ->
                     when (what) {
-                        "answer" -> compose = Triple(at, false, msg.text.lineSequence().first())
-                        "edit" -> { compose = Triple(at, true, ""); text = TextFieldValue(msg.text, TextRange(msg.text.length)); a.setGroupDraft(index, "") }
-                        "delete" -> unsend = at
+                        "answer" -> compose = Triple(key, false, msg.text.lineSequence().first())
+                        "edit" -> { compose = Triple(key, true, ""); text = TextFieldValue(msg.text, TextRange(msg.text.length)); a.setGroupDraft(index, "") }
+                        "delete" -> unsend = key
                         "copy" -> copySensitive(context, msg.text)
-                        "forward" -> forwarding = at
+                        "forward" -> forwarding = key
                         "remind" -> reminding = msg.id
                         "pick" -> msg.id?.let { id ->
                             val p = Picked(id, msg.mine)

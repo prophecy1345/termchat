@@ -114,7 +114,7 @@ fun Invite(m: Model) = Panel(m, "Your invite") {
         when (kind) {
             "public" -> {
                 Flat("One-time", color = Tc.dim) { kind = "once"; invite = get { a.invite() } }
-                Flat("Renew", color = Tc.dim) { invite = get { a.publicInvite(true) }; m.note = "new public invite: the old one no longer works" }
+                Flat("Renew", color = Tc.dim) { invite = get { a.publicInvite(true) }; if (invite.isNotEmpty()) m.note = "new public invite: the old one no longer works" }
             }
             "incognito" -> Flat("One-time", color = Tc.dim) { kind = "once"; invite = get { a.invite() } }
             else -> {

@@ -830,11 +830,7 @@ impl FileMsg {
 
     /// One line for the chat: name, size and, while it travels, progress.
     pub fn label(&self) -> String {
-        let size = match self.size {
-            n if n < 1024 => format!("{n} B"),
-            n if n < 1 << 20 => format!("{} KB", n.div_ceil(1024)),
-            n => format!("{:.1} MB", f64::from(n) / f64::from(1u32 << 20)),
-        };
+        let size = size_text(self.size);
         let total = self.parts();
         match &self.large {
             Some(l) if l.stopped && !self.complete() => {
@@ -1293,6 +1289,39 @@ pub enum Forward {
     File(String, Vec<u8>),
 }
 
+/// A document's size as every app shows it: B, then KB rounded up, then MB.
+pub fn size_text(n: u32) -> String {
+    match n {
+        n if n < 1024 => format!("{n} B"),
+        n if n < 1 << 20 => format!("{} KB", n.div_ceil(1024)),
+        n => format!("{:.1} MB", f64::from(n) / f64::from(1u32 << 20)),
+    }
+}
+
+/// Names a message across time: rows move as older messages expire, so a
+/// dialog or a draft that acts on one later keeps this, not its row.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct MsgKey {
+    pub id: Option<u64>,
+    pub mine: bool,
+    pub at: u64,
+}
+
+impl MsgKey {
+    pub fn of(m: &Msg) -> MsgKey {
+        MsgKey {
+            id: m.id,
+            mine: m.mine,
+            at: m.at,
+        }
+    }
+
+    /// Its row in `msgs` now, if it is still there.
+    pub fn row(self, msgs: &[Msg]) -> Option<usize> {
+        msgs.iter().position(|m| MsgKey::of(m) == self)
+    }
+}
+
 impl Msg {
     /// Our document `file` going out, queued, under the chat's timer
     /// (ADR-017; ADR-043 when its bytes wait in the spool).
@@ -1727,6 +1756,32 @@ mod tests {
         let again = chunks(outgoing(vec![2; 10]))[0].clone();
         assert!(!data.take_group_chunk(0, [2; 32], again, 0));
         assert_eq!(data.groups[0].messages.len(), 1);
+    }
+
+    /// Sizes read the same in the history and before sharing (L.2).
+    #[test]
+    fn sizes_round_up_to_the_next_kilobyte() {
+        assert_eq!(size_text(1023), "1023 B");
+        assert_eq!(size_text(1024), "1 KB");
+        assert_eq!(size_text(1025), "2 KB");
+        assert_eq!(size_text(1 << 20), "1.0 MB");
+        assert_eq!(size_text(25 << 20), "25.0 MB");
+    }
+
+    /// L.2: a message found again after an older one expired above it.
+    #[test]
+    fn a_message_key_follows_its_message() {
+        let msg = |id, at| {
+            let mut m = Msg::default();
+            (m.id, m.mine, m.at) = (Some(id), true, at);
+            m
+        };
+        let mut msgs = vec![msg(1, 10), msg(2, 20), msg(3, 30)];
+        let key = MsgKey::of(&msgs[2]);
+        msgs.remove(0);
+        assert_eq!(key.row(&msgs), Some(1));
+        msgs.remove(1);
+        assert_eq!(key.row(&msgs), None);
     }
 
     #[test]

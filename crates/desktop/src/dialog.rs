@@ -11,6 +11,9 @@ use zeroize::Zeroizing;
 
 use crate::chat::{Chat, Pal};
 
+/// A message acted on from a dialog went meanwhile (it expired, or was deleted).
+const GONE: &str = "the message is gone";
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Share {
     /// Works once.
@@ -53,10 +56,11 @@ pub enum Dialog {
     /// The local icon of the open chat or group, in place of its letter.
     Icon,
     Delete,
-    /// Delete our message `m` of the open chat for both sides (ADR-025)?
-    DeleteMessage(usize),
-    /// Message `m` of the open chat or group, to another chat or group.
-    Forward(usize),
+    /// Delete our message of the open chat for both sides (ADR-025)?
+    /// By key: rows move while the dialog is open.
+    DeleteMessage(data::MsgKey),
+    /// A message of the open chat or group, to another chat or group.
+    Forward(data::MsgKey),
     /// The open chat or group as a plain text file, after a warning.
     Export,
     /// The exact text that would be disclosed to the relay operator.
@@ -90,6 +94,7 @@ pub enum Dialog {
     },
     Wipe {
         typed: String,
+        error: String,
     },
     /// The wipe is waiting for the relay (ADR-009).
     Leaving,
@@ -558,7 +563,8 @@ impl Chat {
                         None => return false,
                     },
                 };
-                let Some(what) = from.get(*m).and_then(|x| x.forwardable()) else {
+                let found = m.row(from).and_then(|n| from.get(n));
+                let Some(what) = found.and_then(|x| x.forwardable()) else {
                     return false;
                 };
                 ui.heading("Forward to");
@@ -604,7 +610,9 @@ impl Chat {
                 ui.label("Delete it for everyone in the group? Their apps remove it; a copy or screenshot someone made stays.");
                 let (go, stay) = buttons(ui, p, "Delete");
                 if go {
-                    if let Err(e) = self.engine.delete_group_message(g, *m) {
+                    let n = m.row(&self.engine.data.groups[g].messages);
+                    let done = n.ok_or_else(|| GONE.to_string());
+                    if let Err(e) = done.and_then(|n| self.engine.delete_group_message(g, n)) {
                         self.status = e;
                     }
                     return false;
@@ -1192,7 +1200,9 @@ impl Chat {
                 }
                 let (go, stay) = buttons(ui, p, "Delete");
                 if go {
-                    if let Err(e) = self.engine.delete_message(i, *m) {
+                    let n = m.row(&self.engine.data.contacts[i].messages);
+                    let done = n.ok_or_else(|| GONE.to_string());
+                    if let Err(e) = done.and_then(|n| self.engine.delete_message(i, n)) {
                         self.status = e;
                     }
                     return false;
@@ -1436,6 +1446,7 @@ impl Chat {
                         if ui.add_sized([ui.available_width(), 36.0], wipe).clicked() {
                             next = Some(Dialog::Wipe {
                                 typed: String::new(),
+                                error: String::new(),
                             });
                         }
                         hint(
@@ -1683,7 +1694,7 @@ impl Chat {
                 }
                 keep
             }
-            Dialog::Wipe { typed } => {
+            Dialog::Wipe { typed, error } => {
                 ui.heading("Wipe everything");
                 ui.label(
                     "Erases keys, contacts and history from this device. No undo.\n\
@@ -1695,6 +1706,7 @@ impl Chat {
                     ui.label("Type WIPE or MOVED");
                     ui.text_edit_singleline(typed);
                 });
+                error_line(ui, p, error);
                 let (go, stay) = buttons(ui, p, "Wipe");
                 if go {
                     match typed.trim() {
@@ -1708,7 +1720,7 @@ impl Chat {
                             self.engine.leave(true);
                             return false;
                         }
-                        _ => {}
+                        _ => *error = "type WIPE or MOVED in capitals".into(),
                     }
                 }
                 stay

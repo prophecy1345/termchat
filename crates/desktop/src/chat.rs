@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 
 use eframe::egui::{self, Align, Align2, Color32, Layout, RichText, Stroke};
 use termchat_core::proto::{REACTIONS, Ref};
-use termchat_engine::data::{Contact, Group, Msg, Status};
+use termchat_engine::data::{Contact, Group, Msg, MsgKey, Status};
 use termchat_engine::engine::{IntroAnswer, NoteFilter, PendingIntro, note_shown};
 use termchat_engine::engine::{
     LATER, OLDER_APP, REACTION_NAMES, TIMERS, age, clean_text, later_label, later_text, next_timer,
@@ -1086,7 +1086,9 @@ impl Chat {
                     self.engine.discard_file(i, n);
                 }
             }
-            Act::Forward(n) => self.dialog = Some(Dialog::Forward(n)),
+            Act::Forward(n) => {
+                self.dialog = msgs.get(n).map(|m| Dialog::Forward(MsgKey::of(m)));
+            }
             Act::Remind(id, when) => {
                 let done = match at {
                     Open::Chat(i) => self.engine.remind(i, id, when),
@@ -1121,7 +1123,9 @@ impl Chat {
                     self.focus_input = true;
                 }
             }
-            Act::Delete(n) => self.dialog = Some(Dialog::DeleteMessage(n)),
+            Act::Delete(n) => {
+                self.dialog = msgs.get(n).map(|m| Dialog::DeleteMessage(MsgKey::of(m)));
+            }
             Act::React(n, r) => {
                 let done = match at {
                     Open::Chat(i) => {
@@ -1829,6 +1833,10 @@ fn messages(ui: &mut egui::Ui, p: &Pal, v: View) -> Option<Act> {
     let query = v.query.unwrap_or_default().trim().to_lowercase();
     let mut found = 0;
     for (n, m) in v.msgs.iter().enumerate() {
+        // The Notes filter first: a hit it hides is no hit (L.2).
+        if v.filter.is_some_and(|f| !note_shown(m, f)) {
+            continue;
+        }
         let text = match &m.file {
             Some(f) => clean_text(&f.label()),
             None if !formatted || m.status == Status::System => clean_text(&m.text),
@@ -1839,9 +1847,6 @@ fn messages(ui: &mut egui::Ui, p: &Pal, v: View) -> Option<Act> {
                 continue;
             }
             found += 1;
-        }
-        if v.filter.is_some_and(|f| !note_shown(m, f)) {
-            continue;
         }
         if m.status == Status::System {
             ui.vertical_centered(|ui| {
@@ -2468,13 +2473,14 @@ mod tests {
             code: [2; 16],
         }
         .encode();
+        let key = |n: usize| MsgKey::of(&chat.engine.data.contacts[alice].messages[n]);
         let dialogs = [
             (Dialog::Verify, "Safety number"),
             (Dialog::Rename(String::new()), "Rename"),
             (Dialog::Icon, "Icon"),
             (Dialog::Delete, "Delete the contact"),
-            (Dialog::DeleteMessage(1), "Delete the message"),
-            (Dialog::Forward(0), "Forward to"),
+            (Dialog::DeleteMessage(key(1)), "Delete the message"),
+            (Dialog::Forward(key(0)), "Forward to"),
             (Dialog::Export, "Export this chat"),
             (Dialog::Report("x".into()), "Report to the relay operator"),
             (Dialog::Settings(0), "Settings"),
@@ -2509,6 +2515,7 @@ mod tests {
             (
                 Dialog::Wipe {
                     typed: String::new(),
+                    error: String::new(),
                 },
                 "Type WIPE or MOVED",
             ),
@@ -2534,6 +2541,7 @@ mod tests {
         let mut said = msg(true, "group hello", Status::Sent);
         said.id = Some(7);
         said.author = Some(me);
+        let said_key = MsgKey::of(&said);
         group.messages.push(said);
         group.set_reaction(7, me, Some(1));
         let shown = texts(&frame(&mut chat, &mut settings));
@@ -2562,7 +2570,7 @@ mod tests {
             (Dialog::LeaveGroup, "Leave the group"),
             (Dialog::ClearHistory, "Clear the history"),
             (Dialog::DeletePicked, "Delete the selected"),
-            (Dialog::DeleteMessage(0), "Delete it for everyone"),
+            (Dialog::DeleteMessage(said_key), "Delete it for everyone"),
         ];
         for (d, want) in dialogs {
             chat.dialog = Some(d);

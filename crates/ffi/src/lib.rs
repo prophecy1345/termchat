@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::Duration;
 
 use termchat_core::proto::{Ed25519Key, Invite};
-use termchat_engine::data::{Contact, Group, Msg, Status};
+use termchat_engine::data::{Contact, Group, Msg, MsgKey, Status};
 use termchat_engine::engine::{self, Setup, next_timer};
 use termchat_engine::{Engine, Happened, Unlocked};
 use tokio::runtime::Runtime;
@@ -216,6 +216,27 @@ fn picked_rows(msgs: &[Msg], picked: &[Picked], group: bool) -> Vec<usize> {
         .collect()
 }
 
+/// A message named across time, from its `MessageView`: an answer, an edit,
+/// a delete or a forward that waits on the person keeps this, since rows
+/// move as older messages expire.
+#[derive(uniffi::Record, Clone, Copy)]
+pub struct MessageKey {
+    pub id: Option<u64>,
+    pub mine: bool,
+    pub at: u64,
+}
+
+/// Where message `k` is in `msgs` now.
+fn row(msgs: &[Msg], k: MessageKey) -> std::result::Result<usize, String> {
+    let key = MsgKey {
+        id: k.id,
+        mine: k.mine,
+        at: k.at,
+    };
+    key.row(msgs)
+        .ok_or_else(|| String::from("the message is gone"))
+}
+
 #[derive(uniffi::Record)]
 pub struct MessageView {
     pub mine: bool,
@@ -339,6 +360,18 @@ pub struct Reaction {
     pub name: String,
     pub pixels: Vec<u8>,
     pub slot: u32,
+}
+
+/// A document's size as the history shows it.
+#[uniffi::export]
+pub fn size_text(bytes: u32) -> String {
+    termchat_engine::data::size_text(bytes)
+}
+
+/// The largest document one can send (ADR-043).
+#[uniffi::export]
+pub fn max_document_bytes() -> u32 {
+    termchat_core::proto::MAX_LARGE_FILE_BYTES
 }
 
 #[uniffi::export]
@@ -1121,16 +1154,25 @@ impl Account {
         })
     }
 
-    pub fn reply_group(&self, group: u32, msg: u32, text: String) -> Result<()> {
-        Ok(self.with_group(group, |e, g| e.reply_group(g, msg as usize, &text))??)
+    pub fn reply_group(&self, group: u32, msg: MessageKey, text: String) -> Result<()> {
+        Ok(self.with_group(group, |e, g| {
+            let m = row(&e.data.groups[g].messages, msg)?;
+            e.reply_group(g, m, &text)
+        })??)
     }
 
-    pub fn edit_group_message(&self, group: u32, msg: u32, text: String) -> Result<()> {
-        Ok(self.with_group(group, |e, g| e.edit_group_message(g, msg as usize, &text))??)
+    pub fn edit_group_message(&self, group: u32, msg: MessageKey, text: String) -> Result<()> {
+        Ok(self.with_group(group, |e, g| {
+            let m = row(&e.data.groups[g].messages, msg)?;
+            e.edit_group_message(g, m, &text)
+        })??)
     }
 
-    pub fn delete_group_message(&self, group: u32, msg: u32) -> Result<()> {
-        Ok(self.with_group(group, |e, g| e.delete_group_message(g, msg as usize))??)
+    pub fn delete_group_message(&self, group: u32, msg: MessageKey) -> Result<()> {
+        Ok(self.with_group(group, |e, g| {
+            let m = row(&e.data.groups[g].messages, msg)?;
+            e.delete_group_message(g, m)
+        })??)
     }
 
     pub fn react_group(&self, group: u32, msg: u32, reaction: Option<u8>) -> Result<()> {
@@ -1320,18 +1362,27 @@ impl Account {
     }
 
     /// `text` as an answer to message `msg` (ADR-025).
-    pub fn reply(&self, index: u32, msg: u32, text: String) -> Result<()> {
-        Ok(self.with(index, |e, i| e.reply(i, msg as usize, &text))??)
+    pub fn reply(&self, index: u32, msg: MessageKey, text: String) -> Result<()> {
+        Ok(self.with(index, |e, i| {
+            let m = row(&e.data.contacts[i].messages, msg)?;
+            e.reply(i, m, &text)
+        })??)
     }
 
     /// New text for our message `msg` (ADR-025).
-    pub fn edit_message(&self, index: u32, msg: u32, text: String) -> Result<()> {
-        Ok(self.with(index, |e, i| e.edit_message(i, msg as usize, &text))??)
+    pub fn edit_message(&self, index: u32, msg: MessageKey, text: String) -> Result<()> {
+        Ok(self.with(index, |e, i| {
+            let m = row(&e.data.contacts[i].messages, msg)?;
+            e.edit_message(i, m, &text)
+        })??)
     }
 
     /// Deletes our message `msg` for both sides (ADR-025).
-    pub fn delete_message(&self, index: u32, msg: u32) -> Result<()> {
-        Ok(self.with(index, |e, i| e.delete_message(i, msg as usize))??)
+    pub fn delete_message(&self, index: u32, msg: MessageKey) -> Result<()> {
+        Ok(self.with(index, |e, i| {
+            let m = row(&e.data.contacts[i].messages, msg)?;
+            e.delete_message(i, m)
+        })??)
     }
 
     /// Our reaction to message `msg`, an index into `reactions()`, or none (ADR-025).
@@ -1525,7 +1576,7 @@ impl Account {
     }
 
     /// Message `msg` of one chat or group into another, as a new message of ours.
-    pub fn forward(&self, from: Place, msg: u32, to: Place) -> Result<()> {
+    pub fn forward(&self, from: Place, msg: MessageKey, to: Place) -> Result<()> {
         let _rt = runtime().enter();
         let mut e = self.lock();
         let at = |n: u32| usize::try_from(n).unwrap_or(usize::MAX);
@@ -1534,7 +1585,7 @@ impl Account {
             Place::Group { index } => e.data.groups.get(at(index)).map(|g| &g.messages),
         };
         let what = msgs
-            .and_then(|m| m.get(at(msg)))
+            .and_then(|m| row(m, msg).ok().map(|n| &m[n]))
             .and_then(Msg::forwardable)
             .ok_or_else(|| String::from("nothing here to forward"))?;
         Ok(match to {

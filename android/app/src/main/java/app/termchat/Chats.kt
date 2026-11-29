@@ -20,6 +20,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import app.termchat.engine.ContactView
+import app.termchat.engine.sizeText
 
 /** The contact list, most recent first. */
 @Composable
@@ -254,7 +255,7 @@ internal fun ShareTo(m: Model) {
     val share = m.share ?: return
     val chats = a.contacts().filter { !it.blocked && !it.left && !it.request && !it.needsInvite }
     val groups = a.groups().filter { !it.left }
-    val what = share.name?.let { "$it (${(share.bytes?.size ?: 0) / 1024 + 1} KB)" }
+    val what = share.name?.let { "$it (${sizeText((share.bytes?.size ?: 0).toUInt())})" }
         ?: "Text, ${share.text?.length ?: 0} characters"
     fun done(note: String, screen: Screen) {
         m.share = null
