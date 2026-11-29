@@ -9,6 +9,12 @@ cd "$(dirname "$0")/.."
 target=${1:-$(rustc -vV | sed -n 's/^host: //p')}
 build=${BUILD:-build}
 export RUSTFLAGS="--remap-path-prefix=$PWD=/termchat --remap-path-prefix=${CARGO_HOME:-$HOME/.cargo}=/cargo ${RUSTFLAGS:-}"
+case $target in
+# Apple's linker derives LC_UUID from a debug map naming each object file by
+# its full path, and `strip` removes that map only afterwards: -S writes none,
+# so a build in another folder gets the same UUID and the same bytes.
+*-apple-darwin) RUSTFLAGS="$RUSTFLAGS -C link-arg=-Wl,-S" ;;
+esac
 export SOURCE_DATE_EPOCH=$(git log -1 --format=%ct)
 # Arti's directory client uses liblzma. Build it from its source: a system copy
 # found through pkg-config ties the binary to the build machine's glibc (and
