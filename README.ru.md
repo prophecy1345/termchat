@@ -17,7 +17,9 @@ Double Ratchet, та же схема, что в Signal и Matrix). Tor по же
 Независимого аудита безопасности пока нет. Ревью безопасности с помощью ИИ (Claude
 Fable 5.2, ноябрь 2026): находки и исправления [первого](docs/security/review-2026-11.md),
 [второго](docs/security/review-2026-11b.md), [третьего](docs/security/review-2026-11c.md)
-и [четвёртого](docs/security/review-2026-11d.md) прохода; аудит кода с помощью Codex к 0.40.0
+[четвёртого](docs/security/review-2026-11d.md) и [пятого](docs/security/review-2026-11-29.md)
+прохода; ревью SWE 2.1 к 0.40.4 ([находки и исправления](docs/security/review-2026-11-29b.md));
+аудиты кода к [0.34.0](docs/security/review-2026-11-25.md) и, с помощью Codex, к 0.40.0
 ([находки и исправления](docs/security/review-2026-11-28.md)). Код пишется с Claude
 Opus, а проверяют его другие модели, никогда не та, что его написала.
 
