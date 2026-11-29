@@ -379,6 +379,33 @@ codex mcp add termchat -- termchat mcp --to alice --expires 1d
 
 «yes» здесь — совет агенту, а не разрешение. После «yes» агент сам решает, что делать, а что ему можно запускать, по-прежнему решают его собственные настройки разрешений. Агентом, который читает чужие страницы или issues, могут управлять через них: тогда он может присылать вводящие в заблуждение вопросы. Отвечайте только на понятные вопросы и не давайте агенту видеть секреты.
 
+### Delta: сообщение, когда поток ждёт вас
+
+[Delta](https://delta.dev) запускает агентов кода в потоках. Claude Code внутри потока Delta пользуется `termchat mcp`, как и везде. Чтобы узнавать о любом потоке, какой бы агент в нём ни работал, этот скрипт следит за ним и шлёт короткую строку, когда ход закончился или пришёл комментарий. Он отправляет только имя потока, которое вы ему дали, но не его текст и не код.
+
+```sh
+#!/bin/sh
+# delta-pager THREAD NAME: a short termchat message when a turn ends or a
+# comment comes. The text of the thread never leaves Delta.
+thread=$1 name=$2 to=${TERMCHAT_TO:-me}
+delta --json thread watch "$thread" | while IFS= read -r line; do
+    type=$(printf '%s' "$line" | jq -r .type)
+    case $type in
+        live) live=1 ;;
+        turn)
+            state=$(printf '%s' "$line" | jq -r .state)
+            # The first state after `live` is where it stands; only a turn that ends counts.
+            if [ "$live" = 1 ] && [ "$state" = idle ] && [ -n "$last" ] && [ "$last" != idle ]; then
+                termchat send "$to" "Delta: $name is waiting for you"
+            fi
+            last=$state ;;
+        comment) [ "$live" = 1 ] && termchat send "$to" "Delta: a new comment in $name" ;;
+    esac
+done
+```
+
+Запускайте с daemon личности агента: `TERMCHAT_HOME=~/.termchat-agent TERMCHAT_TO=alice ./delta-pager ПОТОК "release"`. Id потоков показывает `delta --json thread list`. Командная строка Delta в бете: формат событий может измениться. `thread watch` не умеет продолжать с места, поэтому после перезапуска он начинает с текущего состояния потока и о случившемся в промежутке ничего не шлёт. Нужен `jq`.
+
 ## Свой ИИ-бот
 
 Внутри termchat нет ИИ, и ничего из написанного вами не попадает в модель, если вы сами её туда не отправите. Если ИИ нужен, запустите его как отдельный контакт: [`deploy/ai-bot/termchat-ai-bot`](https://github.com/prophecy1345/termchat/blob/main/deploy/ai-bot/termchat-ai-bot) отвечает на каждое сообщение языковой моделью, рядом со [службой](#служба-для-бота-который-отвечает) на вашей машине. Нужен только Python 3.

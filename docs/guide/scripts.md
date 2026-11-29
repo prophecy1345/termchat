@@ -379,6 +379,33 @@ At most 10 messages a minute and 60 an hour go out per server. `--expires` makes
 
 A “yes” here is advice to the agent, not a permission. After a “yes” the agent decides what to do, and its own permission settings still decide what it may run. An agent that reads untrusted pages or issues can be steered by them: it may then send you misleading questions. Answer only questions you understand, and keep secrets out of what the agent can see.
 
+### Delta: a message when a thread waits for you
+
+[Delta](https://delta.dev) runs coding agents in threads. Claude Code inside a Delta thread uses `termchat mcp` like anywhere else. To hear about any thread, whatever agent runs it, this script watches it and sends a short line when a turn ends or a comment comes. It sends the thread's name you give it, never its text or code.
+
+```sh
+#!/bin/sh
+# delta-pager THREAD NAME: a short termchat message when a turn ends or a
+# comment comes. The text of the thread never leaves Delta.
+thread=$1 name=$2 to=${TERMCHAT_TO:-me}
+delta --json thread watch "$thread" | while IFS= read -r line; do
+    type=$(printf '%s' "$line" | jq -r .type)
+    case $type in
+        live) live=1 ;;
+        turn)
+            state=$(printf '%s' "$line" | jq -r .state)
+            # The first state after `live` is where it stands; only a turn that ends counts.
+            if [ "$live" = 1 ] && [ "$state" = idle ] && [ -n "$last" ] && [ "$last" != idle ]; then
+                termchat send "$to" "Delta: $name is waiting for you"
+            fi
+            last=$state ;;
+        comment) [ "$live" = 1 ] && termchat send "$to" "Delta: a new comment in $name" ;;
+    esac
+done
+```
+
+Run it with the agent identity's daemon, as `TERMCHAT_HOME=~/.termchat-agent TERMCHAT_TO=alice ./delta-pager THREAD "release"`. Thread ids come from `delta --json thread list`. Delta's command line is in beta: the event format may change. `thread watch` cannot resume, so after a restart it starts from the thread's current state and sends nothing for what happened meanwhile. It needs `jq`.
+
 ## Your own AI bot
 
 termchat has no AI inside, and nothing you write reaches a model unless you send it there. If you want one, run it as a contact of its own: [`deploy/ai-bot/termchat-ai-bot`](https://github.com/prophecy1345/termchat/blob/main/deploy/ai-bot/termchat-ai-bot) answers each message with a language model, next to a [daemon](#a-daemon-for-a-bot-that-answers) on a machine of yours. It needs only Python 3.
