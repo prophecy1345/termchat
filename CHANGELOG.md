@@ -3,6 +3,14 @@
 Shown inside termchat.app: Ctrl+P, n in the terminal, Settings → What's new in
 the desktop app.
 
+## 0.41.0
+
+- Terminal: `termchat mcp`, a pager for coding agents (ADR-049). Claude
+  Code, Codex and other agents can tell you on your phone that a task is
+  done, or ask a yes or no question and wait for your answer. Messages go
+  to one contact, or to your own Notes, set once in the config line. The
+  agent cannot read your messages. See the scripting guide.
+
 ## 0.40.6
 
 - Viewing a very large photo needs less than half the memory it did

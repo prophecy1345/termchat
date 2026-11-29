@@ -1,0 +1,1 @@
+Notes can now receive questions from your coding agent on the computer (termchat mcp): answer yes or no from the phone.
