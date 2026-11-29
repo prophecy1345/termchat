@@ -3,7 +3,7 @@ import type { APIRoute } from "astro";
 import { posts } from "../releases";
 import { written } from "../guide";
 
-const pages = ["/", "/docs/", "/compare/", "/faq/", "/threat-model/", "/changelog/", "/privacy/"];
+const pages = ["/", "/docs/", "/compare/", "/faq/", "/threat-model/", "/changelog/", "/privacy/", "/manifesto/"];
 
 export const GET: APIRoute = async ({ site }) => {
   const base = import.meta.env.BASE_URL.replace(/\/$/, "");

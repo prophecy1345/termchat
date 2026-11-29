@@ -1,0 +1,14 @@
+---
+import MdDoc from "../../../components/MdDoc.astro";
+import { compiledContent } from "../../../../../docs/manifesto.ru.md";
+const html = await compiledContent();
+---
+
+<MdDoc
+  lang="ru"
+  title="Приватность не функция, а право. Зачем нужен termchat.app"
+  description="Почему приватность право, а не функция, почему в одном мессенджере не должна лежать вся жизнь, почему одного шифрования мало и что всё же видит relay termchat.app."
+  en="/manifesto/"
+  ru="/ru/manifesto/"
+  html={html}
+/>

@@ -18,6 +18,7 @@ const g =
     : { app: "termchat.app", security: "Безопасность", project: "Проект", install: "Установка", reviews: "Обзоры безопасности" };
 const groups: [string, [string, string][]][] = [
   [g.app, [
+    [url(`${p}/manifesto/`), t.footer.manifesto],
     [url(`${p}/#install`), g.install],
     [url(`${p}/changelog/`), t.footer.changelog],
     [url(`${p}/blog/`), t.nav.blog],

@@ -1,0 +1,14 @@
+---
+import MdDoc from "../../components/MdDoc.astro";
+import { compiledContent } from "../../../../docs/manifesto.md";
+const html = await compiledContent();
+---
+
+<MdDoc
+  lang="en"
+  title="Privacy is not a feature. It is a right. Why termchat.app exists"
+  description="Why privacy is a right and not a feature, why one messenger should not hold a whole life, why encryption alone is not enough, and what the termchat.app relay still sees."
+  en="/manifesto/"
+  ru="/ru/manifesto/"
+  html={html}
+/>
