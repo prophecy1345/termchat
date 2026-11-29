@@ -3,6 +3,16 @@
 Shown inside termchat.app: Ctrl+P, n in the terminal, Settings → What's new in
 the desktop app.
 
+## 0.43.0
+
+- Terminal: `termchat mcp --phone-after 5m` asks a coding agent's question
+  on the computer first, as a yes or no dialog in the agent's window, and
+  sends it to your phone only if nobody answers there in that time. The
+  first answer wins; the other place is told (ADR-049, amendment 1). Needs
+  a client that can show such dialogs, such as Claude Code in a terminal.
+- Guide: a Claude Code hook that sends a short line to your phone when a
+  permission prompt has waited for minutes.
+
 ## 0.42.2
 
 - Groups: when two admins change a group at the same moment, the change

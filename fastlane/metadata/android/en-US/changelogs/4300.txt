@@ -1,0 +1,1 @@
+For coding agents: a question can be asked on the computer first and reach your phone only if nobody answers there in time.
