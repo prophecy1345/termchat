@@ -601,7 +601,9 @@ fn handle(
                 return reply(vec![error(None, ErrorCode::RateLimited)]);
             }
             let (recv_id, send_id, token) = (random()?, random()?, random()?);
-            db(relay.db.create(&recv_id, &send_id, &token, unix_now()))?;
+            db(relay
+                .db
+                .create(&recv_id, &send_id, &token, unix_now(), None))?;
             reply(vec![ServerFrame::QueueCreated {
                 recv_id,
                 send_id,
@@ -732,9 +734,10 @@ fn handle(
                 return reply(vec![error(None, ErrorCode::RateLimited)]);
             }
             let (recv_id, send_id, token) = (random()?, random()?, random()?);
+            let group = Some(&group_id);
             db(relay
                 .db
-                .add_reader(&group_id, &recv_id, &send_id, &token, unix_now()))?;
+                .create(&recv_id, &send_id, &token, unix_now(), group))?;
             reply(vec![ServerFrame::ReaderAdded {
                 group_id,
                 recv_id,

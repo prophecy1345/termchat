@@ -129,16 +129,19 @@ impl Db {
         })
     }
 
+    /// A queue; with `group`, a reader of that group: an ordinary queue of
+    /// its own.
     pub fn create(
         &self,
         recv_id: &QueueId,
         send_id: &QueueId,
         token: &QueueToken,
         now: i64,
+        group: Option<&QueueId>,
     ) -> Result<()> {
         self.conn.execute(
-            "INSERT INTO queues (recv_id, send_id, token_hash, created_at, last_seen) VALUES (?1, ?2, ?3, ?4, ?4)",
-            params![recv_id, send_id, token_hash(token), now],
+            "INSERT INTO queues (recv_id, send_id, token_hash, created_at, last_seen, grp) VALUES (?1, ?2, ?3, ?4, ?4, ?5)",
+            params![recv_id, send_id, token_hash(token), now, group],
         )?;
         Ok(())
     }
@@ -404,22 +407,6 @@ impl Db {
         Ok(id)
     }
 
-    /// A reader of group `group`: an ordinary queue of its own.
-    pub fn add_reader(
-        &self,
-        group: &QueueId,
-        recv_id: &QueueId,
-        send_id: &QueueId,
-        token: &QueueToken,
-        now: i64,
-    ) -> Result<()> {
-        self.conn.execute(
-            "INSERT INTO queues (recv_id, send_id, token_hash, created_at, last_seen, grp) VALUES (?1, ?2, ?3, ?4, ?4, ?5)",
-            params![recv_id, send_id, token_hash(token), now, group],
-        )?;
-        Ok(())
-    }
-
     pub fn readers(&self, group: &QueueId) -> Result<Vec<QueueId>> {
         self.conn
             .prepare("SELECT recv_id FROM queues WHERE grp = ?")?
@@ -507,7 +494,8 @@ mod tests {
 
     /// Queue `n`: recv_id `[n]`, send_id `[n + 100]`, token `[n]`.
     fn queue(db: &Db, n: u8, now: i64) {
-        db.create(&[n; 16], &[n + 100; 16], &[n; 32], now).unwrap();
+        db.create(&[n; 16], &[n + 100; 16], &[n; 32], now, None)
+            .unwrap();
     }
 
     fn remove(path: &Path) {
@@ -717,7 +705,7 @@ mod tests {
         let db = Db::open(Some(&path)).unwrap();
         assert!(db.owns(&[1; 16], &[1; 32]).unwrap(), "the queue survives");
         db.create_group(&[7; 16], &[8; 16], &[7; 32], 0).unwrap();
-        db.add_reader(&[7; 16], &[9; 16], &[10; 16], &[9; 32], 0)
+        db.create(&[9; 16], &[10; 16], &[9; 32], 0, Some(&[7; 16]))
             .unwrap();
         assert_eq!(db.readers(&[7; 16]).unwrap(), [[9; 16]]);
         drop(db);
@@ -729,7 +717,7 @@ mod tests {
         let mut db = Db::open(None).unwrap();
         let day = 86_400;
         db.create_group(&[7; 16], &[8; 16], &[7; 32], 0).unwrap();
-        db.add_reader(&[7; 16], &[9; 16], &[10; 16], &[9; 32], 0)
+        db.create(&[9; 16], &[10; 16], &[9; 32], 0, Some(&[7; 16]))
             .unwrap();
         db.enqueue(&[9; 16], &env(), 0).unwrap();
         assert!(db.total_queue_bytes() > 0);
