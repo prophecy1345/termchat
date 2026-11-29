@@ -48,6 +48,8 @@ const MIN_TOKEN: usize = 43;
 const REPEAT_WINDOW: Duration = Duration::from_secs(600);
 /// Alert texts not seen for this long are forgotten, counted repeats too.
 const REPEAT_MEMORY: Duration = Duration::from_secs(86_400);
+/// Alert texts remembered for repeats over all routes; the oldest goes first.
+const MAX_REPEATS: usize = 1000;
 /// Different alerts a route keeps for its summary in quiet hours; more are only counted.
 const MAX_HELD: usize = 100;
 
@@ -679,7 +681,14 @@ impl Hook {
     /// `alert` reached the daemon: repeats count from now.
     fn was_sent(&self, route: &str, alert: String, now: Instant) {
         if let Ok(mut seen) = self.repeats.lock() {
-            seen.insert((route.to_string(), alert), (now, 0));
+            let key = (route.to_string(), alert);
+            if seen.len() >= MAX_REPEATS && !seen.contains_key(&key) {
+                let oldest = seen.iter().min_by_key(|(_, (at, _))| *at);
+                if let Some(oldest) = oldest.map(|(k, _)| k.clone()) {
+                    seen.remove(&oldest);
+                }
+            }
+            seen.insert(key, (now, 0));
         }
     }
 
@@ -774,6 +783,14 @@ mod tests {
         // A send that failed is tried again on the next alert, not counted.
         assert!(hook.unless_repeat("ops", "cpu hot", later(1)).is_some());
         assert!(hook.unless_repeat("ops", "cpu hot", later(2)).is_some());
+        // The memory is bounded: the oldest text is forgotten first.
+        for i in 0..MAX_REPEATS {
+            hook.was_sent("ops", format!("alert {i}"), later(700 + i as u64));
+        }
+        let seen = hook.repeats.lock().unwrap();
+        assert_eq!(seen.len(), MAX_REPEATS);
+        assert!(!seen.contains_key(&("ops".into(), "disk full".into())));
+        assert!(seen.contains_key(&("ops".into(), "alert 0".into())));
     }
 
     #[test]
