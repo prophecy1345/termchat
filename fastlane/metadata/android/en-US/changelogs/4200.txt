@@ -1,0 +1,1 @@
+A question from your scripts or your coding agent shows Yes and No buttons: one tap answers, no code to type.

@@ -3,6 +3,11 @@
 Shown inside termchat.app: Ctrl+P, n in the terminal, Settings → What's new in
 the desktop app.
 
+## 0.42.0
+
+- Android: a question from `termchat ask` or `termchat mcp` shows Yes and
+  No buttons. One tap answers; no more typing the 16-character code.
+
 ## 0.41.0
 
 - Terminal: `termchat mcp`, a pager for coding agents (ADR-049). Claude
