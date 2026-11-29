@@ -80,8 +80,9 @@ fn expires(seconds: u64) -> Result<u32, Fail> {
         .ok_or_else(|| Fail(2, "--expires takes 10s to 7d".into()))
 }
 
-/// `30s`, `5m`, `1h` or `1d`; a bare number counts as seconds.
-fn parse_expires(text: &str) -> Result<u32, Fail> {
+/// `30s`, `5m`, `1h` or `1d` in seconds; a bare number counts as seconds.
+/// `None` for anything else, or too large.
+fn seconds(text: &str) -> Option<u64> {
     let (count, scale) = match text.char_indices().last() {
         Some((at, 's')) => (&text[..at], 1),
         Some((at, 'm')) => (&text[..at], 60),
@@ -89,13 +90,16 @@ fn parse_expires(text: &str) -> Result<u32, Fail> {
         Some((at, 'd')) => (&text[..at], 86_400),
         _ => (text, 1),
     };
-    let seconds = count
+    count
         .bytes()
         .all(|b| b.is_ascii_digit())
         .then(|| count.parse::<u64>().ok())
         .flatten()
-        .and_then(|n| n.checked_mul(scale));
-    expires(seconds.unwrap_or(0))
+        .and_then(|n| n.checked_mul(scale))
+}
+
+fn parse_expires(text: &str) -> Result<u32, Fail> {
+    expires(seconds(text).unwrap_or(0))
 }
 
 /// A failure and its exit code.
@@ -138,19 +142,7 @@ struct Args {
 
 /// ADR-040: `90`, `90s`, `5m`, `2h` or `1d`, in seconds.
 fn span(text: &str, flag: &str) -> Result<u64, Fail> {
-    let (count, scale) = match text.char_indices().last() {
-        Some((at, 's')) => (&text[..at], 1),
-        Some((at, 'm')) => (&text[..at], 60),
-        Some((at, 'h')) => (&text[..at], 3600),
-        Some((at, 'd')) => (&text[..at], 86_400),
-        _ => (text, 1),
-    };
-    count
-        .bytes()
-        .all(|b| b.is_ascii_digit())
-        .then(|| count.parse::<u64>().ok())
-        .flatten()
-        .and_then(|n| n.checked_mul(scale))
+    seconds(text)
         .filter(|&n| n > 0)
         .ok_or_else(|| Fail(2, format!("{flag} takes a time like 90s, 5m, 2h or 1d")))
 }
