@@ -363,6 +363,135 @@ async fn mcp_notifies_and_asks_the_contact_on_its_command_line() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// ADR-049, amendment 1: with `--phone-after`, the question shows on the
+/// computer first and reaches the phone after the wait; the first answer
+/// wins and the other place is told.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn mcp_asks_the_computer_first_then_the_phone() {
+    use serde_json::{Value, json};
+    use std::io::{BufRead, BufReader, Write};
+
+    let url = start_relay().await;
+    let dir = tmp("mcp-after");
+    let pw = secret(&dir, PASSWORD, 0o600);
+    let engine = |name| {
+        Engine::setup(
+            &dir.join(name).join("state"),
+            &Setup {
+                relay_url: &url,
+                onion_url: None,
+                tor: false,
+                nickname: name,
+                password: PASSWORD,
+            },
+        )
+        .unwrap()
+    };
+    let (mut box_, mut alice) = (engine("box"), engine("alice"));
+    pair(&mut box_, &mut alice).await;
+    let chat = alice.index(&box_.me()).unwrap();
+    drop(box_);
+    let home = dir.join("box");
+    let spawn = |args: &[&str], stdin: Stdio| {
+        Command::new(env!("CARGO_BIN_EXE_termchat"))
+            .env("TERMCHAT_HOME", &home)
+            .args(args)
+            .stdin(stdin)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap()
+    };
+    let mut daemon = spawn(
+        &["daemon", "--password-file", pw.to_str().unwrap()],
+        Stdio::null(),
+    );
+    pump(&mut alice, |_| home.join("daemon.sock").exists()).await;
+    let mut mcp = spawn(
+        &["mcp", "--to", "alice", "--phone-after", "1s"],
+        Stdio::piped(),
+    );
+    let mut input = mcp.stdin.take().unwrap();
+    let output = BufReader::new(mcp.stdout.take().unwrap());
+    let (tx, mut lines) = tokio::sync::mpsc::unbounded_channel::<Value>();
+    std::thread::spawn(move || {
+        for line in output.lines().map_while(Result::ok) {
+            if tx.send(serde_json::from_str(&line).unwrap()).is_err() {
+                break;
+            }
+        }
+    });
+    let mut seen: Vec<Value> = Vec::new();
+    let mut wait_for =
+        async |alice: &mut Engine, seen: &mut Vec<Value>, f: &dyn Fn(&Value) -> bool| {
+            pump(alice, |_| {
+                while let Ok(v) = lines.try_recv() {
+                    seen.push(v);
+                }
+                seen.iter().any(f)
+            })
+            .await;
+            seen.iter().find(|v| f(v)).cloned().unwrap()
+        };
+    let ask = |id: i64| {
+        json!({ "jsonrpc": "2.0", "id": id, "method": "tools/call", "params": {
+            "name": "ask", "arguments": { "question": format!("Deploy {id}?"), "minutes": 5 } } })
+    };
+    let init = json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize",
+        "params": { "protocolVersion": "2025-06-18", "capabilities": { "elicitation": {} } } });
+    writeln!(input, "{init}").unwrap();
+    let question = |e: &Engine, start: &str| {
+        e.data.contacts[chat]
+            .messages
+            .iter()
+            .rev()
+            .find(|m| !m.mine && m.text.starts_with(start))
+            .map(|m| m.text.clone())
+    };
+
+    // Nobody at the computer: the phone answers, and the dialog is withdrawn.
+    writeln!(input, "{}", ask(2)).unwrap();
+    let shown = wait_for(&mut alice, &mut seen, &|v| {
+        v["method"] == "elicitation/create"
+    })
+    .await;
+    pump(&mut alice, |e| question(e, "Deploy 2?").is_some()).await;
+    let text = question(&alice, "Deploy 2?").unwrap();
+    let code = text.rsplit(' ').next().unwrap().to_string();
+    alice.send(chat, &format!("yes {code}")).unwrap();
+    let done = wait_for(&mut alice, &mut seen, &|v| v["id"] == 2).await;
+    assert_eq!(done["result"]["content"][0]["text"], "yes", "{done}");
+    let gone = wait_for(&mut alice, &mut seen, &|v| {
+        v["method"] == "notifications/cancelled"
+    })
+    .await;
+    assert_eq!(gone["params"]["requestId"], shown["id"]);
+
+    // The computer answers after the phone was asked: the phone hears it.
+    writeln!(input, "{}", ask(3)).unwrap();
+    let shown = wait_for(&mut alice, &mut seen, &|v| {
+        v["method"] == "elicitation/create" && v["params"]["message"] == "Deploy 3?"
+    })
+    .await;
+    pump(&mut alice, |e| question(e, "Deploy 3?").is_some()).await;
+    let reply = json!({ "jsonrpc": "2.0", "id": shown["id"],
+        "result": { "action": "accept", "content": { "answer": "no" } } });
+    writeln!(input, "{reply}").unwrap();
+    let done = wait_for(&mut alice, &mut seen, &|v| v["id"] == 3).await;
+    assert_eq!(done["result"]["content"][0]["text"], "no", "{done}");
+    pump(&mut alice, |e| {
+        question(e, "answered on the computer: no").is_some()
+    })
+    .await;
+
+    drop(input);
+    let _ = mcp.wait();
+    let _ = daemon.kill();
+    let _ = daemon.wait();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
 async fn ask_accepts_only_the_current_reply_from_the_verified_contact() {

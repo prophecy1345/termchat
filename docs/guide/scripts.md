@@ -375,6 +375,12 @@ The agent gets two tools and nothing else:
 - `notify(text)` sends a text of at most 4,000 bytes.
 - `ask(question, minutes)` sends the question with a one-time code, as `termchat ask` does, and waits 1 to 60 minutes (10 by default). Answer with `yes CODE` or `no CODE`; on Android, tap **Yes** or **No** under the question. The agent gets `yes`, `no` or `no answer`.
 
+**At the computer first** (`--phone-after 5m`, from `0s` to `60m`): `ask` shows the question in the agent's own window as a yes or no choice, and sends it to the phone only if nobody answers there within that time. The first answer wins: an answer on the phone closes the dialog, and an answer at the computer after the phone was asked sends the phone a line "answered on the computer". Closing the dialog sends the question to the phone at once. This needs a client that can show such questions (MCP elicitation; Claude Code can in a terminal session); with any other, the phone is asked at once, as without the flag.
+
+```sh
+claude mcp add termchat -- termchat mcp --notes --phone-after 5m
+```
+
 At most 10 messages a minute and 60 an hour go out per server. `--expires` makes them disappear on the phone after that time. The agent cannot read your messages, see your contacts or send files.
 
 A “yes” here is advice to the agent, not a permission. After a “yes” the agent decides what to do, and its own permission settings still decide what it may run. An agent that reads untrusted pages or issues can be steered by them: it may then send you misleading questions. Answer only questions you understand, and keep secrets out of what the agent can see.
