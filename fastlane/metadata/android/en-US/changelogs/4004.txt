@@ -1,0 +1,1 @@
+The formatting buttons work the same in every app, emoji included. The leave-group warning says who runs the group after you. Less repeated code.

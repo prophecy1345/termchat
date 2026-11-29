@@ -3,6 +3,16 @@
 Shown inside termchat.app: Ctrl+P, n in the terminal, Settings → What's new in
 the desktop app.
 
+## 0.40.4
+
+- The formatting buttons (bold, code, quote and the rest) work the same
+  in every app, emoji included: one implementation in the engine.
+- Android: the leave-group warning says who runs the group after you
+  whenever you are its main admin, as on the desktop and in the
+  terminal.
+- Less repeated code between the desktop, the terminal and Android:
+  reactions, timers, mute and short times come from the engine (PLAN L.2).
+
 ## 0.40.3
 
 - Deleting, editing, answering or forwarding a message always acts on
