@@ -243,3 +243,64 @@ async fn only_a_backup_is_restored() {
     assert_eq!(unlock(&state).me(), e[ALICE].me());
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+/// Audit 2026-11-30 F4: a final `FileAck` the relay never took goes again on
+/// the next start, even after the file was saved, and frees the sender.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_lost_final_ack_goes_again_after_a_restart() {
+    let (mut e, dir) = world("final-ack").await;
+    befriend(&mut e, ALICE, BOB).await;
+    let (ka, kb) = (e[ALICE].me(), e[BOB].me());
+    let doc = vec![7u8; 1_500_000];
+    let to_bob = e[ALICE].index(&kb).unwrap();
+    e[ALICE].send_file(to_bob, "big.bin", doc.clone()).unwrap();
+    let from_alice = e[BOB].index(&ka).unwrap();
+    let offered = |e: &Engine| {
+        e.data.contacts[from_alice]
+            .messages
+            .iter()
+            .position(|m| m.file.as_ref().is_some_and(|f| f.offered()))
+    };
+    pump(&mut e, |e| offered(&e[BOB]).is_some()).await;
+    let m = offered(&e[BOB]).unwrap();
+    e[BOB].download_file(from_alice, m).unwrap();
+    let sending = |e: &Engine| {
+        e.data.contacts[to_bob]
+            .messages
+            .iter()
+            .any(|m| m.mine && m.file.as_ref().is_some_and(|f| f.held()))
+    };
+    pump(&mut e, |e| !sending(&e[ALICE])).await;
+    let saved = e[BOB].save_file(from_alice, m, &dir).unwrap();
+    assert_eq!(std::fs::read(&saved).unwrap(), doc);
+
+    // As if the app stopped before the relay took the last ack: Alice still
+    // holds her copy, Bob's ack is due.
+    large(&mut e[ALICE], to_bob, true).held = true;
+    large(&mut e[ALICE], to_bob, true).acked = 0;
+    large(&mut e[BOB], from_alice, false).ack_due = true;
+    assert!(e[ALICE].persist() && e[BOB].persist());
+    assert!(
+        e[ALICE]
+            .send_file(to_bob, "next.bin", vec![1; 2_000_000])
+            .is_err()
+    );
+    e[BOB] = unlock(&state(&dir, "bob"));
+    pump(&mut e, |e| !sending(&e[ALICE])).await;
+    e[ALICE]
+        .send_file(to_bob, "next.bin", vec![1; 2_000_000])
+        .unwrap();
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+fn large(e: &mut Engine, i: usize, mine: bool) -> &mut termchat_engine::data::Large {
+    e.data.contacts[i]
+        .messages
+        .iter_mut()
+        .find_map(|m| {
+            (m.mine == mine)
+                .then_some(m.file.as_mut()?.large.as_mut())
+                .flatten()
+        })
+        .unwrap()
+}

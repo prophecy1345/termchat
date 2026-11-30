@@ -811,6 +811,10 @@ pub struct Large {
     /// from here (audit 2026-11-25, finding 4).
     #[serde(default)]
     pub accepted: u16,
+    /// Receiver: our final `FileAck` went but the relay has not taken it
+    /// yet; each reconnect sends it again (ADR-043, note of 2026-11-30).
+    #[serde(default)]
+    pub ack_due: bool,
     /// The spool file's name, random hex.
     pub spool: String,
 }

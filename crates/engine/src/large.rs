@@ -394,10 +394,14 @@ impl Engine {
         if !self.has_session(&key) {
             return;
         }
-        let mut again = Vec::new();
+        let (mut again, mut finals) = (Vec::new(), Vec::new());
         for m in &mut self.data.contacts[i].messages {
             let mine = m.mine;
             let Some(f) = m.file.as_mut() else { continue };
+            if !mine && f.large.as_ref().is_some_and(|l| l.ack_due && !l.stopped) {
+                finals.push((f.id, f.done));
+                continue;
+            }
             let Some((acked, accepted)) = f
                 .large
                 .as_ref()
@@ -418,11 +422,39 @@ impl Engine {
         }
         // Answers to frames lost with the link never come.
         self.parts_out.retain(|_, (k, ..)| *k != key);
+        self.acks_out.retain(|_, (k, _)| *k != key);
         self.persist();
         for body in again {
             let _ = self.transmit(&key, body);
         }
+        for (id, next) in finals {
+            self.final_ack(key, id, next);
+        }
         self.send_chunks();
+    }
+
+    /// Our last `FileAck` for their document `id`; it stays due until the
+    /// relay takes it (ADR-043, note of 2026-11-30).
+    fn final_ack(&mut self, key: Ed25519Key, id: u32, next: u16) {
+        if let Ok(client_id) = self.transmit(&key, Body::FileAck { id, next }) {
+            self.acks_out.insert(client_id, (key, id));
+        }
+    }
+
+    /// The relay took our final `FileAck` for their document `id`.
+    pub(super) fn ack_accepted(&mut self, key: &Ed25519Key, id: u32) {
+        let Some(i) = self.index(key) else { return };
+        let Some(m) = self.find_large(i, id, false) else {
+            return;
+        };
+        if let Some(l) = self.data.contacts[i].messages[m]
+            .file
+            .as_mut()
+            .and_then(|f| f.large.as_mut())
+        {
+            l.ack_due = false;
+            self.persist();
+        }
     }
 
     /// The relay took part `index` of our document `id` to `key`.
@@ -476,7 +508,10 @@ impl Engine {
             f.picture = crate::picture::is_image(data);
         }
         let (next, whole) = (f.done, f.complete());
-        if whole || next % ACK_EVERY == 0 {
+        if let Some(l) = f.large.as_mut().filter(|_| whole) {
+            l.ack_due = true;
+            self.final_ack(key, id, next);
+        } else if next % ACK_EVERY == 0 {
             let _ = self.transmit(&key, Body::FileAck { id, next });
         }
         if whole {
