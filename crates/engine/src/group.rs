@@ -24,6 +24,8 @@ const RETIRE_AFTER: u64 = 24 * 3600;
 
 const GROUP_ACCESS_LOST: &str = "this device is not in the group";
 const TOO_MANY_DEVICES: &str = "a group holds at most 32 devices; one could not join";
+const RELAY_BUSY: &str =
+    "the relay is busy and could not add them to the group; invite them again later";
 const ON_ITS_WAY: &str = "the last change to the group is on its way; try again in a moment";
 const FULL: &str = "a group holds at most 32 devices, linked ones included";
 const CUT_OFF: &str = "the relay no longer knows your place in this group: an admin may have cut you off; ask the main admin";
@@ -1393,6 +1395,22 @@ impl Engine {
                 code: ErrorCode::RateLimited | ErrorCode::Internal,
             } if self.data.groups[g].moving.is_some() => {
                 self.retry_group_move_later(g);
+            }
+            // A reader refused (the relay's queue budget; on a group link only
+            // CreateGroup and AddReader are refused so): answers come in order,
+            // so it is the first waiting. Free them to be invited again; our
+            // own reader is asked again on the next connect.
+            ServerFrame::Error {
+                client_id: None,
+                code: ErrorCode::RateLimited,
+            } if self.data.groups[g]
+                .asking
+                .first()
+                .is_some_and(|k| *k != self.me()) =>
+            {
+                self.data.groups[g].asking.remove(0);
+                self.note(RELAY_BUSY);
+                self.persist();
             }
             // Review 2026-11-29c, F2: the relay holds 32 readers. Answers come
             // in the order asked, so the refused one is the first waiting; a

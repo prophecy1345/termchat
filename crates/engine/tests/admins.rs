@@ -11,7 +11,7 @@ use termchat_engine::{Engine, Event, Setup};
 use termchat_proto::{
     AdminList, Body, Envelope, OLM_TYPE_MEGOLM, ReaderGrant, Roster, ServerFrame,
 };
-use termchat_relay::{Config, Limits};
+use termchat_relay::{Config, Limits, Rate};
 use tokio::net::TcpListener;
 
 const PASSWORD: &str = "correct horse battery staple violin";
@@ -577,4 +577,40 @@ async fn two_admins_changing_the_group_at_once_end_alike() {
     })
     .await;
     let _ = std::fs::remove_dir_all(dir);
+}
+
+/// Mock run 2026-11-30: the relay refused a reader (its queue budget per
+/// address) and the invitee stayed "asked" for good; inviting again said
+/// "already in the group or invited".
+#[tokio::test(flavor = "multi_thread")]
+async fn a_reader_the_relay_refused_can_be_asked_again() {
+    let limits = Limits {
+        queues_per_ip: Rate {
+            burst: 40.0,
+            per_sec: 0.0,
+        },
+        ..Limits::default()
+    };
+    let (mut e, _url, dir) = world_with("refused", limits).await;
+    befriend(&mut e, ALICE, BOB).await;
+    let g = e[ALICE].create_group("busy").unwrap();
+    pump(&mut e, |e| e[ALICE].data.groups[0].reader.is_some()).await;
+    // Spend what is left of the budget: groups until one gets no reader.
+    for _ in 0..40 {
+        let n = e[ALICE].create_group("filler").unwrap();
+        settle(&mut e).await;
+        if e[ALICE].data.groups[n].reader.is_none() {
+            break;
+        }
+    }
+    let bob = e[ALICE].index(&e[BOB].me()).unwrap();
+    e[ALICE].invite_to_group(g, bob).unwrap();
+    assert_eq!(e[ALICE].data.groups[g].asking.len(), 1);
+    pump(&mut e, |e| e[ALICE].data.groups[0].asking.is_empty()).await;
+    assert_eq!(
+        e[ALICE].invite_to_group(g, bob),
+        Ok(()),
+        "can be asked again"
+    );
+    std::fs::remove_dir_all(&dir).unwrap();
 }
