@@ -276,7 +276,7 @@ internal fun ShareTo(m: Model) {
                 else Text("It goes into the message field; you send it.", style = Tc.small)
                 if (chats.isEmpty() && groups.isEmpty()) Text("No chat to share to yet.", style = Tc.mono.copy(color = Tc.dim))
                 chats.forEach { c ->
-                    Row(Modifier.fillMaxWidth().clickable {
+                    Row(Modifier.fillMaxWidth().clickable(enabled = !m.busy) {
                         // Audit G8: encrypting up to 25 MiB is off the main thread.
                         m.slow({
                             if (share.bytes != null) a.sendFile(c.index, share.name ?: "file", share.bytes) else a.setDraft(c.index, share.text ?: "")
@@ -290,7 +290,7 @@ internal fun ShareTo(m: Model) {
                     }
                 }
                 groups.forEach { g ->
-                    Row(Modifier.fillMaxWidth().clickable {
+                    Row(Modifier.fillMaxWidth().clickable(enabled = !m.busy) {
                         m.slow({
                             if (share.bytes != null) a.sendGroupFile(g.index, share.name ?: "file", share.bytes) else a.setGroupDraft(g.index, share.text ?: "")
                         }) { r ->
