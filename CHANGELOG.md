@@ -3,6 +3,18 @@
 Shown inside termchat.app: Ctrl+P, n in the terminal, Settings → What's new in
 the desktop app.
 
+## 0.50.0
+
+- Tor: one person can no longer stop everyone else over Tor from making
+  invites, adding contacts or linking devices. Once the relay's shared
+  budget for new addresses is spent, the app solves a small puzzle,
+  about a second on a phone, instead of waiting up to an hour (ADR-056).
+  Needs the relay at 0.50.0. Groups still wait as before.
+- Relay: `--max-queue-gib` sets how much disk all queues may take
+  (10 GiB by default), and fresh queues share a 2 GiB pool of their own,
+  so filling the relay with new queues fills only that (ADR-055).
+  `--puzzle-effort` sets the puzzle's cost (1 to 16, default 6).
+
 ## 0.49.0
 
 - Documents: large files go several times faster over Tor and to a far

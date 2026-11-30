@@ -1,0 +1,1 @@
+Over Tor, one person can no longer block everyone else from making invites or adding contacts: past the relay's shared budget, the app solves a small puzzle (about a second) instead of waiting up to an hour.
