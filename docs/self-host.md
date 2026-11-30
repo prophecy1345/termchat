@@ -193,5 +193,7 @@ scrape_configs:
   starts empty and erases everything from before on its first start (ADR-023). Clients compare their version with the one your
   relay reports and tell their users when it is newer (ADR-010), so keep the
   relay current: an old relay keeps quiet about new releases.
+  If an older relay left the upgrade from schema version 3 to 4 halfway done,
+  starting relay 0.48.2 or later finishes it.
 - **Shutting down for good.** `systemctl stop termchat-relay`, then delete the
   data folder. With Docker: `docker compose down -v`.

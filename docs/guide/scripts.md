@@ -273,6 +273,8 @@ Alice answers `secret CODE VALUE`. On Android she taps **Send secret** under the
 
 Treat the value as untrusted input from whoever holds Alice's phone: quote it, never run it. Keep it out of logs yourself: no `echo`, no `set -x`, and in GitHub Actions mask it first with `echo "::add-mask::$DB_PASSWORD"`. Do not pass it to other programs as an argument, where the process list shows it. Values are 1 to 1024 bytes on one line. `ask-secret` is not available to coding agents through `termchat mcp`: the value would end up in the model's context.
 
+From 0.48.2, unlocking also replaces secret answers retained in direct chat history by an older version with “secret received”.
+
 ## Report how a command ended
 
 `termchat run` wraps a command. When the command ends, it sends one message with the result, how long it took, the host and the last lines of output (ADR-035).
