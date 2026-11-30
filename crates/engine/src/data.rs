@@ -1270,7 +1270,7 @@ pub fn read_document(path: &Path) -> Result<(String, Vec<u8>), String> {
 
 /// Temp file, fsync, rename: a crash leaves either the old or the new state.
 pub fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    let tmp = path.with_extension("tmp");
+    let tmp = tmp_of(path);
     // A backup may go to a folder others can write to. Whatever sits at the
     // temp path goes (a link itself, not its target), and the file must then
     // be ours and new: a link planted there is never written through.
@@ -1288,6 +1288,13 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
         fs::File::open(dir)?.sync_all()?;
     }
     Ok(())
+}
+
+/// `backup.tc.tmp`, not `backup.tmp`: the user's own file beside it is not ours to remove.
+fn tmp_of(path: &Path) -> PathBuf {
+    let mut name = path.as_os_str().to_owned();
+    name.push(".tmp");
+    name.into()
 }
 
 /// Opens `path` for writing with mode 0600, creating it and its folder
@@ -1661,7 +1668,7 @@ pub fn prune_tor_dirs(state: &Path, generation: u32) {
 /// Backups still at the path they were written to or restored from go as well.
 pub fn wipe(path: &Path) -> io::Result<()> {
     let settings = settings_path(path);
-    for p in [path.to_path_buf(), path.with_extension("tmp"), settings] {
+    for p in [path.to_path_buf(), tmp_of(path), settings] {
         shred(&p)?;
     }
     let list = backups(path);
@@ -1840,13 +1847,18 @@ mod tests {
         fs::create_dir_all(&dir).unwrap();
         let (target, backup) = (dir.join("victim"), dir.join("backup"));
         fs::write(&target, b"untouched").unwrap();
-        std::os::unix::fs::symlink(&target, backup.with_extension("tmp")).unwrap();
+        std::os::unix::fs::symlink(&target, tmp_of(&backup)).unwrap();
         write_atomic(&backup, b"new").unwrap();
         assert_eq!(fs::read(&target).unwrap(), b"untouched");
         assert_eq!(fs::read(&backup).unwrap(), b"new");
         // And again over itself, as every save of the state does.
         write_atomic(&backup, b"newer").unwrap();
         assert_eq!(fs::read(&backup).unwrap(), b"newer");
+        // Audit 2026-11-30 F1: `backup.tc` leaves the user's `backup.tmp` alone.
+        let (tc, theirs) = (dir.join("backup.tc"), dir.join("backup.tmp"));
+        fs::write(&theirs, b"theirs").unwrap();
+        write_atomic(&tc, b"tc").unwrap();
+        assert_eq!(fs::read(&theirs).unwrap(), b"theirs");
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -2070,7 +2082,7 @@ mod tests {
         wipe(&path).unwrap();
         assert!(!ours.exists() && theirs.exists() && !backups(&path).exists());
         fs::remove_file(&theirs).unwrap();
-        assert!(!path.exists() && !path.with_extension("tmp").exists());
+        assert!(!path.exists() && !tmp_of(&path).exists());
         assert!(!settings_path(&path).exists());
         assert!(!tor_dir(&path).exists());
         // Nothing to remove is not an error.
