@@ -47,13 +47,15 @@ jobs:
           name: hashes-${{ matrix.arch }}-${{ matrix.dir == 'a' && 'a' || 'b' }}
           path: hashes.txt
 
-  # The same for macOS: both architectures on an Apple runner, twice.
+  # The same for macOS: both architectures on an Apple runner. Side a is the
+  # release build itself (`build`), so the compared bytes are the shipped
+  # ones and only four macOS jobs run: GitHub runs at most five at once.
   # The desktop app is compared before packaging; the published .app is
   # ad-hoc signed afterwards, so its binary is not the compared one.
   macos-reproducible:
     strategy:
       matrix:
-        dir: [a, elsewhere/b]
+        dir: [elsewhere/b]
         arch: [x86_64, aarch64]
     runs-on: macos-latest
     steps:
@@ -113,10 +115,13 @@ jobs:
             entries.txt
 
   same-bytes:
-    needs: [reproducible, macos-reproducible, android-reproducible]
+    needs: [reproducible, macos-reproducible, android-reproducible, build]
     runs-on: ubuntu-latest
     steps:
+      # The hashes only, not the release archives.
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: "*hashes-*"
       - run: |
           cat hashes-*/hashes.txt android-hashes-*/hashes.txt
           diff hashes-x86_64-a/hashes.txt hashes-x86_64-b/hashes.txt
@@ -174,6 +179,12 @@ jobs:
           gui_target=${gui%.2.28}
           rustup target add "$gui_target"
           PACKAGES="-p termchat-desktop" BUILD=${{ matrix.zig && 'zigbuild' || 'build' }} scripts/build-release.sh "$gui"
+          # macOS: this build is side a of the comparison (macos-reproducible).
+          if [ "$RUNNER_OS" = macOS ]; then
+            t=${{ matrix.target }}
+            shasum -a 256 "target/$t/release/termchat" "target/$t/release/termchat-relay" "target/$t/release/termchat-gui" "$dir/lyrebird" \
+              | sed 's|  .*/|  |' | sort -u > hashes.txt
+          fi
           scripts/package-gui.sh "$gui_target" "termchat-gui-$GITHUB_REF_NAME-$gui_target" "$dir/lyrebird${{ matrix.exe }}"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
@@ -181,6 +192,11 @@ jobs:
           path: |
             termchat-*.tar.gz
             termchat-*.zip
+      - if: runner.os == 'macOS'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: macos-hashes-${{ startsWith(matrix.target, 'x86_64') && 'x86_64' || 'aarch64' }}-a
+          path: hashes.txt
 
   # The Android app (ADR-011): signed with the release key from the secrets.
   android:
