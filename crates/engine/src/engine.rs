@@ -4,7 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use termchat_core::proto::{
@@ -29,6 +29,7 @@ mod intro;
 pub use intro::{IntroAnswer, PendingIntro};
 #[path = "large.rs"]
 mod large;
+pub use large::{DocumentRead, PendingOffer, SealedOffer};
 #[path = "notes.rs"]
 mod notes;
 pub use notes::{NOTES_KEY, NoteFilter, note_shown, tags_of};
@@ -313,6 +314,7 @@ pub struct Engine {
     pub read_receipts: bool,
     pub happened: Vec<Happened>,
     path: PathBuf,
+    spooling: Weak<PathBuf>,
     leaving: Option<Leaving>,
     /// Erased: nothing may write the state file again.
     gone: bool,
@@ -875,6 +877,7 @@ impl Engine {
             path,
             leaving: None,
             gone: false,
+            spooling: Weak::new(),
             chunk_budget: (FILE_BURST, Instant::now()),
             large_budget: (large::LARGE_BURST, Instant::now()),
             slow_part_at: Instant::now(),
@@ -3611,17 +3614,15 @@ impl Engine {
         }
     }
 
-    pub fn send_file(&mut self, i: usize, name: &str, bytes: Vec<u8>) -> Result<(), String> {
+    fn file_target(&self, i: usize) -> Result<&Contact, String> {
+        if self.gone || self.leaving.is_some() {
+            return Err("this account is closing".into());
+        }
         let c = self.writable(i)?;
         // shortcut: Notes keep text only for now; documents in Notes need a
         // copy kept here to save (mine are dropped once sent). ADR-046 later.
         if c.notes {
             return Err("documents in Notes are not supported yet".into());
-        }
-        let name = name.trim();
-        proto::check_file_name(name).map_err(|_| "this file name cannot be sent")?;
-        if bytes.is_empty() {
-            return Err("the file is empty".into());
         }
         // ADR-043: an offer nobody has asked for yet does not hold the line.
         let busy = |m: &Msg| {
@@ -3633,22 +3634,28 @@ impl Engine {
         if c.messages.iter().any(busy) {
             return Err("wait until the previous file is sent".into());
         }
-        let size = match u32::try_from(bytes.len()) {
-            Ok(n) if n <= proto::MAX_FILE_BYTES => n,
-            // ADR-043: offered first, sent when they ask.
-            _ => {
-                let key = c.key;
-                self.offer_file(i, name, &bytes)?;
-                self.persist();
-                match self.has_session(&key) {
-                    true => self.send_chunks(),
-                    false => self.claim(key),
-                }
-                return Ok(());
-            }
-        };
+        Ok(c)
+    }
+
+    pub fn send_file(&mut self, i: usize, name: &str, bytes: Vec<u8>) -> Result<(), String> {
+        if bytes.len() > proto::MAX_FILE_BYTES as usize {
+            let file = self.prepare_large_file(i, name, bytes.len())?.seal(bytes)?;
+            return self.offer_large_file(i, file);
+        }
+        self.file_target(i)?;
+        let name = name.trim();
+        proto::check_file_name(name).map_err(|_| "this file name cannot be sent")?;
+        if bytes.is_empty() {
+            return Err("the file is empty".into());
+        }
+        let file = FileMsg::new(name, bytes.len() as u32, Some(bytes), None)?;
+        self.queue_file(i, file);
+        Ok(())
+    }
+
+    fn queue_file(&mut self, i: usize, file: FileMsg) {
+        let c = &self.data.contacts[i];
         let (key, expires_in) = (c.key, c.expires_in);
-        let file = FileMsg::new(name, size, Some(bytes), None)?;
         let msg = Msg::outgoing_file(file, expires_in);
         self.data.contacts[i].messages.push(msg);
         self.persist();
@@ -3656,7 +3663,6 @@ impl Engine {
             true => self.send_chunks(),
             false => self.claim(key),
         }
-        Ok(())
     }
 
     /// Chunks we may send now: on the parts' budget if `fast` (ADR-047).
@@ -3769,22 +3775,25 @@ impl Engine {
     }
 
     pub fn file_bytes(&self, i: usize, m: usize) -> Option<(String, Vec<u8>)> {
-        let msg = self.data.contacts.get(i)?.messages.get(m)?;
-        let f = msg.file.as_ref().filter(|f| !msg.mine && f.complete())?;
-        match f.large {
-            Some(_) => Some((f.name.clone(), self.large_bytes(i, m)?)),
-            None => Some((f.name.clone(), f.data.clone()?)),
-        }
+        let (name, mut read) = self.document_read(i, m)?;
+        Some((name, std::mem::take(&mut *read.read()?)))
     }
 
     /// ADR-044: the bytes of received image `m` of contact `i`, to decode
     /// with `picture::decode` off the interface thread.
     pub fn image_bytes(&self, i: usize, m: usize) -> Result<Vec<u8>, String> {
+        self.image_read(i, m)?
+            .read()
+            .map(|mut bytes| std::mem::take(&mut *bytes))
+            .ok_or_else(|| "no image to show".into())
+    }
+
+    pub fn image_read(&self, i: usize, m: usize) -> Result<DocumentRead, String> {
         let msg = self.data.contacts.get(i).and_then(|c| c.messages.get(m));
         if !msg.is_some_and(|msg| !msg.mine && msg.file.as_ref().is_some_and(FileMsg::viewable)) {
             return Err("no image to show".into());
         }
-        Ok(self.file_bytes(i, m).ok_or("no image to show")?.1)
+        Ok(self.document_read(i, m).ok_or("no image to show")?.1)
     }
 
     /// The newest received file of contact `i` that waits to be saved.

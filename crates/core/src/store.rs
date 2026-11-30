@@ -44,6 +44,7 @@ impl KdfParams {
 
 /// An unlocked state file: its header and data key. Kept in memory while the
 /// app is unlocked so saving does not rerun Argon2. No `Debug`: holds the key.
+#[derive(Clone)]
 pub struct FileKey {
     header: Vec<u8>,
     dek: Zeroizing<Vec<u8>>,

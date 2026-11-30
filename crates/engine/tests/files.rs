@@ -172,7 +172,12 @@ async fn large_documents_go_only_when_asked_and_leave_nothing_behind() {
     .await;
 
     let doc: Vec<u8> = (0..1_200_000u32).map(|n| (n % 253) as u8).collect();
-    bob.send_file(0, "scan.pdf", doc.clone()).unwrap();
+    let staging = bob.prepare_large_file(0, "scan.pdf", doc.len()).unwrap();
+    assert!(bob.prepare_large_file(0, "again.pdf", doc.len()).is_err());
+    bob.tick(); // The relay may tick while the file is sealed off-lock.
+    assert_eq!(spooled(&dir, "bob"), 1);
+    bob.offer_large_file(0, staging.seal(doc.clone()).unwrap())
+        .unwrap();
     assert_eq!(spooled(&dir, "bob"), 1);
     pump(&mut alice, &mut bob, |a, _| a.unsaved_file(0).is_some()).await;
     let m = alice.unsaved_file(0).unwrap();
@@ -202,12 +207,13 @@ async fn large_documents_go_only_when_asked_and_leave_nothing_behind() {
             && sent(b).is_some_and(|f| !f.held())
     })
     .await;
-    assert_eq!(
-        alice.file_bytes(0, m).unwrap(),
-        ("scan.pdf".into(), doc.clone())
-    );
+    let (name, mut source) = alice.document_read(0, m).unwrap();
+    assert_eq!(name, "scan.pdf");
+    assert_eq!(source.read().unwrap().as_slice(), doc.as_slice());
+    assert!(source.still_current(&alice, 0, m));
     let saved = alice.save_file(0, m, &dir).unwrap();
     assert_eq!(std::fs::read(&saved).unwrap(), doc);
+    assert!(!source.still_current(&alice, 0, m));
     assert_eq!(alice.unsaved_file(0), None);
     pump(&mut alice, &mut bob, |_, _| {
         spooled(&dir, "alice") == 0 && spooled(&dir, "bob") == 0
@@ -284,6 +290,24 @@ async fn large_documents_go_only_when_asked_and_leave_nothing_behind() {
     // Over the new limit.
     let huge = vec![0; termchat_core::proto::MAX_LARGE_FILE_BYTES as usize + 1];
     assert!(bob.send_file(0, "huge.bin", huge).is_err());
+
+    // A failed seal, a deleted recipient and a wiped account leave no spool.
+    let pending = bob.prepare_large_file(0, "short.bin", doc.len()).unwrap();
+    assert!(pending.seal(Vec::new()).is_err());
+    assert_eq!(spooled(&dir, "bob"), 0);
+    let pending = alice
+        .prepare_large_file(0, "removed.bin", doc.len())
+        .unwrap();
+    let sealed = pending.seal(doc.clone()).unwrap();
+    alice.delete(0);
+    assert!(alice.offer_large_file(0, sealed).is_err());
+    assert_eq!(spooled(&dir, "alice"), 0);
+    let pending = bob.prepare_large_file(0, "wiped.bin", doc.len()).unwrap();
+    let sealed = pending.seal(doc).unwrap();
+    bob.finish_wipe("");
+    assert!(bob.offer_large_file(0, sealed).is_err());
+    assert_eq!(spooled(&dir, "bob"), 0);
+    assert!(!dir.join("bob").exists());
     std::fs::remove_dir_all(&dir).unwrap();
 }
 

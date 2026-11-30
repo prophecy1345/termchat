@@ -3,13 +3,13 @@
 //! Both sides keep the bytes in a spool file of sealed records, never in the
 //! state file. Between two people only: never in groups, never copied.
 
+use std::fs::{self, File};
 use std::io::{self, Read, Seek, SeekFrom, Write};
 
 use super::*;
 use crate::data::{Large, Seen};
 use termchat_core::proto::{
     LARGE_CHUNK, LARGE_FILES_LEVEL, LARGE_WINDOW, MAX_LARGE_FILE_BYTES, large_chunk_len,
-    large_chunks,
 };
 use termchat_core::{RECORD_OVERHEAD, open_record, seal_record};
 use zeroize::Zeroizing;
@@ -48,6 +48,118 @@ fn aad(id: u32, index: u16) -> [u8; 6] {
     a
 }
 
+pub struct PendingOffer {
+    offer: SealedOffer,
+    output: File,
+    key: FileKey,
+}
+
+pub struct SealedOffer {
+    contact: Ed25519Key,
+    file: FileMsg,
+    path: Option<Arc<PathBuf>>,
+}
+
+impl Drop for SealedOffer {
+    fn drop(&mut self) {
+        if let Some(path) = &self.path {
+            let _ = fs::remove_file(path.as_path());
+        }
+    }
+}
+
+impl PendingOffer {
+    /// Seals and syncs the private spool without access to the engine.
+    pub fn seal(self, bytes: Vec<u8>) -> Result<SealedOffer, String> {
+        let bytes = Zeroizing::new(bytes);
+        let Self {
+            mut output,
+            offer,
+            key,
+        } = self;
+        if bytes.len() != offer.file.size as usize {
+            return Err("document size changed".into());
+        }
+        let keep_error = |e: io::Error| format!("cannot keep the document: {e}");
+        for (index, part) in bytes.chunks(LARGE_CHUNK).enumerate() {
+            let index = u16::try_from(index).map_err(|_| "too many parts")?;
+            let record =
+                seal_record(&key, &aad(offer.file.id, index), part).map_err(|e| e.to_string())?;
+            output.write_all(&record).map_err(keep_error)?;
+        }
+        output.sync_all().map_err(keep_error)?;
+        Ok(offer)
+    }
+}
+
+pub struct DocumentRead(DocumentSource);
+
+enum DocumentSource {
+    Inline(Option<Zeroizing<Vec<u8>>>),
+    Spool {
+        path: PathBuf,
+        key: FileKey,
+        id: u32,
+        size: u32,
+        parts: u16,
+    },
+}
+
+impl DocumentRead {
+    /// Reads a completed spool sequentially. Each part must authenticate.
+    pub fn read(&mut self) -> Option<Zeroizing<Vec<u8>>> {
+        let (path, key, id, size, parts) = match &mut self.0 {
+            DocumentSource::Inline(bytes) => return bytes.take(),
+            DocumentSource::Spool {
+                path,
+                key,
+                id,
+                size,
+                parts,
+            } => (path, key, id, size, parts),
+        };
+        let mut file = File::open(path).ok()?;
+        let mut bytes = Zeroizing::new(Vec::with_capacity(*size as usize));
+        for part in 0..*parts {
+            bytes.extend_from_slice(&read_record(&mut file, key, *id, part, *size).ok()?);
+        }
+        (bytes.len() == *size as usize).then_some(bytes)
+    }
+
+    pub fn still_current(&self, e: &Engine, i: usize, m: usize) -> bool {
+        if e.gone {
+            return false;
+        }
+        let Some(file) = e.received_file(i, m) else {
+            return false;
+        };
+        match &self.0 {
+            DocumentSource::Inline(_) => file.data.is_some(),
+            DocumentSource::Spool { path, id, .. } => {
+                file.id == *id
+                    && file
+                        .large
+                        .as_ref()
+                        .is_some_and(|large| large.held && e.spool_path(&large.spool) == *path)
+            }
+        }
+    }
+}
+
+fn read_record(
+    file: &mut File,
+    key: &FileKey,
+    id: u32,
+    index: u16,
+    size: u32,
+) -> Result<Zeroizing<Vec<u8>>, String> {
+    let len = large_chunk_len(size, index).ok_or("no such part")? + RECORD_OVERHEAD;
+    let mut record = vec![0; len];
+    file.read_exact(&mut record)
+        .map_err(|e| format!("the document's copy is damaged: {e}"))?;
+    open_record(key, &aad(id, index), &record).map_err(|_| "the document's copy is damaged".into())
+}
+
 /// Adds what `budget` earned since it was last counted, up to `burst`.
 pub(super) fn refill(budget: &mut (f64, Instant), every: f64, burst: f64) {
     budget.0 = (budget.0 + budget.1.elapsed().as_secs_f64() / every).min(burst);
@@ -74,24 +186,24 @@ impl Engine {
 
     /// Spool files no message needs any more go.
     pub(super) fn sweep_spool(&self) {
-        data::sweep_spool(&self.path, &self.data.spool_names());
+        let mut keep = self.data.spool_names();
+        if let Some(path) = self.spooling.upgrade().as_deref()
+            && let Some(name) = path.file_name().and_then(std::ffi::OsStr::to_str)
+        {
+            keep.insert(name.into());
+        }
+        data::sweep_spool(&self.path, &keep);
     }
 
-    /// ADR-043: a document of more than 1 MiB to contact `i`, sealed into the
-    /// spool now and offered once a session is there.
-    pub(super) fn offer_file(&mut self, i: usize, name: &str, bytes: &[u8]) -> Result<(), String> {
+    fn large_target(&self, i: usize, size: u32) -> Result<Ed25519Key, String> {
+        let c = self.file_target(i)?;
         // Their answers reach our main device only.
         if !self.is_primary() {
             return Err("send documents over 1 MiB from your main device".into());
         }
-        let c = &self.data.contacts[i];
         if c.understands < LARGE_FILES_LEVEL {
             return Err("their app takes documents up to 1 MiB".into());
         }
-        let size = u32::try_from(bytes.len())
-            .ok()
-            .filter(|&n| n <= MAX_LARGE_FILE_BYTES)
-            .ok_or("documents are limited to 25 MiB")?;
         let mine = self
             .data
             .contacts
@@ -101,9 +213,29 @@ impl Engine {
             .filter_map(|m| m.file.as_ref())
             .filter(|f| f.large.as_ref().is_some_and(|l| l.held));
         let (count, spooled) = mine.fold((0, 0), |(n, b), f| (n + 1, b + f.size as usize));
-        if count >= MAX_OFFERS || spooled + bytes.len() > MAX_SPOOLED_MINE {
+        if count >= MAX_OFFERS || spooled + size as usize > MAX_SPOOLED_MINE {
             return Err("too many large documents waiting to be taken".into());
         }
+        Ok(c.key)
+    }
+
+    /// Reserves one spool file before the writer releases the engine lock.
+    pub fn prepare_large_file(
+        &mut self,
+        i: usize,
+        name: &str,
+        size: usize,
+    ) -> Result<PendingOffer, String> {
+        let size = u32::try_from(size)
+            .ok()
+            .filter(|&n| (proto::MAX_FILE_BYTES + 1..=MAX_LARGE_FILE_BYTES).contains(&n))
+            .ok_or("large documents must be over 1 MiB and at most 25 MiB")?;
+        let contact = self.large_target(i, size)?;
+        if self.spooling.strong_count() != 0 {
+            return Err("wait until the previous document is ready".into());
+        }
+        let name = name.trim();
+        proto::check_file_name(name).map_err(|_| "this file name cannot be sent")?;
         let mut spool = [0; 12];
         getrandom::fill(&mut spool).map_err(|e| e.to_string())?;
         let spool: String = spool.iter().map(|b| format!("{b:02x}")).collect();
@@ -113,20 +245,32 @@ impl Engine {
             ..Default::default()
         };
         let file = FileMsg::new(name, size, None, Some(large))?;
-        let id = file.id;
-        let mut sealed = Vec::with_capacity(bytes.len() + large_chunks(size) * RECORD_OVERHEAD);
-        for (index, part) in bytes.chunks(LARGE_CHUNK).enumerate() {
-            let index = u16::try_from(index).map_err(|_| "too many parts")?;
-            let record =
-                seal_record(&self.key, &aad(id, index), part).map_err(|e| e.to_string())?;
-            sealed.extend_from_slice(&record);
-        }
-        let path = self.spool_path(&spool);
-        data::create_private(&path, true)
-            .and_then(|mut f| f.write_all(&sealed).and_then(|()| f.sync_all()))
+        let path = Arc::new(self.spool_path(&spool));
+        let output = data::create_private(&path, true)
             .map_err(|e| format!("cannot keep the document: {e}"))?;
-        let msg = Msg::outgoing_file(file, self.data.contacts[i].expires_in);
-        self.data.contacts[i].messages.push(msg);
+        self.spooling = Arc::downgrade(&path);
+        Ok(PendingOffer {
+            offer: SealedOffer {
+                contact,
+                file,
+                path: Some(path),
+            },
+            output,
+            key: self.key.clone(),
+        })
+    }
+
+    pub fn offer_large_file(&mut self, i: usize, mut offer: SealedOffer) -> Result<(), String> {
+        if self.large_target(i, offer.file.size)? != offer.contact
+            || !offer
+                .path
+                .as_ref()
+                .is_some_and(|path| self.spooling.ptr_eq(&Arc::downgrade(path)))
+        {
+            return Err("this contact has changed".into());
+        }
+        offer.path = None;
+        self.queue_file(i, std::mem::take(&mut offer.file));
         Ok(())
     }
 
@@ -261,14 +405,10 @@ impl Engine {
         index: u16,
         size: u32,
     ) -> Result<Zeroizing<Vec<u8>>, String> {
-        let len = large_chunk_len(size, index).ok_or("no such part")? + RECORD_OVERHEAD;
-        let mut record = vec![0; len];
-        let mut file = std::fs::File::open(self.spool_path(spool)).map_err(|e| e.to_string())?;
+        let mut file = File::open(self.spool_path(spool)).map_err(|e| e.to_string())?;
         file.seek(SeekFrom::Start((usize::from(index) * RECORD) as u64))
-            .and_then(|_| file.read_exact(&mut record))
             .map_err(|e| format!("the document's copy is damaged: {e}"))?;
-        open_record(&self.key, &aad(id, index), &record)
-            .map_err(|_| "the document's copy is damaged".into())
+        read_record(&mut file, &self.key, id, index, size)
     }
 
     /// Ends transfer `m` of contact `i` for good; `tell`: the contact hears.
@@ -584,15 +724,25 @@ impl Engine {
         Ok(())
     }
 
-    /// Received document `m`, from the spool: whole and checked, or nothing.
-    pub(super) fn large_bytes(&self, i: usize, m: usize) -> Option<Vec<u8>> {
-        let f = self.data.contacts.get(i)?.messages.get(m)?.file.as_ref()?;
-        let l = f.large.as_ref().filter(|l| l.held && f.complete())?;
-        let mut out = Vec::with_capacity(f.size as usize);
-        for index in 0..f.done {
-            out.extend_from_slice(&self.read_part(&l.spool, f.id, index, f.size).ok()?);
-        }
-        (out.len() == f.size as usize).then_some(out)
+    fn received_file(&self, i: usize, m: usize) -> Option<&FileMsg> {
+        let msg = self.data.contacts.get(i)?.messages.get(m)?;
+        msg.file.as_ref().filter(|f| !msg.mine && f.complete())
+    }
+
+    pub fn document_read(&self, i: usize, m: usize) -> Option<(String, DocumentRead)> {
+        let f = self.received_file(i, m)?;
+        let source = match &f.large {
+            Some(l) if l.held => DocumentSource::Spool {
+                path: self.spool_path(&l.spool),
+                key: self.key.clone(),
+                id: f.id,
+                size: f.size,
+                parts: f.done,
+            },
+            Some(_) => return None,
+            None => DocumentSource::Inline(Some(Zeroizing::new(f.data.clone()?))),
+        };
+        Some((f.name.clone(), DocumentRead(source)))
     }
 
     /// Declines an offer, stops a transfer, or forgets a received document.

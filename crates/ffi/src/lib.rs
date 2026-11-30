@@ -697,6 +697,50 @@ impl Account {
         }
         Ok(f(&mut e, i))
     }
+
+    fn with_contact<T>(
+        &self,
+        index: u32,
+        fingerprint: &str,
+        f: impl FnOnce(&mut Engine, usize) -> std::result::Result<T, String>,
+    ) -> Result<T> {
+        Ok(self.with(index, |e, i| {
+            if termchat_core::fingerprint(&e.data.contacts[i].key) != fingerprint {
+                return Err(MOVED.into());
+            }
+            f(e, i)
+        })??)
+    }
+
+    fn read_file(
+        &self,
+        index: u32,
+        fingerprint: &str,
+        file: u32,
+        image: bool,
+    ) -> Result<Option<Vec<u8>>> {
+        let Some(mut read) = self.with_contact(index, fingerprint, |e, i| {
+            let Some(m) = e.file_row(i, file) else {
+                return Ok(None);
+            };
+            if image {
+                e.image_read(i, m).map(Some)
+            } else {
+                Ok(e.document_read(i, m).map(|(_, read)| read))
+            }
+        })?
+        else {
+            return Ok(None);
+        };
+        let Some(mut bytes) = read.read() else {
+            return Ok(None);
+        };
+        let current = self.with_contact(index, fingerprint, |e, i| {
+            Ok(e.file_row(i, file)
+                .is_some_and(|m| read.still_current(e, i, m)))
+        })?;
+        Ok(current.then(|| std::mem::take(&mut *bytes)))
+    }
 }
 
 /// ADR-032 amendment 1: the replies question `m` offers, while none of the
@@ -1500,20 +1544,22 @@ impl Account {
         name: String,
         bytes: Vec<u8>,
     ) -> Result<()> {
-        Ok(self.with(index, |e, i| {
-            match termchat_core::fingerprint(&e.data.contacts[i].key) == fingerprint {
-                true => e.send_file(i, &name, bytes),
-                false => Err(MOVED.into()),
-            }
-        })??)
+        if bytes.len() <= termchat_core::proto::MAX_FILE_BYTES as usize {
+            return self.with_contact(index, &fingerprint, |e, i| e.send_file(i, &name, bytes));
+        }
+        let pending = self.with_contact(index, &fingerprint, |e, i| {
+            e.prepare_large_file(i, &name, bytes.len())
+        })?;
+        let offer = pending.seal(bytes)?;
+        self.with_contact(index, &fingerprint, |e, i| e.offer_large_file(i, offer))
     }
 
     /// ADR-044: received image `file` (its id), decoded within limits. Call
     /// it off the main thread; the engine stays unlocked while it decodes.
-    pub fn view_image(&self, index: u32, file: u32) -> Result<Picture> {
-        let bytes = self.with(index, |e, i| {
-            e.image_bytes(i, e.file_row(i, file).ok_or_else(|| GONE.to_string())?)
-        })??;
+    pub fn view_image(&self, index: u32, fingerprint: String, file: u32) -> Result<Picture> {
+        let bytes = self
+            .read_file(index, &fingerprint, file, true)?
+            .ok_or_else(|| GONE.to_string())?;
         Ok(picture(&bytes)?)
     }
 
@@ -1619,20 +1665,23 @@ impl Account {
 
     /// The bytes of received document `file` (its id), for the system
     /// "Save as" dialog.
-    pub fn file_bytes(&self, index: u32, file: u32) -> Result<Option<Vec<u8>>> {
-        self.with(index, |e, i| {
-            let m = e.file_row(i, file)?;
-            e.file_bytes(i, m).map(|(_, b)| b)
-        })
+    pub fn file_bytes(
+        &self,
+        index: u32,
+        fingerprint: String,
+        file: u32,
+    ) -> Result<Option<Vec<u8>>> {
+        self.read_file(index, &fingerprint, file, false)
     }
 
     /// Forgets the bytes of received document `file` (its id), once saved
     /// or declined.
-    pub fn forget_file(&self, index: u32, file: u32) -> Result<()> {
-        self.with(index, |e, i| {
+    pub fn forget_file(&self, index: u32, fingerprint: String, file: u32) -> Result<()> {
+        self.with_contact(index, &fingerprint, |e, i| {
             if let Some(m) = e.file_row(i, file) {
                 e.discard_file(i, m);
             }
+            Ok(())
         })
     }
 

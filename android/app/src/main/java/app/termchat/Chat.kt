@@ -141,18 +141,21 @@ fun Chat(m: Model, index: UInt, ask: String? = null) {
     // above 1 MiB it is offered and goes when they ask.
     // Audit 2026-11-30 F8, G8: reading, encrypting and keeping it, all off
     // the main thread; a call on `a` after a lock fails, it does not crash.
+    var attachmentRecipient by rememberSaveable { mutableStateOf<String?>(null) }
     val attach = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        val recipient = attachmentRecipient ?: return@rememberLauncherForActivityResult
+        attachmentRecipient = null
         uri ?: return@rememberLauncherForActivityResult
-        m.slow({ readDocument(context, uri).let { (name, bytes) -> a.sendFile(index, c.fingerprint, name, bytes) } }) { r ->
+        m.slow({ readDocument(context, uri).let { (name, bytes) -> a.sendFile(index, recipient, name, bytes) } }) { r ->
             r.onSuccess { m.note = "" }.onFailure { m.note = it.message ?: "$it" }
             m.changed()
         }
     }
     // The received document being saved, by its id (rows move as messages expire):
     // its bytes go where the user picked, then are forgotten.
-    var saving by remember { mutableStateOf<UInt?>(null) }
+    var saving by remember(c.fingerprint) { mutableStateOf<UInt?>(null) }
     // ADR-044: the received image open in the viewer, by its id.
-    var viewing by remember { mutableStateOf<UInt?>(null) }
+    var viewing by remember(c.fingerprint) { mutableStateOf<UInt?>(null) }
     // ADR-046 amendment 1: which notes Notes shows.
     var noteFilter by rememberSaveable { mutableStateOf("all") }
     val save = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { uri ->
@@ -160,8 +163,8 @@ fun Chat(m: Model, index: UInt, ask: String? = null) {
         saving = null
         uri ?: return@rememberLauncherForActivityResult
         m.slow({
-            writeDocument(context, uri, a.fileBytes(index, msg) ?: error("this file is gone")).getOrThrow()
-            a.forgetFile(index, msg)
+            writeDocument(context, uri, a.fileBytes(index, c.fingerprint, msg) ?: error("this file is gone")).getOrThrow()
+            a.forgetFile(index, c.fingerprint, msg)
         }) { r ->
             r.onSuccess { m.note = "Saved. termchat never opens files; check it before you do." }
                 .onFailure { m.note = it.message ?: "$it" }
@@ -173,7 +176,7 @@ fun Chat(m: Model, index: UInt, ask: String? = null) {
         val name = messages.firstOrNull { !it.mine && it.fileId == at }?.fileName ?: "image"
         ImageViewer(
             name,
-            load = { a.viewImage(index, at) },
+            load = { a.viewImage(index, c.fingerprint, at) },
             onSave = { viewing = null; saving = at; save.launch(name) },
             onClose = { viewing = null },
         )
@@ -261,7 +264,7 @@ fun Chat(m: Model, index: UInt, ask: String? = null) {
                         saving = id
                         save.launch(msg.fileName ?: "file")
                     } else {
-                        runCatching { a.forgetFile(index, id) }
+                        runCatching { a.forgetFile(index, c.fingerprint, id) }
                         m.changed()
                     }
                 }
@@ -364,7 +367,10 @@ fun Chat(m: Model, index: UInt, ask: String? = null) {
             }
             Box(
                 Modifier.size(48.dp).border(1.dp, Tc.line, corner)
-                    .clickable(enabled = !closed && !c.request) { attach.launch(arrayOf("*/*")) },
+                    .clickable(enabled = !closed && !c.request) {
+                        attachmentRecipient = c.fingerprint
+                        attach.launch(arrayOf("*/*"))
+                    },
                 contentAlignment = Alignment.Center,
             ) { Paperclip(if (closed || c.request) Tc.line else Tc.dim) }
             Field(
