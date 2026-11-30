@@ -1,0 +1,1 @@
+Large documents go several times faster over Tor and to a far relay: several parts are on their way at once instead of one.

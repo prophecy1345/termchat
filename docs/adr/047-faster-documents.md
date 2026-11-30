@@ -50,7 +50,7 @@ What actually protects a queue from flooding is the queue quota (10 MiB, 1000 en
 
 ## Note (2026-11-25, audit finding 10)
 
-The client keeps one frame in flight per queue and sends the next once the relay has taken it, so a refused part never lets a later one overtake it. The pace is therefore also bounded by the round trip to the relay: about 5 parts a second at 200 ms, so 25 MiB takes about 80 s there, and longer over Tor. The times above assume a relay less than about 100 ms away. Several frames in flight would need parts to be re-ordered after a refusal; not done.
+The client keeps one frame in flight per queue and sends the next once the relay has taken it, so a refused part never lets a later one overtake it. The pace is therefore also bounded by the round trip to the relay: about 5 parts a second at 200 ms, so 25 MiB takes about 80 s there, and longer over Tor. The times above assume a relay less than about 100 ms away. Several frames in flight would need parts to be re-ordered after a refusal; not done. Done since 0.49.0 the other way round: the relay keeps the order ([ADR-054](054-frames-in-flight.md)).
 
 ## Amendment of 2026-11-28: the receiver saves once a second
 

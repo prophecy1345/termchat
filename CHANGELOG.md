@@ -3,6 +3,12 @@
 Shown inside termchat.app: Ctrl+P, n in the terminal, Settings → What's new in
 the desktop app.
 
+## 0.49.0
+
+- Documents: large files go several times faster over Tor and to a far
+  relay. Several parts are now on their way at once instead of one
+  (ADR-054); the relay keeps them in order. Needs the relay at 0.49.0.
+
 ## 0.48.3
 
 - Android: chats stay responsive while the app prepares or opens a large
