@@ -1,1 +1,1 @@
-Chats stay responsive while TermChat sends, saves or previews large attachments. A pending attachment send stops if its recipient is removed or the account is wiped.
+Chats stay responsive while termchat.app sends, saves or previews large attachments. A pending attachment send stops if its recipient is removed or the account is wiped.

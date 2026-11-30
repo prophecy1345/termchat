@@ -1,0 +1,43 @@
+# SPDX-License-Identifier: 0BSD
+pkgname=termchat-app-bin
+pkgver=0.48.3
+pkgrel=1
+pkgdesc='End-to-end encrypted messenger for the terminal and desktop'
+arch=('x86_64' 'aarch64')
+url='https://termchat.app'
+license=('AGPL-3.0-or-later' 'BSD-2-Clause' 'BSD-3-Clause' 'GPL-3.0-only' 'MIT' 'Bitstream-Vera')
+# The GUI loads its window-system libraries at runtime and needs a system font.
+depends=('glibc' 'libgl' 'fontconfig' 'ttf-font' 'wayland' 'libxkbcommon' 'libxkbcommon-x11'
+         'libx11' 'libxcursor' 'libxi' 'libxrandr' 'hicolor-icon-theme')
+optdepends=('libnotify: desktop notifications'
+            'xdg-desktop-portal: desktop file dialogs with a portal backend')
+options=('!strip' '!debug')
+_release="https://github.com/prophecy1345/termchat/releases/download/v${pkgver}"
+source_x86_64=("${_release}/termchat-v${pkgver}-x86_64-unknown-linux-musl.tar.gz"
+               "${_release}/termchat-gui-v${pkgver}-x86_64-unknown-linux-gnu.tar.gz")
+sha256sums_x86_64=('4c3ce87255eb75a894ad7e0bb4c589a50338ba224d97e15f4f9a1f70018e5a88'
+                  '531241baf8c154eb290215db1301ec4d37c79459671f432abc1492cc6f6d3e39')
+source_aarch64=("${_release}/termchat-v${pkgver}-aarch64-unknown-linux-musl.tar.gz"
+                "${_release}/termchat-gui-v${pkgver}-aarch64-unknown-linux-gnu.tar.gz")
+sha256sums_aarch64=('98a8e1151cd153a5eb8172f87cbeed9245292306d806bdf5a34e8eade0443baf'
+                   '4a3dd39d01eb4d3b6649d110996a3643b6f517cd302f0cfda95d7bd8393669ce')
+
+package() {
+  local cli="${srcdir}/termchat-v${pkgver}-${CARCH}-unknown-linux-musl"
+  local gui="${srcdir}/termchat-gui-v${pkgver}-${CARCH}-unknown-linux-gnu"
+  local libdir="${pkgdir}/usr/lib/termchat-app"
+  local desktop="${pkgdir}/usr/share/applications/termchat.desktop"
+
+  # The clients look for lyrebird beside their executable.
+  install -Dm755 -t "$libdir" "$cli/termchat" "$gui/termchat-gui" "$gui/lyrebird"
+  install -dm755 "${pkgdir}/usr/bin"
+  ln -s ../lib/termchat-app/termchat "${pkgdir}/usr/bin/termchat-app"
+  ln -s ../lib/termchat-app/termchat-gui "${pkgdir}/usr/bin/termchat-app-gui"
+
+  install -Dm644 "$gui/termchat.desktop" "$desktop"
+  sed -i 's/^Exec=termchat-gui$/Exec=termchat-app-gui/' "$desktop"
+  install -Dm644 "$gui/termchat.png" \
+    "${pkgdir}/usr/share/icons/hicolor/512x512/apps/termchat.png"
+  install -Dm644 -t "${pkgdir}/usr/share/licenses/${pkgname}" \
+    "$gui/LICENSE" "$gui/LICENSE.Hack.txt" "$gui/LICENSE.lyrebird" "$gui/LICENSE-GPL3.lyrebird.txt"
+}
