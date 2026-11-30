@@ -19,6 +19,7 @@ description: "What to do when termchat.app is stuck connecting, says wrong passw
 | The layout looks broken | Make the window larger, at least 80×24, and use a font with box-drawing characters. In an old terminal without true colour pick the `terminal` theme. |
 | Selecting text with the mouse does not work | Hold **Shift** while dragging, or turn the mouse off in settings → interface. |
 | No sound | macOS plays a system sound; Linux needs `canberra-gtk-play` or `paplay`; otherwise the terminal bell is used, which your terminal may mute. |
+| "the relay is busy and could not add them to the group" | The relay limits how many queues one address makes, and everyone on Tor shares one budget. None of their devices got the invite; invite them again later. |
 | `termchat add` from a script ends with code 4 | The request goes with the next command; run any command again, or `termchat contacts`. |
 
 Something else? Open an issue at [github.com/prophecy1345/termchat/issues](https://github.com/prophecy1345/termchat/issues); for a question or an idea, start a thread in [Discussions](https://github.com/prophecy1345/termchat/discussions). Both are public: never paste your password, backup or invite there, and report a vulnerability privately as [SECURITY.md](https://github.com/prophecy1345/termchat/blob/main/SECURITY.md) says.

@@ -19,6 +19,7 @@ English version: [trouble.md](trouble.md).
 | Экран выглядит сломанным | Увеличьте окно хотя бы до 80×24 и выберите шрифт с символами рамок. В старом терминале без true color выберите тему `terminal`. |
 | Не выделяется текст мышью | Держите **Shift**, пока тянете, или выключите мышь в настройках → interface. |
 | Нет звука | macOS играет системный звук; в Linux нужен `canberra-gtk-play` или `paplay`; иначе звучит звонок терминала, который ваш терминал может глушить. |
+| «the relay is busy and could not add them to the group» | Relay ограничивает число очередей с одного адреса, а все, кто через Tor, делят один бюджет. Приглашение не получило ни одно их устройство; пригласите их позже ещё раз. |
 | `termchat add` из скрипта завершился с кодом 4 | Запрос уйдёт со следующей командой; запустите любую, например `termchat contacts`. |
 
 Что-то другое? Откройте issue на [github.com/prophecy1345/termchat/issues](https://github.com/prophecy1345/termchat/issues); вопрос или идею обсудите в [Discussions](https://github.com/prophecy1345/termchat/discussions). Оба места публичные: никогда не вставляйте туда пароль, копию или приглашение, а об уязвимости сообщайте приватно, как написано в [SECURITY.md](https://github.com/prophecy1345/termchat/blob/main/SECURITY.md).
