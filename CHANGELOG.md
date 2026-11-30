@@ -3,6 +3,19 @@
 Shown inside termchat.app: Ctrl+P, n in the terminal, Settings → What's new in
 the desktop app.
 
+## 0.45.0
+
+- Relay: `termchat-relay --metrics-listen 127.0.0.1:9464` serves relay-wide
+  numbers for Prometheus: connections, queues online, bytes waiting, envelopes
+  accepted and errors by code (ADR-052). Off by default, loopback only, no
+  queue IDs or addresses. The self-host guide says how to scrape it and why
+  to keep the data briefly.
+- Groups: an invite reaches all of a person's devices or none. When the relay
+  refuses a reader for one of them, the invite waits for nobody: you are told,
+  and you can invite them again. Before, a refused reader left them "invited"
+  for good with no invite sent.
+- Terminal: "delete for both" works in groups again.
+
 ## 0.44.0
 
 - Terminal: `termchat ask-secret alice "staging DB password?"` asks a

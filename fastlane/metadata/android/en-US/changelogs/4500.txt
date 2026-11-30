@@ -1,0 +1,1 @@
+Group invites now reach all of a person's devices or none, and can be sent again if the relay was busy. Fixes in groups.
