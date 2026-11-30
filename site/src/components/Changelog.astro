@@ -13,6 +13,8 @@ const { lang, page = 1 } = Astro.props;
 const all = await releases();
 const pages = Math.ceil(all.length / PER_PAGE.changelog);
 const list = all.slice((page - 1) * PER_PAGE.changelog, page * PER_PAGE.changelog);
+const root = lang === "en" ? "/changelog/" : "/ru/changelog/";
+
 const t =
   lang === "en"
     ? {
@@ -34,6 +36,10 @@ const t =
         locale: "ru-RU",
       };
 const url = (path: string) => import.meta.env.BASE_URL.replace(/\/$/, "") + path;
+// Links from before pages: `/changelog/#v0.30.0` finds the page that holds it.
+const where = Object.fromEntries(
+  all.slice(PER_PAGE.changelog).map((r, i) => [`v${r.version}`, url(pagePath(root, Math.floor(i / PER_PAGE.changelog) + 2))]),
+);
 const day = (d: Date) => d.toLocaleDateString(t.locale, { day: "numeric", month: "long", year: "numeric", timeZone: "UTC" });
 ---
 
@@ -48,5 +54,14 @@ const day = (d: Date) => d.toLocaleDateString(t.locale, { day: "numeric", month:
       </article>
     ))}
   </div>
-  <Pager lang={lang} root={lang === "en" ? "/changelog/" : "/ru/changelog/"} page={page} pages={pages} />
+  <Pager lang={lang} root={root} page={page} pages={pages} />
+  {page === 1 && pages > 1 && <div id="moved" hidden data-where={JSON.stringify(where)} />}
 </Doc>
+
+<script>
+  // The CSP allows no inline script, so the map travels in a data attribute.
+  const moved = document.getElementById("moved");
+  const id = decodeURIComponent(location.hash.slice(1));
+  const to: string | undefined = moved ? JSON.parse(moved.dataset.where ?? "{}")[id] : undefined;
+  if (to && !document.getElementById(id)) location.replace(`${to}#${id}`);
+</script>
