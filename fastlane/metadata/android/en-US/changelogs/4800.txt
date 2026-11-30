@@ -1,0 +1,1 @@
+Incoming messages are saved together, easier on battery and storage. Saving and sending large documents no longer freezes the app. Secret answers are never kept.

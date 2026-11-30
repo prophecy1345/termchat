@@ -3,6 +3,25 @@
 Shown inside termchat.app: Ctrl+P, n in the terminal, Settings → What's new in
 the desktop app.
 
+## 0.48.0
+
+- Battery and storage: incoming messages are saved together, about once a
+  second, instead of the whole state after each one (ADR-053). A burst of
+  messages no longer writes the phone's storage over and over. After a
+  crash, up to a second of messages arrives again.
+- Secrets: a secret answer kept by an earlier version loses its value when
+  the app opens, and a secret answer to a contact on a very old app is not
+  copied to your other devices either (ADR-051).
+- Documents: a lost last acknowledgement is resent even after the history
+  was cleared, or in a chat without history.
+- Android: saving and sending large documents no longer freezes the app,
+  a tap in the Share dialog sends once, and a newer share replaces a
+  slower earlier one.
+- Fixes: a message cancelled while the disk was full stays planned and
+  you are told; a backup save never removes another file beside it.
+- Relay: a group message with no member queue is refused; an upgrade an
+  older relay left halfway finishes; cleanup goes in small steps.
+
 ## 0.47.0
 
 - Documents: when the app stopped right after a large document arrived,
