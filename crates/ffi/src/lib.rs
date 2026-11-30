@@ -92,6 +92,9 @@ fn member_key(e: &Engine, g: usize, fingerprint: &str) -> std::result::Result<[u
         .ok_or_else(|| String::from("not in this group"))
 }
 
+/// A chat or group that moved while a document waited to go.
+const MOVED: &str = "the chat changed meanwhile: send it again";
+
 fn hex(key: &[u8; 32]) -> String {
     key.iter().map(|b| format!("{b:02x}")).collect()
 }
@@ -300,6 +303,8 @@ pub struct ReactionCount {
 #[derive(uniffi::Record)]
 pub struct GroupView {
     pub index: u32,
+    /// Stable while indices move: a call made later names the group by it.
+    pub id: String,
     pub name: String,
     pub members: u32,
     pub unread: u32,
@@ -1091,6 +1096,7 @@ impl Account {
             .enumerate()
             .map(|(g, x)| GroupView {
                 index: g as u32,
+                id: x.id.iter().map(|b| format!("{b:02x}")).collect(),
                 name: engine::clean(x.name()),
                 members: x.members().len() as u32,
                 unread: u32::try_from(x.unread).unwrap_or(u32::MAX),
@@ -1195,8 +1201,26 @@ impl Account {
     }
 
     /// Queues a document of at most 1 MiB into a group (ADR-027 amendment).
-    pub fn send_group_file(&self, group: u32, name: String, bytes: Vec<u8>) -> Result<()> {
-        Ok(self.with_group(group, |e, g| e.send_group_file(g, &name, bytes))??)
+    /// `id`: the group's `GroupView::id` when the send began; a group that
+    /// moved to another index meanwhile is refused, never another one hit.
+    pub fn send_group_file(
+        &self,
+        group: u32,
+        id: String,
+        name: String,
+        bytes: Vec<u8>,
+    ) -> Result<()> {
+        Ok(self.with_group(group, |e, g| {
+            let now: String = e.data.groups[g]
+                .id
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect();
+            match now == id {
+                true => e.send_group_file(g, &name, bytes),
+                false => Err(MOVED.into()),
+            }
+        })??)
     }
 
     /// ADR-044: received group image `file` (its id), decoded within limits.
@@ -1467,8 +1491,21 @@ impl Account {
 
     /// Queues a document: up to 1 MiB it goes at once (ADR-017), up to
     /// 25 MiB it is offered and goes when they ask (ADR-043).
-    pub fn send_file(&self, index: u32, name: String, bytes: Vec<u8>) -> Result<()> {
-        Ok(self.with(index, |e, i| e.send_file(i, &name, bytes))??)
+    /// `fingerprint`: the contact's when the send began (it may run in the
+    /// background); a chat that moved meanwhile is refused (audit 2026-11-30d).
+    pub fn send_file(
+        &self,
+        index: u32,
+        fingerprint: String,
+        name: String,
+        bytes: Vec<u8>,
+    ) -> Result<()> {
+        Ok(self.with(index, |e, i| {
+            match termchat_core::fingerprint(&e.data.contacts[i].key) == fingerprint {
+                true => e.send_file(i, &name, bytes),
+                false => Err(MOVED.into()),
+            }
+        })??)
     }
 
     /// ADR-044: received image `file` (its id), decoded within limits. Call

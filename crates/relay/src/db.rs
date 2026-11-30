@@ -533,8 +533,14 @@ impl Db {
         let free =
             |c: &Connection| c.query_row("PRAGMA freelist_count", [], |r| r.get::<_, i64>(0));
         let before = free(&self.conn)?;
-        self.conn
-            .execute_batch(&format!("PRAGMA incremental_vacuum({pages});"))?;
+        // Each row read frees one page: read them all (audit 2026-11-30d, 7).
+        let mut stmt = self
+            .conn
+            .prepare(&format!("PRAGMA incremental_vacuum({pages})"))?;
+        let mut rows = stmt.query([])?;
+        while rows.next()?.is_some() {}
+        drop(rows);
+        drop(stmt);
         let after = free(&self.conn)?;
         Ok(after > 0 && after < before)
     }
@@ -598,6 +604,34 @@ mod tests {
         for ext in ["", "-wal", "-shm"] {
             let _ = std::fs::remove_file(format!("{}{ext}", path.display()));
         }
+    }
+
+    /// Audit 2026-11-30d, finding 7: one call gives back many pages, not one.
+    #[test]
+    fn a_vacuum_step_frees_many_pages() {
+        let path =
+            std::env::temp_dir().join(format!("termchat-relay-vac-{}.db", std::process::id()));
+        remove(&path);
+        let mut db = Db::open(Some(&path)).unwrap();
+        db.create(&[1; 16], &[101; 16], &[1; 32], 0, None).unwrap();
+        let big = Envelope {
+            body: vec![7; 60_000],
+            ..env()
+        };
+        for _ in 0..100 {
+            db.enqueue(&[1; 16], &big, 0).unwrap();
+        }
+        db.delete(&[1; 16]).unwrap();
+        let free = |db: &Db| -> i64 {
+            db.conn
+                .query_row("PRAGMA freelist_count", [], |r| r.get(0))
+                .unwrap()
+        };
+        let before = free(&db);
+        assert!(before > 600, "{before}");
+        db.vacuum_some(500).unwrap();
+        assert_eq!(free(&db), before - 500);
+        remove(&path);
     }
 
     #[test]

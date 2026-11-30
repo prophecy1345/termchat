@@ -41,8 +41,6 @@ class MainActivity : ComponentActivity() {
         takeShare(intent)
     }
 
-    private var shareJob: kotlinx.coroutines.Job? = null
-
     /** Text or one file from another app's share sheet; nothing is sent until a chat is picked. */
     private fun takeShare(intent: Intent?) {
         if (intent?.action != Intent.ACTION_SEND) return
@@ -51,16 +49,18 @@ class MainActivity : ComponentActivity() {
         val uri = intent.getParcelableExtra<android.net.Uri>(Intent.EXTRA_STREAM)
         // Handled once: a rotation must not bring the same share back.
         intent.action = null
-        // Audit G7: the latest share wins; a slower earlier one is dropped.
-        shareJob?.cancel()
+        // Audit G7: the latest share wins, in any activity of the app; a
+        // slower earlier one is dropped (`shareSeq` lives in the shared model).
+        val seq = ++model.shareSeq
         if (uri == null) {
             model.share = text?.let { Share(it, null, null) }
             return
         }
         // Audit 2026-11-30 F8: a cloud provider may take long; not on the main thread.
-        shareJob = lifecycleScope.launch {
-            withContext(Dispatchers.IO) { runCatching { readDocument(this@MainActivity, uri) } }
-                .onSuccess { (name, bytes) -> model.share = Share(null, name, bytes) }
+        lifecycleScope.launch {
+            val read = withContext(Dispatchers.IO) { runCatching { readDocument(this@MainActivity, uri) } }
+            if (seq != model.shareSeq) return@launch
+            read.onSuccess { (name, bytes) -> model.share = Share(null, name, bytes) }
                 .onFailure { model.note = it.message ?: "this file cannot be shared" }
         }
     }

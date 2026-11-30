@@ -341,6 +341,8 @@ pub struct Engine {
     observing: bool,
     /// Saves of the state so far (ADR-053 tests count them).
     pub saves: u64,
+    /// The last save, for the pace of `tick` (ADR-053).
+    saved_at: Instant,
     /// Tests: every save fails, as on a full disk.
     #[cfg(test)]
     broken_disk: bool,
@@ -883,6 +885,7 @@ impl Engine {
             acks_out: BTreeMap::new(),
             observing: false,
             saves: 0,
+            saved_at: Instant::now(),
             #[cfg(test)]
             broken_disk: false,
             heartbeat: None,
@@ -1509,7 +1512,10 @@ impl Engine {
             .and_then(|bytes| data::write_atomic(&self.path, &bytes).map_err(|e| e.to_string()));
         match &saved {
             Err(e) => self.note(format!("SAVE FAILED: {e}")),
-            Ok(()) => self.saves += 1,
+            Ok(()) => {
+                self.saves += 1;
+                self.saved_at = Instant::now();
+            }
         }
         saved.is_ok()
     }
@@ -2282,8 +2288,9 @@ impl Engine {
     }
 
     /// Acks the deliveries held back until a save: by a failed save, or
-    /// document parts saved together (ADR-047 amendment of 2026-11-28).
-    fn ack_saved(&mut self) {
+    /// saved together (ADR-047 amendment of 2026-11-28, ADR-053). Now, at
+    /// once: a one-shot command calls it before it exits.
+    pub fn ack_saved(&mut self) {
         if self.unsaved.is_empty() || !self.persist() {
             return;
         }
@@ -2862,7 +2869,11 @@ impl Engine {
     /// Timers: disappearing messages, the rotated-out fallback key, a wipe
     /// waiting for the relay. Call about once a second.
     pub fn tick(&mut self) {
-        self.ack_saved();
+        // ADR-053: at most a save a second for what came in, however often
+        // the caller ticks (audit 2026-11-30d, finding 6).
+        if self.saved_at.elapsed() >= Duration::from_secs(1) {
+            self.ack_saved();
+        }
         self.retry_group_moves();
         self.retire_old_queues();
         self.hurry_open_links();

@@ -318,39 +318,59 @@ fn large(e: &mut Engine, i: usize, mine: bool) -> &mut termchat_engine::data::La
         .unwrap()
 }
 
-/// ADR-053: a burst of texts costs a few saves, not one each; a stop
-/// before the save loses nothing and shows each text once.
+/// ADR-053: a backlog of texts costs a few saves, not one each, even when
+/// the caller ticks after every event (audit 2026-11-30d, finding 6); a
+/// stop before the save loses nothing and shows each text once.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_burst_of_texts_is_saved_together() {
+    const N: usize = 12;
     let (mut e, dir) = world("burst").await;
     befriend(&mut e, ALICE, BOB).await;
     let (ka, kb) = (e[ALICE].me(), e[BOB].me());
     let to_bob = e[ALICE].index(&kb).unwrap();
-    for n in 0..50 {
+    for n in 0..N {
         e[ALICE].send(to_bob, &format!("burst {n}")).unwrap();
     }
-    let all = |x: &Engine| (0..50).all(|n| has(x, &ka, &format!("burst {n}")));
-    // Bob takes them in without the timer that saves (`tick`).
-    let before = e[BOB].saves;
-    let deadline = Instant::now() + Duration::from_secs(40);
-    while !all(&e[BOB]) {
+    // The relay paces a queue to about a text a second: let them all in
+    // while Bob does not read, so they wait for him together.
+    let sent = |x: &Engine| {
+        x.data.contacts[to_bob]
+            .messages
+            .iter()
+            .filter(|m| {
+                m.text.starts_with("burst ") && m.status == termchat_engine::data::Status::Sent
+            })
+            .count()
+            == N
+    };
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while !sent(&e[ALICE]) {
         assert!(Instant::now() < deadline, "timed out");
         while let Ok(ev) = e[ALICE].events.try_recv() {
             e[ALICE].on_relay(ev);
         }
         e[ALICE].tick();
-        while let Ok(ev) = e[BOB].events.try_recv() {
-            e[BOB].on_relay(ev);
-        }
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
+    let all = |x: &Engine| (0..N).all(|n| has(x, &ka, &format!("burst {n}")));
+    // As the CLI's loop does: one event, then `tick`.
+    let before = e[BOB].saves;
+    let deadline = Instant::now() + Duration::from_secs(40);
+    while !all(&e[BOB]) {
+        assert!(Instant::now() < deadline, "timed out");
+        match e[BOB].events.try_recv() {
+            Ok(ev) => e[BOB].on_relay(ev),
+            Err(_) => tokio::time::sleep(Duration::from_millis(20)).await,
+        }
+        e[BOB].tick();
+    }
     let saves = e[BOB].saves - before;
-    assert!(saves < 10, "{saves} saves for 50 texts");
+    assert!(saves <= 3, "{saves} saves for {N} texts");
     // Stopped before the save: from disk, the relay brings them again.
     e[BOB] = unlock(&state(&dir, "bob"));
     pump(&mut e, |e| all(&e[BOB])).await;
     let from_alice = e[BOB].index(&ka).unwrap();
-    for n in 0..50 {
+    for n in 0..N {
         let text = format!("burst {n}");
         let count = e[BOB].data.contacts[from_alice]
             .messages

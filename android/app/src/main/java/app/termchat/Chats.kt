@@ -259,7 +259,8 @@ internal fun ShareTo(m: Model) {
     val what = share.name?.let { "$it (${sizeText((share.bytes?.size ?: 0).toUInt())})" }
         ?: "Text, ${share.text?.length ?: 0} characters"
     fun done(note: String, screen: Screen) {
-        m.share = null
+        // A newer share that came while this one went stays (audit 2026-11-30d, 4).
+        if (m.share === share) m.share = null
         m.note = note
         m.screen = screen
         m.changed()
@@ -279,7 +280,7 @@ internal fun ShareTo(m: Model) {
                     Row(Modifier.fillMaxWidth().clickable(enabled = !m.busy) {
                         // Audit G8: encrypting up to 25 MiB is off the main thread.
                         m.slow({
-                            if (share.bytes != null) a.sendFile(c.index, share.name ?: "file", share.bytes) else a.setDraft(c.index, share.text ?: "")
+                            if (share.bytes != null) a.sendFile(c.index, c.fingerprint, share.name ?: "file", share.bytes) else a.setDraft(c.index, share.text ?: "")
                         }) { r ->
                             r.onSuccess { done(if (share.bytes != null) "Sent ${share.name}" else "", Screen.Chat(c.index)) }
                                 .onFailure { done(it.message ?: "$it", Screen.Chats) }
@@ -292,7 +293,7 @@ internal fun ShareTo(m: Model) {
                 groups.forEach { g ->
                     Row(Modifier.fillMaxWidth().clickable(enabled = !m.busy) {
                         m.slow({
-                            if (share.bytes != null) a.sendGroupFile(g.index, share.name ?: "file", share.bytes) else a.setGroupDraft(g.index, share.text ?: "")
+                            if (share.bytes != null) a.sendGroupFile(g.index, g.id, share.name ?: "file", share.bytes) else a.setGroupDraft(g.index, share.text ?: "")
                         }) { r ->
                             r.onSuccess { done(if (share.bytes != null) "Sent ${share.name}" else "", Screen.Group(g.index)) }
                                 .onFailure { done(it.message ?: "$it", Screen.Chats) }

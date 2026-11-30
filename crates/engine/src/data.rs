@@ -816,6 +816,10 @@ pub struct Large {
     /// from here (audit 2026-11-25, finding 4).
     #[serde(default)]
     pub accepted: u16,
+    /// 0.47 only: a final `FileAck` still due; moved to `Contact::acks_due`
+    /// on load, never written again.
+    #[serde(default, skip_serializing)]
+    pub ack_due: bool,
     /// The spool file's name, random hex.
     pub spool: String,
 }
@@ -1247,6 +1251,22 @@ impl Data {
             data.levels_handed = true;
             data.contacts.iter_mut().for_each(|c| c.handed = false);
         }
+        // 0.47 kept a due final `FileAck` in the message (audit 2026-11-30d, 2).
+        for c in &mut data.contacts {
+            let due: Vec<_> = c
+                .messages
+                .iter_mut()
+                .filter(|m| !m.mine)
+                .filter_map(|m| {
+                    let at = m.at;
+                    let f = m.file.as_mut()?;
+                    let l = f.large.as_mut().filter(|l| l.ack_due)?;
+                    l.ack_due = false;
+                    Some((f.id, f.done, at))
+                })
+                .collect();
+            c.acks_due.extend(due);
+        }
         // 0.36-0.39 saved what waited to go later even in a chat without history.
         for c in data.contacts.iter_mut().filter(|c| c.no_history) {
             c.later.clear();
@@ -1317,21 +1337,20 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
     Ok(())
 }
 
-/// `backup.tc.<16 hex>.tmp`: never a name the user's own files have.
+/// `.tc-<16 hex>.tmp` beside `path`: never a name the user's own files
+/// have, and short, so any name the folder takes has room for it
+/// (audit 2026-11-30d, finding 8).
 fn tmp_of(path: &Path, n: u64) -> PathBuf {
-    let mut name = path.as_os_str().to_owned();
-    name.push(format!(".{n:016x}.tmp"));
-    name.into()
+    path.with_file_name(format!(".tc-{n:016x}.tmp"))
 }
 
-/// Temp files of `write_atomic` for `path` a crash left behind.
+/// Temp files of `write_atomic` a crash left beside `path`.
 fn tmps_of(path: &Path) -> Vec<PathBuf> {
-    let (Some(dir), Some(name)) = (path.parent(), path.file_name()) else {
+    let Some(dir) = path.parent() else {
         return Vec::new();
     };
-    let prefix = format!("{}.", name.to_string_lossy());
     let ours = |n: &str| {
-        n.strip_prefix(&prefix)
+        n.strip_prefix(".tc-")
             .and_then(|r| r.strip_suffix(".tmp"))
             .is_some_and(|hex| hex.len() == 16 && hex.bytes().all(|b| b.is_ascii_hexdigit()))
     };
@@ -1748,9 +1767,18 @@ pub fn wipe(path: &Path) -> io::Result<()> {
 }
 
 fn shred(p: &Path) -> io::Result<()> {
-    let Ok(len) = fs::metadata(p).map(|m| m.len()) else {
+    // Not followed: a link goes itself, its target is never overwritten
+    // (audit 2026-11-30d, finding 3).
+    let Ok(meta) = fs::symlink_metadata(p) else {
         return Ok(());
     };
+    if meta.file_type().is_symlink() {
+        return fs::remove_file(p);
+    }
+    if !meta.is_file() {
+        return Ok(());
+    }
+    let len = meta.len();
     let mut noise = vec![0u8; usize::try_from(len).unwrap_or(0)];
     getrandom::fill(&mut noise).map_err(|e| io::Error::other(e.to_string()))?;
     let mut file = OpenOptions::new().write(true).open(p)?;
@@ -1921,6 +1949,10 @@ mod tests {
             assert_eq!(fs::read(t).unwrap(), b"theirs");
         }
         assert!(tmps_of(&tc).is_empty());
+        // Finding 8: a long name the folder takes is written, not refused.
+        let long = dir.join(format!("{}.tc", "b".repeat(241)));
+        write_atomic(&long, b"long").unwrap();
+        assert_eq!(fs::read(&long).unwrap(), b"long");
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -1961,6 +1993,37 @@ mod tests {
         );
         assert_eq!(texts(&data.contacts[1]), [secret]);
         assert!(!data.redact_secrets(), "once is enough");
+    }
+
+    /// Audit 2026-11-30d, finding 2: a due final ack in a 0.47 state moves
+    /// to the contact on load.
+    #[test]
+    fn a_due_ack_of_0_47_moves_to_the_contact() {
+        let mut m = Msg::default();
+        m.file = Some(FileMsg {
+            id: 9,
+            name: "big.bin".into(),
+            size: 2_000_000,
+            done: 32,
+            picture: false,
+            data: None,
+            large: Some(Large::default()),
+        });
+        let mut data = Data::default();
+        data.contacts.push(Contact {
+            messages: vec![m],
+            ..Contact::default()
+        });
+        let mut json: serde_json::Value =
+            serde_json::from_str(&data.to_json(&[]).unwrap()).unwrap();
+        json["contacts"][0]["messages"][0]["file"]["large"]["ack_due"] = true.into();
+        let back = Data::from_json(&json.to_string()).unwrap();
+        let due: Vec<_> = back.contacts[0]
+            .acks_due
+            .iter()
+            .map(|&(id, next, _)| (id, next))
+            .collect();
+        assert_eq!(due, [(9, 32)]);
     }
 
     fn outgoing(bytes: Vec<u8>) -> FileMsg {
@@ -2182,10 +2245,20 @@ mod tests {
         write_atomic(&theirs, &header(3)).unwrap();
         // A crash between write and rename leaves a temp file; it goes too.
         fs::write(tmp_of(&path, 7), b"secret").unwrap();
+        // A link planted under such a name goes, its target stays whole.
+        #[cfg(unix)]
+        let victim = {
+            let victim = dir.join("victim");
+            fs::write(&victim, b"untouched").unwrap();
+            std::os::unix::fs::symlink(&victim, tmp_of(&path, 8)).unwrap();
+            victim
+        };
         wipe(&path).unwrap();
         assert!(!ours.exists() && theirs.exists() && !backups(&path).exists());
         fs::remove_file(&theirs).unwrap();
         assert!(!path.exists() && tmps_of(&path).is_empty());
+        #[cfg(unix)]
+        assert_eq!(fs::read(&victim).unwrap(), b"untouched");
         assert!(!settings_path(&path).exists());
         assert!(!tor_dir(&path).exists());
         // Nothing to remove is not an error.

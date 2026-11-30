@@ -143,7 +143,7 @@ fun Chat(m: Model, index: UInt, ask: String? = null) {
     // the main thread; a call on `a` after a lock fails, it does not crash.
     val attach = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         uri ?: return@rememberLauncherForActivityResult
-        m.slow({ readDocument(context, uri).let { (name, bytes) -> a.sendFile(index, name, bytes) } }) { r ->
+        m.slow({ readDocument(context, uri).let { (name, bytes) -> a.sendFile(index, c.fingerprint, name, bytes) } }) { r ->
             r.onSuccess { m.note = "" }.onFailure { m.note = it.message ?: "$it" }
             m.changed()
         }
