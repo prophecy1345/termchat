@@ -538,6 +538,11 @@ pub struct Contact {
     /// Messages to send later, soonest first (PLAN Q4).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub later: Vec<Later>,
+    /// Our final `FileAck`s for their documents the relay has not taken
+    /// yet: (document id, next, when whole). Apart from the messages, so a
+    /// cleared history keeps them (ADR-043, note of 2026-11-30).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub acks_due: Vec<(u32, u16, u64)>,
     /// No sound or notification for its messages until then (Unix seconds,
     /// `u64::MAX` for always); unread still counts.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -811,10 +816,6 @@ pub struct Large {
     /// from here (audit 2026-11-25, finding 4).
     #[serde(default)]
     pub accepted: u16,
-    /// Receiver: our final `FileAck` went but the relay has not taken it
-    /// yet; each reconnect sends it again (ADR-043, note of 2026-11-30).
-    #[serde(default)]
-    pub ack_due: bool,
     /// The spool file's name, random hex.
     pub spool: String,
 }
@@ -1208,6 +1209,22 @@ impl Data {
         json
     }
 
+    /// ADR-051 amendment 1, addition (audit 2026-11-30 G2): a received
+    /// `secret CODE VALUE` kept by a version before it loses its value, as
+    /// one received now does. Not Notes, not groups. Whether any did.
+    pub fn redact_secrets(&mut self) -> bool {
+        let mut any = false;
+        for c in self.contacts.iter_mut().filter(|c| !c.notes) {
+            for m in c.messages.iter_mut().filter(|m| !m.mine) {
+                if secret_answer(&m.text).is_some() {
+                    m.replace_text("secret received".into());
+                    any = true;
+                }
+            }
+        }
+        any
+    }
+
     /// After a restart, sends that were in flight have no transport to confirm them.
     pub fn from_json(json: &str) -> Result<Self, serde_json::Error> {
         let mut data: Self = serde_json::from_str(json)?;
@@ -1274,18 +1291,24 @@ pub fn read_document(path: &Path) -> Result<(String, Vec<u8>), String> {
 
 /// Temp file, fsync, rename: a crash leaves either the old or the new state.
 pub fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    let tmp = tmp_of(path);
-    // A backup may go to a folder others can write to. Whatever sits at the
-    // temp path goes (a link itself, not its target), and the file must then
-    // be ours and new: a link planted there is never written through.
-    match fs::remove_file(&tmp) {
-        Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
-        _ => {}
+    // A backup may go to a folder others can write to: the temp file is new
+    // and ours (`create_new`, so a planted link is never written through),
+    // and nothing else there is touched (audit 2026-11-30 G1).
+    let (tmp, mut file) = loop {
+        let tmp = tmp_of(path, getrandom::u64().map_err(io::Error::other)?);
+        match create_private(&tmp, true) {
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
+            opened => break (tmp, opened?),
+        }
+    };
+    let written = file
+        .write_all(bytes)
+        .and_then(|()| file.sync_all())
+        .and_then(|()| fs::rename(&tmp, path));
+    if let Err(e) = written {
+        let _ = fs::remove_file(&tmp);
+        return Err(e);
     }
-    let mut file = create_private(&tmp, true)?;
-    file.write_all(bytes)?;
-    file.sync_all()?;
-    fs::rename(&tmp, path)?;
     // The rename itself lives in the directory entry; flush that too.
     #[cfg(unix)]
     if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
@@ -1294,11 +1317,35 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
     Ok(())
 }
 
-/// `backup.tc.tmp`, not `backup.tmp`: the user's own file beside it is not ours to remove.
-fn tmp_of(path: &Path) -> PathBuf {
+/// `backup.tc.<16 hex>.tmp`: never a name the user's own files have.
+fn tmp_of(path: &Path, n: u64) -> PathBuf {
     let mut name = path.as_os_str().to_owned();
-    name.push(".tmp");
+    name.push(format!(".{n:016x}.tmp"));
     name.into()
+}
+
+/// Temp files of `write_atomic` for `path` a crash left behind.
+fn tmps_of(path: &Path) -> Vec<PathBuf> {
+    let (Some(dir), Some(name)) = (path.parent(), path.file_name()) else {
+        return Vec::new();
+    };
+    let prefix = format!("{}.", name.to_string_lossy());
+    let ours = |n: &str| {
+        n.strip_prefix(&prefix)
+            .and_then(|r| r.strip_suffix(".tmp"))
+            .is_some_and(|hex| hex.len() == 16 && hex.bytes().all(|b| b.is_ascii_hexdigit()))
+    };
+    fs::read_dir(if dir.as_os_str().is_empty() {
+        Path::new(".")
+    } else {
+        dir
+    })
+    .into_iter()
+    .flatten()
+    .flatten()
+    .filter(|e| ours(&e.file_name().to_string_lossy()))
+    .map(|e| e.path())
+    .collect()
 }
 
 /// Opens `path` for writing with mode 0600, creating it and its folder
@@ -1672,7 +1719,10 @@ pub fn prune_tor_dirs(state: &Path, generation: u32) {
 /// Backups still at the path they were written to or restored from go as well.
 pub fn wipe(path: &Path) -> io::Result<()> {
     let settings = settings_path(path);
-    for p in [path.to_path_buf(), tmp_of(path), settings] {
+    // `state.tmp`: the temp name before 0.48.
+    let mut files = vec![path.to_path_buf(), path.with_extension("tmp"), settings];
+    files.extend(tmps_of(path));
+    for p in files {
         shred(&p)?;
     }
     let list = backups(path);
@@ -1851,19 +1901,66 @@ mod tests {
         fs::create_dir_all(&dir).unwrap();
         let (target, backup) = (dir.join("victim"), dir.join("backup"));
         fs::write(&target, b"untouched").unwrap();
-        std::os::unix::fs::symlink(&target, tmp_of(&backup)).unwrap();
+        // The names a temp file had before (F1, G1): never written through or removed.
+        std::os::unix::fs::symlink(&target, backup.with_extension("tmp")).unwrap();
         write_atomic(&backup, b"new").unwrap();
         assert_eq!(fs::read(&target).unwrap(), b"untouched");
         assert_eq!(fs::read(&backup).unwrap(), b"new");
         // And again over itself, as every save of the state does.
         write_atomic(&backup, b"newer").unwrap();
         assert_eq!(fs::read(&backup).unwrap(), b"newer");
-        // Audit 2026-11-30 F1: `backup.tc` leaves the user's `backup.tmp` alone.
-        let (tc, theirs) = (dir.join("backup.tc"), dir.join("backup.tmp"));
-        fs::write(&theirs, b"theirs").unwrap();
+        // Audit 2026-11-30 F1, G1: `backup.tc` leaves the user's
+        // `backup.tmp` and `backup.tc.tmp` alone, and leaves no temp file.
+        let tc = dir.join("backup.tc");
+        let theirs = [dir.join("backup.tmp"), dir.join("backup.tc.tmp")];
+        for t in &theirs {
+            fs::write(t, b"theirs").unwrap();
+        }
         write_atomic(&tc, b"tc").unwrap();
-        assert_eq!(fs::read(&theirs).unwrap(), b"theirs");
+        for t in &theirs {
+            assert_eq!(fs::read(t).unwrap(), b"theirs");
+        }
+        assert!(tmps_of(&tc).is_empty());
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// Audit 2026-11-30 G2: received secrets of an older version lose
+    /// their value on load; ours, Notes and plain text stay.
+    #[test]
+    fn old_received_secrets_are_redacted() {
+        let secret = "secret 0123456789abcdef hunter2";
+        let msg = |mine, text: &str| {
+            let mut m = Msg::default();
+            (m.mine, m.text) = (mine, text.into());
+            m
+        };
+        let mut data = Data::default();
+        data.contacts.push(Contact {
+            messages: vec![
+                msg(false, secret),
+                msg(true, secret),
+                msg(false, "secret plans tonight"),
+            ],
+            ..Contact::default()
+        });
+        data.contacts.push(Contact {
+            notes: true,
+            messages: vec![msg(false, secret)],
+            ..Contact::default()
+        });
+        assert!(data.redact_secrets());
+        let texts = |c: &Contact| {
+            c.messages
+                .iter()
+                .map(|m| m.text.clone())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            texts(&data.contacts[0]),
+            ["secret received", secret, "secret plans tonight"]
+        );
+        assert_eq!(texts(&data.contacts[1]), [secret]);
+        assert!(!data.redact_secrets(), "once is enough");
     }
 
     fn outgoing(bytes: Vec<u8>) -> FileMsg {
@@ -2083,10 +2180,12 @@ mod tests {
             remember_backup(&path, p, &header(b)).unwrap();
         }
         write_atomic(&theirs, &header(3)).unwrap();
+        // A crash between write and rename leaves a temp file; it goes too.
+        fs::write(tmp_of(&path, 7), b"secret").unwrap();
         wipe(&path).unwrap();
         assert!(!ours.exists() && theirs.exists() && !backups(&path).exists());
         fs::remove_file(&theirs).unwrap();
-        assert!(!path.exists() && !tmp_of(&path).exists());
+        assert!(!path.exists() && tmps_of(&path).is_empty());
         assert!(!settings_path(&path).exists());
         assert!(!tor_dir(&path).exists());
         // Nothing to remove is not an error.

@@ -278,7 +278,20 @@ async fn a_lost_final_ack_goes_again_after_a_restart() {
     // holds her copy, Bob's ack is due.
     large(&mut e[ALICE], to_bob, true).held = true;
     large(&mut e[ALICE], to_bob, true).acked = 0;
-    large(&mut e[BOB], from_alice, false).ack_due = true;
+    // G4: and the history cleared too: the due ack is kept with the contact.
+    let (file_id, next) = e[BOB].data.contacts[from_alice]
+        .messages
+        .iter()
+        .find_map(|m| {
+            m.file
+                .as_ref()
+                .filter(|f| f.large.is_some())
+                .map(|f| (f.id, f.done))
+        })
+        .unwrap();
+    let now = termchat_engine::engine::now();
+    e[BOB].data.contacts[from_alice].acks_due = vec![(file_id, next, now)];
+    e[BOB].data.contacts[from_alice].messages.clear();
     assert!(e[ALICE].persist() && e[BOB].persist());
     assert!(
         e[ALICE]

@@ -337,6 +337,9 @@ pub struct Engine {
     parts_out: BTreeMap<u64, (Ed25519Key, u32, u16)>,
     /// Our final `FileAck`s the relay has not answered yet: contact and document.
     acks_out: BTreeMap<u64, (Ed25519Key, u32)>,
+    /// Tests: every save fails, as on a full disk.
+    #[cfg(test)]
+    broken_disk: bool,
     heartbeat: Option<(Ed25519Key, u64)>,
     /// Why links could not start at the last `start_links`, said once.
     unreachable: BTreeSet<String>,
@@ -465,12 +468,11 @@ impl Engine {
 }
 
 /// A message clearing a chat keeps: not sent yet, or a document still arriving.
-fn drop_later(list: &mut Vec<data::Later>, n: usize) -> Result<(), String> {
+fn drop_later(list: &mut Vec<data::Later>, n: usize) -> Result<data::Later, String> {
     if n >= list.len() {
         return Err("it went already".into());
     }
-    list.remove(n);
-    Ok(())
+    Ok(list.remove(n))
 }
 
 /// A message for later: not empty, not too long, not in the past.
@@ -875,6 +877,8 @@ impl Engine {
             chunks: BTreeMap::new(),
             parts_out: BTreeMap::new(),
             acks_out: BTreeMap::new(),
+            #[cfg(test)]
+            broken_disk: false,
             heartbeat: None,
             unreachable: BTreeSet::new(),
             reclaim: None,
@@ -887,6 +891,10 @@ impl Engine {
         }
         engine.drop_unproven_devices();
         engine.ensure_notes();
+        // ADR-051 amendment 1, addition: late answers kept before it.
+        if engine.data.redact_secrets() {
+            engine.persist();
+        }
         engine.start_links(true)?;
         Ok(engine)
     }
@@ -1476,6 +1484,11 @@ impl Engine {
     /// Must run after every change to the ratchet or the data.
     pub fn persist(&mut self) -> bool {
         if self.gone {
+            return false;
+        }
+        #[cfg(test)]
+        if self.broken_disk {
+            self.note("SAVE FAILED: test disk".to_string());
             return false;
         }
         let saved = self
@@ -3287,17 +3300,30 @@ impl Engine {
     /// Drops message `n` waiting to go later in chat `i`.
     pub fn cancel_later(&mut self, i: usize, n: usize) -> Result<(), String> {
         let c = self.data.contacts.get_mut(i).ok_or("no such chat")?;
-        drop_later(&mut c.later, n)?;
-        self.persist();
-        Ok(())
+        let gone = drop_later(&mut c.later, n)?;
+        self.unplanned(|d| &mut d.contacts[i].later, n, gone)
     }
 
     /// As `cancel_later`, in group `g`.
     pub fn cancel_group_later(&mut self, g: usize, n: usize) -> Result<(), String> {
         let group = self.data.groups.get_mut(g).ok_or("no such group")?;
-        drop_later(&mut group.later, n)?;
-        self.persist();
-        Ok(())
+        let gone = drop_later(&mut group.later, n)?;
+        self.unplanned(|d| &mut d.groups[g].later, n, gone)
+    }
+
+    /// Saves a list `gone` was taken from at `n`; not saved, it is put back:
+    /// a cancel the disk did not take would come back at the next start.
+    fn unplanned(
+        &mut self,
+        list: impl Fn(&mut Data) -> &mut Vec<data::Later>,
+        n: usize,
+        gone: data::Later,
+    ) -> Result<(), String> {
+        if self.persist() {
+            return Ok(());
+        }
+        list(&mut self.data).insert(n, gone);
+        Err("cannot save: it is still planned".into())
     }
 
     /// What waits to go later and is due: sent now, in order. One that
@@ -4586,13 +4612,19 @@ mod tests {
     async fn send_later_that_was_not_saved_is_not_planned() {
         let (mut e, dir) = offline("later-unsaved");
         let g = e.create_group("ops").unwrap();
-        let disk = dir.join("state.tmp");
-        std::fs::create_dir(&disk).unwrap();
+        e.broken_disk = true;
         assert!(e.send_group_later(g, "later", now() + 60).is_err());
         assert!(e.data.groups[g].later.is_empty());
-        std::fs::remove_dir(&disk).unwrap();
+        e.broken_disk = false;
         e.send_group_later(g, "later", now() + 60).unwrap();
         assert_eq!(e.data.groups[g].later.len(), 1);
+        // G3: nor is a cancel.
+        e.broken_disk = true;
+        assert!(e.cancel_group_later(g, 0).is_err());
+        assert_eq!(e.data.groups[g].later.len(), 1);
+        e.broken_disk = false;
+        e.cancel_group_later(g, 0).unwrap();
+        assert!(e.data.groups[g].later.is_empty());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -4627,20 +4659,19 @@ mod tests {
         );
         assert!(e.group_access(g));
 
-        let disk = dir.join("state.tmp");
-        std::fs::create_dir(&disk).unwrap();
+        e.broken_disk = true;
         assert!(matches!(
             e.send_group_text(g, "disk failure"),
             Err(GroupScriptError::State(_))
         ));
         assert!(e.data.groups[g].messages.iter().all(|m| !m.mine));
-        std::fs::remove_dir(&disk).unwrap();
+        e.broken_disk = false;
 
         let id = e.send_group_text(g, "queued while offline").unwrap();
         e.links.get_mut(&link).unwrap().connected = true;
         // ADR-042, amendment 3: the backlog is read before anything is written.
         e.group_read.insert(group);
-        std::fs::create_dir(&disk).unwrap();
+        e.broken_disk = true;
         let client_id = e.data.groups[g].next_client_id;
         e.flush_group(g);
         assert!(matches!(
@@ -4653,7 +4684,7 @@ mod tests {
             e.group_text_accepted(&group, id),
             Err(GroupScriptError::State(_))
         ));
-        std::fs::remove_dir(&disk).unwrap();
+        e.broken_disk = false;
 
         let client_id = e.data.groups[g].next_client_id;
         let id = e.send_group_text(g, "only this frame").unwrap();
@@ -4702,12 +4733,12 @@ mod tests {
         e.data.groups[g]
             .messages
             .extend([incoming, deleted, expired, own, legacy, next]);
-        std::fs::create_dir(&disk).unwrap();
+        e.broken_disk = true;
         assert!(matches!(
             e.take_group_texts(g, 1),
             Err(GroupScriptError::State(_))
         ));
-        std::fs::remove_dir(&disk).unwrap();
+        e.broken_disk = false;
         let (got, more) = e.take_group_texts(g, 1).unwrap();
         assert!(more);
         assert_eq!(

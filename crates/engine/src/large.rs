@@ -394,14 +394,14 @@ impl Engine {
         if !self.has_session(&key) {
             return;
         }
-        let (mut again, mut finals) = (Vec::new(), Vec::new());
+        let mut again = Vec::new();
+        let t = crate::engine::now();
+        let due = &mut self.data.contacts[i].acks_due;
+        due.retain(|&(.., at)| t < at.saturating_add(OFFER_TTL));
+        let finals = due.clone();
         for m in &mut self.data.contacts[i].messages {
             let mine = m.mine;
             let Some(f) = m.file.as_mut() else { continue };
-            if !mine && f.large.as_ref().is_some_and(|l| l.ack_due && !l.stopped) {
-                finals.push((f.id, f.done));
-                continue;
-            }
             let Some((acked, accepted)) = f
                 .large
                 .as_ref()
@@ -427,7 +427,7 @@ impl Engine {
         for body in again {
             let _ = self.transmit(&key, body);
         }
-        for (id, next) in finals {
+        for (id, next, _) in finals {
             self.final_ack(key, id, next);
         }
         self.send_chunks();
@@ -444,15 +444,10 @@ impl Engine {
     /// The relay took our final `FileAck` for their document `id`.
     pub(super) fn ack_accepted(&mut self, key: &Ed25519Key, id: u32) {
         let Some(i) = self.index(key) else { return };
-        let Some(m) = self.find_large(i, id, false) else {
-            return;
-        };
-        if let Some(l) = self.data.contacts[i].messages[m]
-            .file
-            .as_mut()
-            .and_then(|f| f.large.as_mut())
-        {
-            l.ack_due = false;
+        let due = &mut self.data.contacts[i].acks_due;
+        let before = due.len();
+        due.retain(|&(d, ..)| d != id);
+        if due.len() != before {
             self.persist();
         }
     }
@@ -508,8 +503,10 @@ impl Engine {
             f.picture = crate::picture::is_image(data);
         }
         let (next, whole) = (f.done, f.complete());
-        if let Some(l) = f.large.as_mut().filter(|_| whole) {
-            l.ack_due = true;
+        if whole {
+            let c = &mut self.data.contacts[i];
+            c.acks_due.retain(|&(d, ..)| d != id);
+            c.acks_due.push((id, next, crate::engine::now()));
             self.final_ack(key, id, next);
         } else if next % ACK_EVERY == 0 {
             let _ = self.transmit(&key, Body::FileAck { id, next });
