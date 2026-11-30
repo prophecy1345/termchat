@@ -15,7 +15,11 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 class MainActivity : ComponentActivity() {
     private lateinit var model: Model
@@ -43,15 +47,18 @@ class MainActivity : ComponentActivity() {
         val text = intent.getStringExtra(Intent.EXTRA_TEXT)?.takeIf { it.isNotBlank() }
         @Suppress("DEPRECATION")
         val uri = intent.getParcelableExtra<android.net.Uri>(Intent.EXTRA_STREAM)
-        model.share = when {
-            uri != null -> runCatching { readDocument(this, uri) }
-                .map { (name, bytes) -> Share(null, name, bytes) }
-                .getOrElse { model.note = it.message ?: "this file cannot be shared"; null }
-            text != null -> Share(text, null, null)
-            else -> null
-        }
         // Handled once: a rotation must not bring the same share back.
         intent.action = null
+        if (uri == null) {
+            model.share = text?.let { Share(it, null, null) }
+            return
+        }
+        // Audit 2026-11-30 F8: a cloud provider may take long; not on the main thread.
+        lifecycleScope.launch {
+            withContext(Dispatchers.IO) { runCatching { readDocument(this@MainActivity, uri) } }
+                .onSuccess { (name, bytes) -> model.share = Share(null, name, bytes) }
+                .onFailure { model.note = it.message ?: "this file cannot be shared" }
+        }
     }
 
     override fun onStop() {

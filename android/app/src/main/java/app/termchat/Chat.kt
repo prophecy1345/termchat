@@ -21,6 +21,9 @@ import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -45,6 +48,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.graphics.asImageBitmap
 import app.termchat.engine.ContactView
 import app.termchat.engine.age
+import app.termchat.engine.maxGroupDocumentBytes
 import app.termchat.engine.MessageKey
 import app.termchat.engine.MessageView
 import app.termchat.engine.Picked
@@ -52,11 +56,19 @@ import app.termchat.engine.Place
 import app.termchat.engine.maxDocumentBytes
 import app.termchat.engine.reactions
 
-/** ADR-043: the largest document, as in the Rust core. */
+/** ADR-043: the largest document, as in the Rust core; a group takes less. */
 private val MAX_FILE = maxDocumentBytes().toInt()
+internal val MAX_GROUP_FILE = maxGroupDocumentBytes().toInt()
 
-/** A picked document's name and bytes, at most 25 MiB (ADR-043): opaque, never opened. */
-internal fun readDocument(context: android.content.Context, uri: android.net.Uri): Pair<String, ByteArray> {
+/**
+ * A picked document's name and bytes, at most [limit] (25 MiB, ADR-043): opaque,
+ * never opened. Slow storage (a cloud provider) blocks: call it off the main thread.
+ */
+internal fun readDocument(
+    context: android.content.Context,
+    uri: android.net.Uri,
+    limit: Int = MAX_FILE,
+): Pair<String, ByteArray> {
     // Review 2026-11d, finding 5: another app's share could name our own
     // private files (file://, or a provider of ours). Only another app's
     // content goes out.
@@ -75,12 +87,16 @@ internal fun readDocument(context: android.content.Context, uri: android.net.Uri
             val n = s.read(buf)
             if (n < 0) break
             out.write(buf, 0, n)
-            if (out.size() > MAX_FILE) error("documents are limited to 25 MiB")
+            if (out.size() > limit) error("documents are limited to ${limit shr 20} MiB here")
         }
         out.toByteArray()
     }
     return name to bytes
 }
+
+/** Writes a received document where the user picked; off the main thread. */
+internal fun writeDocument(context: android.content.Context, uri: android.net.Uri, bytes: ByteArray) =
+    runCatching { context.contentResolver.openOutputStream(uri, "wt")!!.use { it.write(bytes) } }
 
 /** ADR-025: the seven reactions as arcade sprites, from the Rust core. */
 internal val REACTIONS = reactions()
@@ -126,13 +142,18 @@ fun Chat(m: Model, index: UInt, ask: String? = null) {
 
     // ADR-017, ADR-043: a document goes as opaque bytes, read here in full;
     // above 1 MiB it is offered and goes when they ask.
+    // Audit 2026-11-30 F8: storage is read and written off the main thread.
+    val scope = rememberCoroutineScope()
     val attach = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         uri ?: return@rememberLauncherForActivityResult
-        runCatching {
-            val (name, bytes) = readDocument(context, uri)
-            a.sendFile(index, name, bytes)
-        }.onSuccess { m.note = "" }.onFailure { m.note = it.message ?: "$it" }
-        m.changed()
+        scope.launch {
+            val read = withContext(Dispatchers.IO) { runCatching { readDocument(context, uri) } }
+            // After a lock `a` is destroyed; calling it would crash the app.
+            if (m.account !== a) return@launch
+            read.mapCatching { (name, bytes) -> a.sendFile(index, name, bytes) }
+                .onSuccess { m.note = "" }.onFailure { m.note = it.message ?: "$it" }
+            m.changed()
+        }
     }
     // The received document being saved, by its id (rows move as messages expire):
     // its bytes go where the user picked, then are forgotten.
@@ -145,13 +166,16 @@ fun Chat(m: Model, index: UInt, ask: String? = null) {
         val msg = saving ?: return@rememberLauncherForActivityResult
         saving = null
         uri ?: return@rememberLauncherForActivityResult
-        runCatching {
-            val bytes = a.fileBytes(index, msg) ?: error("this file is gone")
-            context.contentResolver.openOutputStream(uri, "wt")!!.use { it.write(bytes) }
-            a.forgetFile(index, msg)
-        }.onSuccess { m.note = "Saved. termchat never opens files; check it before you do." }
-            .onFailure { m.note = it.message ?: "$it" }
-        m.changed()
+        val bytes = runCatching { a.fileBytes(index, msg) ?: error("this file is gone") }
+            .getOrElse { m.note = it.message ?: "$it"; m.changed(); return@rememberLauncherForActivityResult }
+        scope.launch {
+            val wrote = withContext(Dispatchers.IO) { writeDocument(context, uri, bytes) }
+            if (m.account !== a) return@launch
+            wrote.mapCatching { a.forgetFile(index, msg) }
+                .onSuccess { m.note = "Saved. termchat never opens files; check it before you do." }
+                .onFailure { m.note = it.message ?: "$it" }
+            m.changed()
+        }
     }
 
     viewing?.let { at ->

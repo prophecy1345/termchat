@@ -12,6 +12,9 @@ import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
@@ -58,13 +61,19 @@ fun Group(m: Model, index: UInt) {
     val fail: (Throwable) -> Unit = { m.note = it.message ?: "$it" }
     val context = androidx.compose.ui.platform.LocalContext.current
     // Documents in the group (ADR-027 amendment), as in a chat.
+    // Audit 2026-11-30 F8: off the main thread, and no more than a group takes.
+    val scope = rememberCoroutineScope()
     val attach = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         uri ?: return@rememberLauncherForActivityResult
-        runCatching {
-            val (name, bytes) = readDocument(context, uri)
-            a.sendGroupFile(index, name, bytes)
-        }.onSuccess { m.note = "" }.onFailure(fail)
-        m.changed()
+        scope.launch {
+            val read = withContext(Dispatchers.IO) {
+                runCatching { readDocument(context, uri, MAX_GROUP_FILE) }
+            }
+            if (m.account !== a) return@launch
+            read.mapCatching { (name, bytes) -> a.sendGroupFile(index, name, bytes) }
+                .onSuccess { m.note = "" }.onFailure(fail)
+            m.changed()
+        }
     }
     var saving by remember { mutableStateOf<UInt?>(null) }
     // ADR-044: the received image open in the viewer.
@@ -73,12 +82,16 @@ fun Group(m: Model, index: UInt) {
         val msg = saving ?: return@rememberLauncherForActivityResult
         saving = null
         uri ?: return@rememberLauncherForActivityResult
-        runCatching {
-            val bytes = a.groupFileBytes(index, msg) ?: error("this file is gone")
-            context.contentResolver.openOutputStream(uri, "wt")!!.use { it.write(bytes) }
-            a.forgetGroupFile(index, msg)
-        }.onSuccess { m.note = "Saved. termchat never opens files; check it before you do." }.onFailure(fail)
-        m.changed()
+        val bytes = runCatching { a.groupFileBytes(index, msg) ?: error("this file is gone") }
+            .getOrElse { fail(it); m.changed(); return@rememberLauncherForActivityResult }
+        scope.launch {
+            val wrote = withContext(Dispatchers.IO) { writeDocument(context, uri, bytes) }
+            if (m.account !== a) return@launch
+            wrote.mapCatching { a.forgetGroupFile(index, msg) }
+                .onSuccess { m.note = "Saved. termchat never opens files; check it before you do." }
+                .onFailure(fail)
+            m.changed()
+        }
     }
 
     viewing?.let { at ->

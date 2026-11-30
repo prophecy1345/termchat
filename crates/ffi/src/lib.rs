@@ -398,6 +398,12 @@ pub fn max_document_bytes() -> u32 {
     termchat_core::proto::MAX_LARGE_FILE_BYTES
 }
 
+/// The largest document a group takes (ADR-027 amendment).
+#[uniffi::export]
+pub fn max_group_document_bytes() -> u32 {
+    termchat_core::proto::MAX_FILE_BYTES
+}
+
 #[uniffi::export]
 pub fn reactions() -> Vec<Reaction> {
     (0..termchat_core::proto::REACTIONS)
