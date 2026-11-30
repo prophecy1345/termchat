@@ -277,10 +277,13 @@ internal fun ShareTo(m: Model) {
                 if (chats.isEmpty() && groups.isEmpty()) Text("No chat to share to yet.", style = Tc.mono.copy(color = Tc.dim))
                 chats.forEach { c ->
                     Row(Modifier.fillMaxWidth().clickable {
-                        runCatching {
+                        // Audit G8: encrypting up to 25 MiB is off the main thread.
+                        m.slow({
                             if (share.bytes != null) a.sendFile(c.index, share.name ?: "file", share.bytes) else a.setDraft(c.index, share.text ?: "")
-                        }.onSuccess { done(if (share.bytes != null) "Sent ${share.name}" else "", Screen.Chat(c.index)) }
-                            .onFailure { done(it.message ?: "$it", Screen.Chats) }
+                        }) { r ->
+                            r.onSuccess { done(if (share.bytes != null) "Sent ${share.name}" else "", Screen.Chat(c.index)) }
+                                .onFailure { done(it.message ?: "$it", Screen.Chats) }
+                        }
                     }.padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                         Avatar(c.name, 32.dp, c.icon)
                         Text(c.name, style = Tc.mono, modifier = Modifier.padding(start = 10.dp))
@@ -288,10 +291,12 @@ internal fun ShareTo(m: Model) {
                 }
                 groups.forEach { g ->
                     Row(Modifier.fillMaxWidth().clickable {
-                        runCatching {
+                        m.slow({
                             if (share.bytes != null) a.sendGroupFile(g.index, share.name ?: "file", share.bytes) else a.setGroupDraft(g.index, share.text ?: "")
-                        }.onSuccess { done(if (share.bytes != null) "Sent ${share.name}" else "", Screen.Group(g.index)) }
-                            .onFailure { done(it.message ?: "$it", Screen.Chats) }
+                        }) { r ->
+                            r.onSuccess { done(if (share.bytes != null) "Sent ${share.name}" else "", Screen.Group(g.index)) }
+                                .onFailure { done(it.message ?: "$it", Screen.Chats) }
+                        }
                     }.padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                         Avatar("# ${g.name}", 32.dp, g.icon)
                         Text(g.name, style = Tc.mono, modifier = Modifier.padding(start = 10.dp))

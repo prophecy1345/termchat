@@ -140,10 +140,8 @@ fun Start(m: Model) {
                     generated = ""
                     result.onSuccess { a ->
                         error = ""
-                        if (a != null) {
-                            m.opened(a)
-                            m.screen = Screen.LinkCode
-                        }
+                        m.opened(a)
+                        m.screen = Screen.LinkCode
                     }.onFailure { error = it.message ?: "$it" }
                 }
             }

@@ -21,9 +21,6 @@ import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -142,16 +139,12 @@ fun Chat(m: Model, index: UInt, ask: String? = null) {
 
     // ADR-017, ADR-043: a document goes as opaque bytes, read here in full;
     // above 1 MiB it is offered and goes when they ask.
-    // Audit 2026-11-30 F8: storage is read and written off the main thread.
-    val scope = rememberCoroutineScope()
+    // Audit 2026-11-30 F8, G8: reading, encrypting and keeping it, all off
+    // the main thread; a call on `a` after a lock fails, it does not crash.
     val attach = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         uri ?: return@rememberLauncherForActivityResult
-        scope.launch {
-            val read = withContext(Dispatchers.IO) { runCatching { readDocument(context, uri) } }
-            // After a lock `a` is destroyed; calling it would crash the app.
-            if (m.account !== a) return@launch
-            read.mapCatching { (name, bytes) -> a.sendFile(index, name, bytes) }
-                .onSuccess { m.note = "" }.onFailure { m.note = it.message ?: "$it" }
+        m.slow({ readDocument(context, uri).let { (name, bytes) -> a.sendFile(index, name, bytes) } }) { r ->
+            r.onSuccess { m.note = "" }.onFailure { m.note = it.message ?: "$it" }
             m.changed()
         }
     }
@@ -166,13 +159,11 @@ fun Chat(m: Model, index: UInt, ask: String? = null) {
         val msg = saving ?: return@rememberLauncherForActivityResult
         saving = null
         uri ?: return@rememberLauncherForActivityResult
-        val bytes = runCatching { a.fileBytes(index, msg) ?: error("this file is gone") }
-            .getOrElse { m.note = it.message ?: "$it"; m.changed(); return@rememberLauncherForActivityResult }
-        scope.launch {
-            val wrote = withContext(Dispatchers.IO) { writeDocument(context, uri, bytes) }
-            if (m.account !== a) return@launch
-            wrote.mapCatching { a.forgetFile(index, msg) }
-                .onSuccess { m.note = "Saved. termchat never opens files; check it before you do." }
+        m.slow({
+            writeDocument(context, uri, a.fileBytes(index, msg) ?: error("this file is gone")).getOrThrow()
+            a.forgetFile(index, msg)
+        }) { r ->
+            r.onSuccess { m.note = "Saved. termchat never opens files; check it before you do." }
                 .onFailure { m.note = it.message ?: "$it" }
             m.changed()
         }
