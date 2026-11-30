@@ -3203,20 +3203,14 @@ impl Engine {
             return Err("a chat without history keeps nothing for later".into());
         }
         let later = later(text, at)?;
-        queue(&mut self.data.contacts[i].later, later);
-        self.persist();
-        Ok(())
+        self.plan(|d| &mut d.contacts[i].later, later)
     }
 
     /// As `send_later`, for group `g`.
     pub fn send_group_later(&mut self, g: usize, text: &str, at: u64) -> Result<(), String> {
         let later = later(text, at)?;
-        queue(
-            &mut self.data.groups.get_mut(g).ok_or("no such group")?.later,
-            later,
-        );
-        self.persist();
-        Ok(())
+        self.data.groups.get(g).ok_or("no such group")?;
+        self.plan(|d| &mut d.groups[g].later, later)
     }
 
     /// Reminds us of message `id` of chat `i` at `at` (PLAN Q4): listed
@@ -3227,18 +3221,31 @@ impl Engine {
             return Err("a chat without history keeps nothing for later".into());
         }
         let l = reminder(&c.messages, id, at)?;
-        queue(&mut self.data.contacts[i].later, l);
-        self.persist();
-        Ok(())
+        self.plan(|d| &mut d.contacts[i].later, l)
     }
 
     /// As `remind`, in group `g`.
     pub fn remind_group(&mut self, g: usize, id: u64, at: u64) -> Result<(), String> {
-        let group = self.data.groups.get_mut(g).ok_or("no such group")?;
+        let group = self.data.groups.get(g).ok_or("no such group")?;
         let l = reminder(&group.messages, id, at)?;
-        queue(&mut group.later, l);
-        self.persist();
-        Ok(())
+        self.plan(|d| &mut d.groups[g].later, l)
+    }
+
+    /// Puts `l` on the list `list` picks; not saved means not planned.
+    fn plan(
+        &mut self,
+        list: impl Fn(&mut Data) -> &mut Vec<data::Later>,
+        l: data::Later,
+    ) -> Result<(), String> {
+        queue(list(&mut self.data), l.clone());
+        if self.persist() {
+            return Ok(());
+        }
+        let list = list(&mut self.data);
+        if let Some(p) = list.iter().position(|x| *x == l) {
+            list.remove(p);
+        }
+        Err("cannot save: nothing was planned".into())
     }
 
     /// When the reminders not pointed out yet come due, soonest first, in
@@ -4551,6 +4558,21 @@ mod tests {
             .map(|m| m.text.as_str())
             .collect();
         assert_eq!(left, ["two", "three"]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Audit 2026-11-30 F7: a plan the disk did not take is no plan.
+    #[tokio::test]
+    async fn send_later_that_was_not_saved_is_not_planned() {
+        let (mut e, dir) = offline("later-unsaved");
+        let g = e.create_group("ops").unwrap();
+        let disk = dir.join("state.tmp");
+        std::fs::create_dir(&disk).unwrap();
+        assert!(e.send_group_later(g, "later", now() + 60).is_err());
+        assert!(e.data.groups[g].later.is_empty());
+        std::fs::remove_dir(&disk).unwrap();
+        e.send_group_later(g, "later", now() + 60).unwrap();
+        assert_eq!(e.data.groups[g].later.len(), 1);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
