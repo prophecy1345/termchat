@@ -3,6 +3,12 @@
 Shown inside termchat.app: Ctrl+P, n in the terminal, Settings → What's new in
 the desktop app.
 
+## 0.48.3
+
+- Android: chats stay responsive while the app prepares or opens a large
+  attachment, even on slow storage. A pending send stops if the recipient
+  disappears or the account is wiped.
+
 ## 0.48.2
 
 0.48.0 and 0.48.1 were built but not published; their changes are here.
