@@ -635,6 +635,33 @@ async fn a_group_message_reaches_every_reader_until_each_acknowledges() {
     again.quiet().await;
 }
 
+/// Audit 2026-11-30 F3: a group send stored nowhere is not Accepted.
+#[tokio::test]
+async fn a_group_send_no_reader_took_is_refused() {
+    let url = start(Limits {
+        queue_envelopes: 1,
+        ..Limits::default()
+    })
+    .await;
+    let mut admin = Ws::new(&url).await;
+    let g = admin.group().await;
+    let (r1, _r2) = (admin.reader(&g).await, admin.reader(&g).await);
+    let mut member = Ws::new(&url).await;
+    assert_eq!(
+        member.put(1, r1.send_id, 1).await,
+        ServerFrame::Accepted { client_id: 1 }
+    );
+    assert_eq!(
+        member.put(2, g.send_id, 2).await,
+        ServerFrame::Accepted { client_id: 2 },
+        "one full reader does not hold up the other"
+    );
+    assert_eq!(
+        member.put(3, g.send_id, 3).await,
+        err(Some(3), ErrorCode::QueueFull)
+    );
+}
+
 #[tokio::test]
 async fn only_the_admin_changes_readers_and_a_removed_reader_hears_nothing() {
     let url = start(Limits::default()).await;

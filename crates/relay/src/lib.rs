@@ -723,10 +723,19 @@ fn handle(
             if !g.sends.take(limits.sends_per_queue, now) {
                 return reply(vec![error(Some(client_id), ErrorCode::RateLimited)]);
             }
+            // Accepted if any reader's queue took it; refused by all, the
+            // sender hears why and its link tries again (ADR-020).
+            let (mut stored, mut refused) = (false, None);
             for reader in db(relay.db.readers(&group))? {
-                put(relay, limits, reader, envelope.clone(), now)?;
+                match put(relay, limits, reader, envelope.clone(), now)? {
+                    None => stored = true,
+                    Some(code) => refused = Some(code),
+                }
             }
-            reply(vec![ServerFrame::Accepted { client_id }])
+            match refused.filter(|_| !stored) {
+                Some(code) => reply(vec![error(Some(client_id), code)]),
+                None => reply(vec![ServerFrame::Accepted { client_id }]),
+            }
         }
 
         ClientFrame::CreateGroup => {
