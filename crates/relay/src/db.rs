@@ -449,15 +449,48 @@ impl Db {
         Ok(())
     }
 
-    /// Drops envelopes older than `queue_ttl` and queues unseen for `idle_ttl` (seconds),
-    /// then gives the freed pages back so old ciphertext does not linger in the file.
-    pub fn expire(&mut self, now: i64, queue_ttl: i64, idle_ttl: i64) -> Result<()> {
-        self.conn.execute(
-            "DELETE FROM messages WHERE created_at < ?",
-            [now - queue_ttl],
+    /// Marks every queue in `ids` as seen at `now`, in one transaction.
+    pub fn touch_all(&mut self, ids: &[QueueId], now: i64) -> Result<()> {
+        let tx = self.conn.transaction()?;
+        for id in ids {
+            tx.execute(
+                "UPDATE queues SET last_seen = ? WHERE recv_id = ?",
+                params![now, id],
+            )?;
+        }
+        tx.commit()
+    }
+
+    /// Drops up to `batch` envelopes older than `queue_ttl` (seconds); how
+    /// many went. Small batches let the relay serve others in between.
+    pub fn expire_envelopes(&mut self, now: i64, queue_ttl: i64, batch: usize) -> Result<usize> {
+        let mut stmt = self.conn.prepare_cached(
+            "DELETE FROM messages WHERE id IN
+                 (SELECT id FROM messages WHERE created_at < ?1 LIMIT ?2) RETURNING size",
+        )?;
+        let sizes = stmt
+            .query_map(params![now - queue_ttl, batch as i64], |r| {
+                r.get::<_, i64>(0)
+            })?
+            .collect::<Result<Vec<_>>>()?;
+        let freed: i64 = sizes.iter().sum();
+        self.queue_bytes = self.queue_bytes.saturating_sub(freed as u64);
+        Ok(sizes.len())
+    }
+
+    /// Drops queues unseen for `idle_ttl` (seconds) and groups no reader
+    /// still uses, then gives the freed pages back so old ciphertext does
+    /// not linger in the file.
+    pub fn expire_queues(&mut self, now: i64, idle_ttl: i64) -> Result<()> {
+        let freed: i64 = self.conn.query_row(
+            "SELECT COALESCE(SUM(m.size), 0) FROM messages m JOIN queues q ON m.queue = q.recv_id
+                 WHERE q.last_seen < ?",
+            [now - idle_ttl],
+            |r| r.get(0),
         )?;
         self.conn
             .execute("DELETE FROM queues WHERE last_seen < ?", [now - idle_ttl])?;
+        self.queue_bytes = self.queue_bytes.saturating_sub(freed as u64);
         // A quiet group lives on while any reader still comes by.
         self.conn.execute(
             "DELETE FROM groups WHERE last_seen < ?1 AND NOT EXISTS
@@ -465,11 +498,6 @@ impl Db {
             [now - idle_ttl],
         )?;
         self.conn.execute_batch("PRAGMA incremental_vacuum;")?;
-        self.queue_bytes =
-            self.conn
-                .query_row("SELECT COALESCE(SUM(size), 0) FROM messages", [], |r| {
-                    r.get::<_, i64>(0)
-                })? as u64;
         Ok(())
     }
 }
@@ -488,6 +516,19 @@ mod tests {
 
     fn queued(db: &Db, queue: &QueueId) -> Result<Vec<Queued>> {
         Ok(db.queued_after(queue, 0, usize::MAX)?.0)
+    }
+
+    fn expire(db: &mut Db, now: i64, queue_ttl: i64, idle_ttl: i64) {
+        while db.expire_envelopes(now, queue_ttl, 2).unwrap() > 0 {}
+        db.expire_queues(now, idle_ttl).unwrap();
+        // Counted as they go, the bytes still match a full sum.
+        let sum: i64 = db
+            .conn
+            .query_row("SELECT COALESCE(SUM(size), 0) FROM messages", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!(db.total_queue_bytes(), sum as u64);
     }
 
     const DAY: i64 = 86_400;
@@ -666,10 +707,10 @@ mod tests {
         db.enqueue(&[2; 16], &env(), 13 * DAY).unwrap();
         db.touch(&[2; 16], 80 * DAY).unwrap();
 
-        db.expire(15 * DAY, 14 * DAY, 90 * DAY).unwrap();
+        expire(&mut db, 15 * DAY, 14 * DAY, 90 * DAY);
         assert_eq!(queued(&db, &[2; 16]).unwrap().len(), 1);
         assert_eq!(db.total_queue_bytes(), 100);
-        db.expire(91 * DAY, 14 * DAY, 90 * DAY).unwrap();
+        expire(&mut db, 91 * DAY, 14 * DAY, 90 * DAY);
         assert!(!db.owns(&[1; 16], &[1; 32]).unwrap(), "idle queue removed");
         assert!(db.owns(&[2; 16], &[2; 32]).unwrap(), "seen at day 80, kept");
         assert_eq!(db.total_queue_bytes(), 0);
@@ -766,7 +807,7 @@ mod tests {
         assert!(db.total_queue_bytes() > 0);
         // No message for 91 days, but its reader came by yesterday.
         db.touch(&[9; 16], 90 * day).unwrap();
-        db.expire(91 * day, 14 * day, 90 * day).unwrap();
+        expire(&mut db, 91 * day, 14 * day, 90 * day);
         assert!(db.owns_group(&[7; 16], &[7; 32]).unwrap());
         assert!(
             !db.owns_group(&[7; 16], &[9; 32]).unwrap(),

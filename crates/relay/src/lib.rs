@@ -384,22 +384,35 @@ async fn cleanup(shared: Arc<Shared>) {
         tick.tick().await;
         let limits = &shared.config.limits;
         let (now, unix) = (Instant::now(), unix_now());
-        let mut relay = shared.lock();
-        relay.creations.retain(|origin, b| {
-            let rate = limits.queues(*origin);
-            b.refill(rate, now);
-            b.tokens < rate.burst
-        });
-        relay.mem.retain(|_, q| !q.rested(limits, now));
-        // Queues read over a long-lived connection count as seen.
-        let online: Vec<QueueId> = relay.online.keys().copied().collect();
-        for q in &online {
-            let _ = db(relay.db.touch(q, unix));
-        }
         let ttl = |d: Duration| d.as_secs() as i64;
-        let _ = db(relay
+        {
+            let mut relay = shared.lock();
+            relay.creations.retain(|origin, b| {
+                let rate = limits.queues(*origin);
+                b.refill(rate, now);
+                b.tokens < rate.burst
+            });
+            relay.mem.retain(|_, q| !q.rested(limits, now));
+            // Queues read over a long-lived connection count as seen.
+            let online: Vec<QueueId> = relay.online.keys().copied().collect();
+            let _ = db(relay.db.touch_all(&online, unix));
+        }
+        // In small batches: senders wait for one batch at most, not for a
+        // whole backlog after downtime (audit 2026-11-30 F9).
+        loop {
+            let gone = db(shared
+                .lock()
+                .db
+                .expire_envelopes(unix, ttl(limits.queue_ttl), 500));
+            if !gone.is_ok_and(|n| n == 500) {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+        let _ = db(shared
+            .lock()
             .db
-            .expire(unix, ttl(limits.queue_ttl), ttl(limits.idle_queue_ttl)));
+            .expire_queues(unix, ttl(limits.idle_queue_ttl)));
     }
 }
 
