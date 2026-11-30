@@ -3,8 +3,12 @@
 Shown inside termchat.app: Ctrl+P, n in the terminal, Settings → What's new in
 the desktop app.
 
-## 0.48.0
+## 0.48.1
 
+0.48.0 was built but not published; its changes are here.
+
+- Android: a document sent in the background can no longer reach another
+  contact when the chat list changes meanwhile.
 - Battery and storage: incoming messages are saved together, about once a
   second, instead of the whole state after each one (ADR-053). A burst of
   messages no longer writes the phone's storage over and over. After a
@@ -13,7 +17,7 @@ the desktop app.
   the app opens, and a secret answer to a contact on a very old app is not
   copied to your other devices either (ADR-051).
 - Documents: a lost last acknowledgement is resent even after the history
-  was cleared, or in a chat without history.
+  was cleared, in a chat without history, or after the update from 0.47.
 - Android: saving and sending large documents no longer freezes the app,
   a tap in the Share dialog sends once, and a newer share replaces a
   slower earlier one.
