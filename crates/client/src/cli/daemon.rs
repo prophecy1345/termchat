@@ -105,11 +105,11 @@ pub(super) async fn serve(e: &mut Engine, home: &Path) -> Result<(), Fail> {
     let (mut pending, mut readers) = (Vec::new(), Vec::new());
     let mut group_readers = Vec::new();
     let mut watches = Vec::new();
-    let mut approvals = Vec::new();
+    let (mut approvals, mut ended) = (Vec::new(), Vec::new());
     let mut pages = Vec::new();
     eprintln!("termchat: daemon ready on {}", path.display());
     loop {
-        let mut answer = None;
+        let (mut answer, mut stray) = (None, None);
         let mut ack = None;
         tokio::select! {
             Ok((stream, _)) = listener.accept() => {
@@ -136,7 +136,7 @@ pub(super) async fn serve(e: &mut Engine, home: &Path) -> Result<(), Fail> {
                     Job::Command(request, reply, _)
                         if request["cmd"] == "ask" || request["cmd"] == "ask-secret" =>
                     {
-                        approval::register(e, &request, reply, &mut approvals);
+                        approval::register(e, &request, reply, &mut approvals, &mut ended);
                     }
                     Job::Command(request, reply, _) if paging::is_request(&request) => {
                         paging::register(e, &request, reply, &mut pages);
@@ -149,6 +149,9 @@ pub(super) async fn serve(e: &mut Engine, home: &Path) -> Result<(), Fail> {
             Some(ev) = e.events.recv() => {
                 e.on_relay_observing_direct_text(ev, &mut |key, text| {
                     answer = approval::matching_reply(&approvals, key, text);
+                    if answer.is_none() {
+                        stray = approval::stray_secret(key, text);
+                    }
                     ack = ack.take().or_else(|| paging::matching_ack(&pages, key, text));
                 });
             }
@@ -156,7 +159,8 @@ pub(super) async fn serve(e: &mut Engine, home: &Path) -> Result<(), Fail> {
             _ = term.recv() => break,
             _ = int.recv() => break,
         }
-        approval::progress(e, &mut approvals, answer);
+        approval::progress(e, &mut approvals, &mut ended, answer);
+        approval::tell_unused(e, &mut ended, stray);
         paging::progress(e, &mut pages, ack);
         e.tick();
         watch::progress(e, &mut watches);

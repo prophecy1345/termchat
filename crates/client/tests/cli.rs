@@ -540,15 +540,15 @@ async fn ask_secret_hands_the_value_over_and_keeps_none() {
         "--timeout",
         "2m",
     ]);
-    let code = |e: &Engine| {
+    let code_of = |e: &Engine| {
         e.data.contacts[chat]
             .messages
             .iter()
             .rev()
             .find_map(|m| termchat_engine::data::secret_request(&m.text))
     };
-    pump(&mut alice, |e| code(e).is_some()).await;
-    let code = code(&alice).unwrap();
+    pump(&mut alice, |e| code_of(e).is_some()).await;
+    let code = code_of(&alice).unwrap();
     let asked = alice.data.contacts[chat]
         .messages
         .iter()
@@ -575,6 +575,52 @@ async fn ask_secret_hands_the_value_over_and_keeps_none() {
     assert_eq!(out, value, "the value, byte for byte, nothing added");
     assert!(!err.contains("p@ss") && !err.contains(&code), "{err}");
 
+    // ADR-051 amendment 1: an answer no question takes keeps no value, and
+    // its sender hears why, once per code. An edit keeps none either.
+    alice
+        .send(chat, &format!("secret {code} late-one"))
+        .unwrap();
+    alice
+        .send(chat, &format!("secret {code} late-two"))
+        .unwrap();
+    alice.send(chat, "secret 0123456789abcdef stray").unwrap();
+    alice.send(chat, "to be edited").unwrap();
+    let m = alice.data.contacts[chat].messages.len() - 1;
+    alice
+        .edit_message(chat, m, "secret 0123456789abcdef edited")
+        .unwrap();
+    let heard = |e: &Engine, what: &str| {
+        e.data.contacts[chat]
+            .messages
+            .iter()
+            .filter(|m| !m.mine && m.text.starts_with(what))
+            .count()
+    };
+    let unknown = "secret not used: no question with this code is open";
+    // 0000… (sent before the answer) and 0123…: one each, in order after
+    // the late answers, so a second "answered" would be here by now.
+    pump(&mut alice, |e| heard(e, unknown) == 2).await;
+    assert_eq!(
+        heard(
+            &alice,
+            "secret not used: this question was already answered"
+        ),
+        1
+    );
+
+    let mut late = spawn(&["ask-secret", "alice", "token?", "--timeout", "3"]);
+    pump(&mut alice, |e| code_of(e).is_some_and(|c| c != code)).await;
+    let second = code_of(&alice).unwrap();
+    pump(&mut alice, |_| late.try_wait().unwrap().is_some()).await;
+    assert_eq!(late.wait().unwrap().code(), Some(4));
+    alice
+        .send(chat, &format!("secret {second} too-late"))
+        .unwrap();
+    pump(&mut alice, |e| {
+        heard(e, "secret not used: the question timed out at") == 1
+    })
+    .await;
+
     let _ = daemon.kill();
     let _ = daemon.wait();
     let state = match Engine::unlock(&home.join("state"), PASSWORD.as_bytes()).unwrap() {
@@ -586,7 +632,12 @@ async fn ask_secret_hands_the_value_over_and_keeps_none() {
         .iter()
         .map(|m| m.text.as_str())
         .collect();
-    assert!(texts.iter().all(|t| !t.contains("p@ss")), "{texts:?}");
+    for value in ["p@ss", "late-", "stray", "edited", "too-late"] {
+        assert!(
+            texts.iter().all(|t| !t.contains(value)),
+            "{value}: {texts:?}"
+        );
+    }
     assert!(texts.contains(&"secret received"), "{texts:?}");
     let _ = std::fs::remove_dir_all(&dir);
 }

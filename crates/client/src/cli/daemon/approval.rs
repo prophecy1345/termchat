@@ -98,6 +98,80 @@ pub(super) fn result(line: &str) -> Result<(), Fail> {
         .result()
 }
 
+/// ADR-051 amendment 1: a secret question that ended, kept a day in memory
+/// to tell a late answer to it why its value was not used.
+pub(super) struct Ended {
+    key: Ed25519Key,
+    code: String,
+    /// What to tell them; `None` once told.
+    notice: Option<String>,
+    at: Instant,
+}
+
+const A_DAY: Duration = Duration::from_secs(86_400);
+const UNKNOWN_CODE: &str = "secret not used: no question with this code is open; \
+    the asking side may have restarted. The value was not kept.";
+
+impl Ended {
+    fn of(p: &Approval, outcome: Outcome) -> Option<Self> {
+        let notice = match outcome {
+            Outcome::Approved => "secret not used: this question was already answered.".into(),
+            Outcome::Declined => "secret not used: this question was already declined.".into(),
+            Outcome::TimedOut => format!(
+                "secret not used: the question timed out at {}.",
+                termchat_engine::engine::utc_minute(termchat_engine::engine::now())
+            ),
+            _ => return None,
+        };
+        let more = match outcome {
+            Outcome::TimedOut => " The value was not kept. Ask whoever asked to run it again.",
+            _ => " The value was not kept.",
+        };
+        p.secret.then(|| Self {
+            key: p.key,
+            code: p.code.clone(),
+            notice: Some(notice + more),
+            at: Instant::now(),
+        })
+    }
+}
+
+/// ADR-051 amendment 1: the code of a `secret CODE VALUE` from a contact
+/// that no pending question took.
+pub(super) fn stray_secret(key: Ed25519Key, text: &str) -> Option<(Ed25519Key, String)> {
+    let (code, _) = termchat_engine::data::secret_answer(text)?;
+    (key != NOTES_KEY).then(|| (key, code.to_ascii_lowercase()))
+}
+
+/// Tells the contact of a stray answer why its value was not used: once per
+/// code, only a verified contact.
+pub(super) fn tell_unused(
+    e: &mut Engine,
+    ended: &mut Vec<Ended>,
+    stray: Option<(Ed25519Key, String)>,
+) {
+    ended.retain(|x| x.at.elapsed() < A_DAY);
+    let Some((key, code)) = stray else { return };
+    let Ok(i) = e.verified_contact(&key) else {
+        return;
+    };
+    let notice = match ended.iter_mut().find(|x| x.key == key && x.code == code) {
+        Some(x) => x.notice.take(),
+        None => {
+            ended.push(Ended {
+                key,
+                code,
+                notice: None,
+                at: Instant::now(),
+            });
+            Some(UNKNOWN_CODE.into())
+        }
+    };
+    if let Some(notice) = notice {
+        let _ = e.send(i, &notice);
+    }
+}
+
 pub(super) struct Approval {
     key: Ed25519Key,
     code: String,
@@ -113,11 +187,12 @@ pub(super) fn register(
     request: &Value,
     reply: mpsc::UnboundedSender<String>,
     pending: &mut Vec<Approval>,
+    ended: &mut Vec<Ended>,
 ) {
     if reply.is_closed() {
         return;
     }
-    progress(e, pending, None);
+    progress(e, pending, ended, None);
     let mut begin = || -> Result<Approval, Outcome> {
         let field = |key| {
             request[key]
@@ -218,6 +293,7 @@ pub(super) fn matching_reply(
 pub(super) fn progress(
     e: &mut Engine,
     pending: &mut Vec<Approval>,
+    ended: &mut Vec<Ended>,
     mut answer: Option<(Ed25519Key, Answer)>,
 ) {
     pending.retain_mut(|p| {
@@ -232,44 +308,22 @@ pub(super) fn progress(
             Ok(i) => i,
         };
         let mine = answer.take_if(|(key, _)| *key == p.key).map(|(_, a)| a);
-        let outcome = match p.check(e, i, mine.as_ref()) {
+        let outcome = p.check(e, i, mine.as_ref());
+        match outcome {
+            // ADR-051 amendment 1: the engine never stored the value.
             Some(Outcome::Approved) if p.secret => {
                 let Some(Answer::Secret(value)) = mine else {
                     return true;
                 };
-                // ADR-051: out of the history and saved, then handed over.
-                if !forget_answer(e, i, &p.code) {
-                    Outcome::Unavailable.send(&p.reply);
-                    return false;
-                }
                 let line = ok(json!({ "approval": Outcome::Approved, "secret": value.as_str() }));
                 let _ = p.reply.send(line);
-                return false;
             }
-            outcome => outcome,
-        };
-        if let Some(outcome) = outcome {
-            outcome.send(&p.reply);
+            Some(outcome) => outcome.send(&p.reply),
+            None => {}
         }
+        ended.extend(outcome.and_then(|o| Ended::of(p, o)));
         outcome.is_none()
     });
-}
-
-/// ADR-051: the answer carrying the value goes from chat `i`, and the state
-/// is saved without it; `false` if that save failed.
-fn forget_answer(e: &mut Engine, i: usize, code: &str) -> bool {
-    let answered = |text: &str| {
-        termchat_engine::data::secret_answer(text)
-            .is_some_and(|(c, _)| c.eq_ignore_ascii_case(code))
-    };
-    for m in &mut e.data.contacts[i].messages {
-        if !m.mine && answered(&m.text) {
-            m.wipe();
-            m.deleted = false;
-            m.text = "secret received".into();
-        }
-    }
-    e.persist()
 }
 
 /// Where a pending question still may be answered from: Notes with a device
