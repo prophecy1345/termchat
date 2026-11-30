@@ -13,6 +13,7 @@ workspace = true
 [dependencies]
 arti-client = { version = "0.48", default-features = false, features = ["tokio", "rustls", "onion-service-client", "compression", "static-sqlite", "bridge-client", "pt-client"], optional = true }
 base64 = "0.22"
+equix = { version = "0.8.1", default-features = false, optional = true }
 futures-util = { version = "0.3.34", default-features = false, features = ["sink", "std"] }
 getrandom = "0.4.3"
 # ADR-044: received images viewed on a tap; pure Rust, four formats only.
@@ -44,4 +45,4 @@ vodozemac = { version = "0.11.2", default-features = false }
 [features]
 default = ["tor"]
 # Tor via Arti (ADR-004). Official releases ship with it.
-tor = ["dep:arti-client", "dep:tor-rtcompat"]
+tor = ["dep:arti-client", "dep:tor-rtcompat", "dep:equix"]

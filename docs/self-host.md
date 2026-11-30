@@ -147,6 +147,11 @@ more, so text keeps flowing while documents wait. Queues younger than a week
 share 2 GiB of their own, so someone who makes fresh queues to fill the relay
 fills that instead (ADR-055).
 
+Over Tor everyone shares one budget of 200 new queues an hour. Past it, a
+client pays for each queue with an Equi-X puzzle: 6 solutions by default,
+about a second on a mid-range phone. `--puzzle-effort 1` to `16` changes
+that (ADR-056).
+
 ## Metrics (Prometheus)
 
 Off by default. To turn on, add a loopback address (ADR-052):

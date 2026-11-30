@@ -179,6 +179,10 @@ impl Relay {
             dial,
             #[cfg(feature = "tor")]
             tor: None,
+            #[cfg(feature = "tor")]
+            own: tx.downgrade(),
+            #[cfg(feature = "tor")]
+            asked: 0,
             events: events_tx,
             pending: BTreeMap::new(),
             in_flight: BTreeMap::new(),
@@ -291,6 +295,14 @@ struct Link {
     #[cfg(feature = "tor")]
     tor: Option<std::sync::Arc<arti_client::TorClient<tor_rtcompat::PreferredRuntime>>>,
     events: mpsc::Sender<Event>,
+    /// Our own outgoing queue, for a solved puzzle (ADR-056). Weak: the link
+    /// still stops when the app drops every `Relay`.
+    #[cfg(feature = "tor")]
+    own: mpsc::WeakUnboundedSender<Outgoing>,
+    /// `GetPuzzle` frames on this connection still unanswered: a puzzle
+    /// nobody asked for is not solved, or a relay could burn our CPU.
+    #[cfg(feature = "tor")]
+    asked: usize,
     /// Unanswered `Send` frames by `client_id`.
     pending: BTreeMap<u64, Outgoing>,
     /// ADR-020, ADR-054: per queue written to, the `Send` frames on the wire,
@@ -481,6 +493,10 @@ impl Link {
         }
         // Waits end with the connection: the reconnect was its own wait.
         self.in_flight.clear();
+        #[cfg(feature = "tor")]
+        {
+            self.asked = 0;
+        }
         self.retry.clear();
         let all: BTreeSet<QueueId> = self
             .pending
@@ -529,7 +545,13 @@ impl Link {
                             }
                             self.pump(&mut ws, to).await
                         }
-                        _ => write(&mut ws, &outgoing.frame).await,
+                        _ => {
+                            #[cfg(feature = "tor")]
+                            if outgoing.frame == ClientFrame::GetPuzzle {
+                                self.asked += 1;
+                            }
+                            write(&mut ws, &outgoing.frame).await
+                        }
                     };
                     if sent.is_none() {
                         return End::Lost(true);
@@ -537,6 +559,25 @@ impl Link {
                 }
                 frame = read(&mut ws, &mut self.heard) => {
                     let Some(frame) = frame else { return End::Lost(true) };
+                    // ADR-056: solved off this task, sent as our own frame.
+                    #[cfg(feature = "tor")]
+                    if let ServerFrame::Puzzle { seed, effort } = frame {
+                        if let Some(n) = self.asked.checked_sub(1)
+                            && let Some(own) = self.own.upgrade()
+                        {
+                            self.asked = n;
+                            tokio::task::spawn_blocking(move || {
+                                // Unsolvable: a plain ask, refused, waits out its turn.
+                                let frame = solve(seed, effort).unwrap_or(ClientFrame::CreateQueue);
+                                let _ = own.send(Outgoing {
+                                    frame,
+                                    group_session: None,
+                                    group: false,
+                                });
+                            });
+                        }
+                        continue;
+                    }
                     match self.answered(&frame) {
                         Answer::Other => {}
                         Answer::Unsolicited => continue,
@@ -669,6 +710,33 @@ impl Link {
     ) -> Option<()> {
         write(ws, &ClientFrame::Hello { version: VERSION }).await
     }
+}
+
+/// ADR-056: one Equi-X solution per challenge of the relay's puzzle. Some
+/// challenges have none, so a few nonces are tried.
+#[cfg(feature = "tor")]
+fn solve(seed: [u8; 32], effort: u8) -> Option<ClientFrame> {
+    if effort > termchat_proto::MAX_PUZZLE_EFFORT {
+        return None;
+    }
+    for _ in 0..16 {
+        let mut nonce = [0; 16];
+        getrandom::fill(&mut nonce).ok()?;
+        let solutions = (0..effort)
+            .map(|i| {
+                let challenge = termchat_proto::puzzle_challenge(&seed, &nonce, i);
+                Some(equix::solve(&challenge).ok()?.first()?.to_bytes())
+            })
+            .collect::<Option<Vec<_>>>();
+        if let Some(solutions) = solutions {
+            return Some(ClientFrame::CreateQueueSolved {
+                seed,
+                nonce,
+                solutions,
+            });
+        }
+    }
+    None
 }
 
 /// The relay's own frame limit (protocol.md, section 11) instead of
@@ -819,6 +887,57 @@ pub(crate) fn jitter(delay: Duration) -> Duration {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// ADR-056: the link answers a puzzle by itself with checked solutions.
+    #[cfg(feature = "tor")]
+    #[tokio::test]
+    #[allow(clippy::unwrap_used)]
+    async fn a_puzzle_is_answered_with_solutions() {
+        use tokio::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let (relay, _events) = Relay::connect(
+            &format!("ws://{}/", listener.local_addr().unwrap()),
+            Dial::Direct,
+        )
+        .unwrap();
+        let (server, _) = listener.accept().await.unwrap();
+        let mut ws = tokio_tungstenite::accept_async(server).await.unwrap();
+        async fn next(ws: &mut WebSocketStream<tokio::net::TcpStream>) -> ClientFrame {
+            let frame = tokio::time::timeout(Duration::from_secs(60), ws.next()).await;
+            ClientFrame::decode(&frame.unwrap().unwrap().unwrap().into_data()).unwrap()
+        }
+        assert!(matches!(next(&mut ws).await, ClientFrame::Hello { .. }));
+        let seed = [9; 32];
+        let puzzle = ServerFrame::Puzzle { seed, effort: 2 };
+        // Unasked: ignored, or any relay could burn our CPU.
+        ws.send(Message::Binary(puzzle.encode().into()))
+            .await
+            .unwrap();
+        relay.send(ClientFrame::GetPuzzle).unwrap();
+        assert_eq!(next(&mut ws).await, ClientFrame::GetPuzzle);
+        ws.send(Message::Binary(puzzle.encode().into()))
+            .await
+            .unwrap();
+        let ClientFrame::CreateQueueSolved {
+            seed: s,
+            nonce,
+            solutions,
+        } = next(&mut ws).await
+        else {
+            panic!("no solution");
+        };
+        assert_eq!((s, solutions.len()), (seed, 2));
+        for (i, solution) in (0..).zip(&solutions) {
+            let challenge = termchat_proto::puzzle_challenge(&seed, &nonce, i);
+            equix::verify_bytes(&challenge, solution).unwrap();
+        }
+        let quiet = Duration::from_secs(5);
+        assert!(
+            tokio::time::timeout(quiet, ws.next()).await.is_err(),
+            "one solution: the unasked puzzle was not solved"
+        );
+    }
 
     #[tokio::test]
     #[allow(clippy::unwrap_used)]

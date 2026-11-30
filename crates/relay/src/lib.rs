@@ -7,7 +7,7 @@
 pub mod db;
 mod push;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::net::{IpAddr, SocketAddr};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -21,7 +21,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use termchat_proto::{
     ClientFrame, Envelope, ErrorCode, MAX_FRAME_BYTES, MAX_GROUP_MEMBERS, MEDIUM_BODY_BYTES,
-    QueueId, QueueToken, ServerFrame, VERSION, VERSION_HEADER,
+    PuzzleSolution, QueueId, QueueToken, ServerFrame, VERSION, VERSION_HEADER,
 };
 use tokio::net::TcpListener;
 use tokio::sync::{Notify, mpsc};
@@ -55,6 +55,8 @@ pub struct Limits {
     /// All onion connections arrive from 127.0.0.1, so they share one budget (ADR-004).
     pub onion_connections: usize,
     pub onion_queues: Rate,
+    /// ADR-056: Equi-X solutions that buy a queue over Tor past `onion_queues`.
+    pub puzzle_effort: u8,
     /// Writes into one queue, whoever writes: the relay does not know senders.
     pub sends_per_queue: Rate,
     /// ADR-043 amendment 1, ADR-047: envelopes above `MEDIUM_BODY_BYTES`,
@@ -121,6 +123,7 @@ impl Default for Limits {
             queues_per_ip: Rate::per(20.0, HOUR),
             onion_connections: 2000,
             onion_queues: Rate::per(200.0, HOUR),
+            puzzle_effort: 6,
             // ADR-043: parts of large documents have `parts_per_queue`;
             // the queue quota, not this, keeps a queue from being flooded.
             sends_per_queue: Rate {
@@ -197,6 +200,7 @@ pub async fn serve_with_metrics(
         mem: HashMap::new(),
         connections: HashMap::new(),
         creations: HashMap::new(),
+        puzzles: Puzzles::default(),
         next_conn: 0,
         stats: Stats::default(),
     };
@@ -264,6 +268,7 @@ struct Relay {
     mem: HashMap<QueueId, QueueMem>,
     connections: HashMap<Origin, usize>,
     creations: HashMap<Origin, Bucket>,
+    puzzles: Puzzles,
     next_conn: u64,
     stats: Stats,
 }
@@ -353,6 +358,49 @@ fn random<const N: usize>() -> Result<[u8; N], ErrorCode> {
     let mut b = [0; N];
     getrandom::fill(&mut b).map_err(|_| ErrorCode::Internal)?;
     Ok(b)
+}
+
+/// ADR-056: a new puzzle seed every hour, the one before still accepted,
+/// each with the nonces already spent under it.
+#[derive(Default)]
+struct Puzzles {
+    seeds: Vec<([u8; 32], HashSet<[u8; 16]>)>,
+    at: Option<Instant>,
+}
+
+const SEED_AGE: Duration = Duration::from_secs(3600);
+
+impl Puzzles {
+    fn seed(&mut self, now: Instant) -> Result<[u8; 32], ErrorCode> {
+        let age = self.at.map(|at| now.saturating_duration_since(at));
+        if age.is_none_or(|a| a >= SEED_AGE) {
+            if age.is_some_and(|a| a >= 2 * SEED_AGE) {
+                self.seeds.clear();
+            }
+            self.seeds.insert(0, (random()?, HashSet::new()));
+            self.seeds.truncate(2);
+            self.at = Some(now);
+        }
+        self.seeds.first().map(|s| s.0).ok_or(ErrorCode::Internal)
+    }
+
+    /// Spends `nonce` under `seed`: `false` for an unknown seed or a nonce used before.
+    fn spend(&mut self, now: Instant, seed: &[u8; 32], nonce: [u8; 16]) -> Result<bool, ErrorCode> {
+        self.seed(now)?;
+        Ok(self
+            .seeds
+            .iter_mut()
+            .find(|(s, _)| s == seed)
+            .is_some_and(|(_, used)| used.insert(nonce)))
+    }
+}
+
+/// ADR-056: at least `effort` solutions, the `i`-th one for challenge `i`.
+fn solved(seed: &[u8; 32], nonce: &[u8; 16], solutions: &[PuzzleSolution], effort: u8) -> bool {
+    solutions.len() >= usize::from(effort)
+        && (0..=u8::MAX).zip(solutions).all(|(i, s)| {
+            equix::verify_bytes(&termchat_proto::puzzle_challenge(seed, nonce, i), s).is_ok()
+        })
 }
 
 struct Bucket {
@@ -646,6 +694,15 @@ fn handle(
     if !mine.frames.take(limits.frames_per_connection, now) {
         return Err(ErrorCode::RateLimited);
     }
+    // Checked before the lock: Equi-X takes this connection's time, not the relay's.
+    let paid = match &frame {
+        ClientFrame::CreateQueueSolved {
+            seed,
+            nonce,
+            solutions,
+        } => origin == Origin::Onion && solved(seed, nonce, solutions, limits.puzzle_effort),
+        _ => false,
+    };
     let mut relay = shared.lock();
     let relay = &mut *relay;
     let unknown = |client_id| Ok((vec![error(client_id, ErrorCode::UnknownQueue)], None));
@@ -662,15 +719,20 @@ fn handle(
             if !created(relay, limits, origin, now) {
                 return reply(vec![error(None, ErrorCode::RateLimited)]);
             }
-            let (recv_id, send_id, token) = (random()?, random()?, random()?);
-            db(relay
-                .db
-                .create(&recv_id, &send_id, &token, unix_now(), None))?;
-            reply(vec![ServerFrame::QueueCreated {
-                recv_id,
-                send_id,
-                token,
-            }])
+            reply(vec![new_queue(relay)?])
+        }
+
+        // ADR-056: only over Tor, where everyone shares `onion_queues`.
+        ClientFrame::GetPuzzle if origin == Origin::Onion => reply(vec![ServerFrame::Puzzle {
+            seed: relay.puzzles.seed(now)?,
+            effort: limits.puzzle_effort,
+        }]),
+        ClientFrame::GetPuzzle => reply(vec![error(None, ErrorCode::Malformed)]),
+        ClientFrame::CreateQueueSolved { seed, nonce, .. } => {
+            if !paid || !relay.puzzles.spend(now, &seed, nonce)? {
+                return reply(vec![error(None, ErrorCode::RateLimited)]);
+            }
+            reply(vec![new_queue(relay)?])
         }
 
         ClientFrame::DeleteQueue { recv_id, token } => {
@@ -957,6 +1019,18 @@ fn journal(path: &std::path::Path, text: &str) -> std::io::Result<()> {
 }
 
 /// One more queue from `origin` (a queue, a group or a reader), if its budget allows.
+fn new_queue(relay: &mut Relay) -> Result<ServerFrame, ErrorCode> {
+    let (recv_id, send_id, token) = (random()?, random()?, random()?);
+    db(relay
+        .db
+        .create(&recv_id, &send_id, &token, unix_now(), None))?;
+    Ok(ServerFrame::QueueCreated {
+        recv_id,
+        send_id,
+        token,
+    })
+}
+
 fn created(relay: &mut Relay, limits: &Limits, origin: Origin, now: Instant) -> bool {
     let rate = limits.queues(origin);
     relay

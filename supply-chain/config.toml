@@ -781,6 +781,10 @@ criteria = "safe-to-deploy"
 version = "1.0.3"
 criteria = "safe-to-deploy"
 
+[[exemptions.equix]]
+version = "0.8.1"
+criteria = "safe-to-deploy"
+
 [[exemptions.error-code]]
 version = "3.4.0"
 criteria = "safe-to-deploy"
@@ -835,6 +839,10 @@ criteria = "safe-to-deploy"
 
 [[exemptions.finl_unicode]]
 version = "1.5.0"
+criteria = "safe-to-deploy"
+
+[[exemptions.fixed-capacity-vec]]
+version = "1.0.1"
 criteria = "safe-to-deploy"
 
 [[exemptions.fixedbitset]]
@@ -983,6 +991,10 @@ criteria = "safe-to-deploy"
 
 [[exemptions.hashlink]]
 version = "0.12.2"
+criteria = "safe-to-deploy"
+
+[[exemptions.hashx]]
+version = "0.10.1"
 criteria = "safe-to-deploy"
 
 [[exemptions.hermit-abi]]

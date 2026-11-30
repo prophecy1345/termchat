@@ -23,12 +23,14 @@ When the onion budget for new queues is empty, the relay no longer just refuses 
 Equi-X is the asymmetric function Tor itself uses for onion-service proof of work: slow to solve (it builds and runs a random program per challenge), fast to check. We use the `equix` crate from the Arti project, unchanged. No own primitive, no own hash construction.
 
 - Challenge: `"termchat-queue-v1" || seed || nonce || i`, where `seed` is 32 random bytes the relay picks every hour (the previous hour's seed is also accepted), `nonce` 16 random bytes the client picks, and `i` the number of the solution, from 0 to `effort - 1`.
-- The client sends one Equi-X solution (16 bytes) for each of the `effort` challenges. The cost grows with `effort`, simply by solving more challenges, without a difficulty target on top.
+- The client sends one Equi-X solution (16 bytes) for each of the `effort` challenges. The cost grows with `effort`, without a difficulty target on top. About one challenge in eight has no solution, and then the client starts over with a new nonce, so the cost grows faster than `effort` itself: about 10 challenges at 6, about 60 at 16. That is why `effort` stops at 16.
 - The relay checks each solution with `equix::verify` and remembers the nonces used under each seed, so a solution set works once. The memory goes with the seed after two hours.
 
 ### 3. Effort
 
-`effort` starts at 8. The relay's operator can change it (`--puzzle-effort`). We measure solving time on a phone and a desktop before release and choose the default so that one queue costs about one second on a mid-range phone. Several queues at once (an invite and a contact) cost a few seconds, once, and only while someone is draining the budget.
+`effort` starts at 6. The relay's operator can change it (`--puzzle-effort`, 1 to 16). Several queues at once (an invite and a contact) cost a few seconds, once, and only while someone is draining the budget.
+
+Measured 2026-11-30 with the interpreter, release build, on an Apple Silicon Mac: 29 ms per challenge, 13% of challenges have no solution, a check takes 15 µs. A challenge without a solution means a new nonce, so `effort` 6 takes about 10 challenges on average: 0.3 s on the Mac and, at about a third of its single-core speed, about 1 s on a mid-range phone. The client never solves on the engine's thread.
 
 ### 4. Wire
 
@@ -41,6 +43,8 @@ Equi-X is the asymmetric function Tor itself uses for onion-service proof of wor
 ## Honest limits
 
 - It raises the price, it does not stop anyone: someone with many CPU cores still creates queues, about one per core-second. What changes is that they can no longer lock everyone out for free.
+- `CreateGroup` and `AddReader` draw from the same budget and get no puzzle: while someone drains it, creating a group and adding members over Tor wait as before.
+- The client solves only a puzzle it asked for, so a relay cannot make it burn CPU at will.
 - Battery: an honest phone solves only while the budget is drained, which should be rare.
 - The relay spends a check per solution, well under a millisecond each, and at most 64 per frame, still within `frames_per_connection`.
 

@@ -54,7 +54,7 @@ that shows when someone was active, for as long as Prometheus keeps it.
    it. The relay rate-limits writes per queue and new queues per IP.
 8. **Exhausting one-time prekeys:** a fallback key on the invite queue and a
    per-queue limit.
-9. **Queue flooding:** a quota and a TTL per queue; an invite queue paces large envelopes by size, so a flood fills it no faster than with small ones (ADR-050). A relay can still be filled by someone with many addresses or with patience: text keeps working, documents wait, group messages to a reader holding over 1 MiB can be lost. Fresh queues fill a 2 GiB pool of their own first (ADR-055), and one person over Tor can use up the shared budget for new queues over Tor for an hour.
+9. **Queue flooding:** a quota and a TTL per queue; an invite queue paces large envelopes by size, so a flood fills it no faster than with small ones (ADR-050). A relay can still be filled by someone with many addresses or with patience: text keeps working, documents wait, group messages to a reader holding over 1 MiB can be lost. Fresh queues fill a 2 GiB pool of their own first (ADR-055), and one person over Tor can use up the shared budget for new queues over Tor; past it, everyone over Tor pays for a queue with an Equi-X puzzle, about a second on a mid-range phone, so a flood costs CPU time per queue but is not stopped (ADR-056).
 10. **Forwarding someone else's ciphertext** (misattribution): the encrypted
     message carries the sender's and recipient's keys and the client checks them.
 11. **Revealing the user's IP to the relay and the provider** (optional,

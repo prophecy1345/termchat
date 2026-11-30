@@ -79,6 +79,17 @@ allow = ["BSL-1.0"]
 crate = "epaint_default_fonts"
 allow = ["OFL-1.1", "Ubuntu-font-1.0"]
 
+# ADR-056: Equi-X from the Arti project, the queue puzzle over Tor. LGPL-3.0
+# is compatible with our AGPL-3.0, and our whole source is public, so
+# relinking is always possible.
+[[licenses.exceptions]]
+crate = "equix"
+allow = ["LGPL-3.0-only"]
+
+[[licenses.exceptions]]
+crate = "hashx"
+allow = ["LGPL-3.0-only"]
+
 [licenses.private]
 ignore = true
 

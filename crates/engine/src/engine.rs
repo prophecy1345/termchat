@@ -397,6 +397,8 @@ struct Live {
     heartbeats: BTreeMap<Ed25519Key, u64>,
     /// The relay's version, from its last handshake (ADR-010).
     version: Option<(u32, u32, u32)>,
+    /// Through Tor: a refused queue may be paid for with a puzzle (ADR-056).
+    tor: bool,
     forward: tokio::task::AbortHandle,
 }
 
@@ -410,6 +412,8 @@ impl Drop for Live {
 /// allows 20 an hour per address (one every 3 minutes once spent).
 const CREATE_WAIT: Duration = Duration::from_secs(5);
 const MAX_CREATE_WAIT: Duration = Duration::from_secs(15 * 60);
+/// ADR-056: relays from this version on answer `GetPuzzle`.
+const PUZZLE_RELAY: (u32, u32, u32) = (0, 50, 0);
 /// After `NoKeys`, when to claim again.
 const RECLAIM_AFTER: Duration = Duration::from_secs(15);
 /// How long a queue being deleted may take (ADR-014, ADR-023).
@@ -656,6 +660,15 @@ pub fn restore(state: &Path, backup: &Path) -> Result<(), String> {
     data::remember_backup(state, backup, &bytes).map_err(|e| e.to_string())
 }
 
+/// ADR-056: refused since the last queue made, over Tor, on a relay that
+/// knows puzzles: pay with one instead of waiting for the shared budget.
+fn ask_queue(wait: Duration, tor: bool, relay: Option<(u32, u32, u32)>) -> ClientFrame {
+    match wait > CREATE_WAIT && tor && relay >= Some(PUZZLE_RELAY) {
+        true => ClientFrame::GetPuzzle,
+        false => ClientFrame::CreateQueue,
+    }
+}
+
 /// Starts one link: through Tor only if Tor is on (ADR-004), then to the
 /// relay's onion address. Its events go to `tx` tagged with the link, after
 /// `delay`; every reconnect waits a random 0-30 s more (ADR-014).
@@ -713,6 +726,7 @@ fn start(
         subscribing: Vec::new(),
         heartbeats: BTreeMap::new(),
         version: None,
+        tor: data.tor,
         forward,
     })
 }
@@ -1164,7 +1178,7 @@ impl Engine {
             && !l.refused.contains(&who)
         {
             l.creating.push(who);
-            let _ = l.relay.send(ClientFrame::CreateQueue);
+            let _ = l.relay.send(ask_queue(l.create_wait, l.tor, l.version));
         }
     }
 
@@ -2085,6 +2099,8 @@ impl Engine {
             | ServerFrame::ReaderAdded { .. }
             | ServerFrame::ReaderRemoved { .. }
             | ServerFrame::GroupDeleted { .. } => {}
+            // The link solves it (ADR-056).
+            ServerFrame::Puzzle { .. } => {}
         }
     }
 
@@ -4328,6 +4344,22 @@ pub(crate) fn show_missed_in(messages: &mut Vec<Msg>, shown: &mut u64, missed: u
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// ADR-056: a puzzle only after a refusal, over Tor, on a relay of 0.50.0 on.
+    #[test]
+    fn a_puzzle_is_asked_only_after_a_refusal_over_tor() {
+        let later = CREATE_WAIT * 2;
+        let new = Some(PUZZLE_RELAY);
+        assert_eq!(ask_queue(later, true, new), ClientFrame::GetPuzzle);
+        for (wait, tor, relay) in [
+            (CREATE_WAIT, true, new),
+            (later, false, new),
+            (later, true, Some((0, 49, 9))),
+            (later, true, None),
+        ] {
+            assert_eq!(ask_queue(wait, tor, relay), ClientFrame::CreateQueue);
+        }
+    }
 
     /// Review 2026-11c, findings 3 and 7: what a peer may name as a relay.
     #[test]

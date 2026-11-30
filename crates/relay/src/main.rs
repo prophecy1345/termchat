@@ -3,7 +3,7 @@
 use anyhow::{Context, bail};
 use termchat_relay::{Config, Limits, serve_with_metrics};
 
-const USAGE: &str = "usage: termchat-relay [--listen 127.0.0.1:8080] [--onion-listen 127.0.0.1:8081] [--metrics-listen 127.0.0.1:9464] [--trust-proxy] [--reports termchat-reports.log] [--db termchat-relay.db] [--max-queue-gib 10]";
+const USAGE: &str = "usage: termchat-relay [--listen 127.0.0.1:8080] [--onion-listen 127.0.0.1:8081] [--metrics-listen 127.0.0.1:9464] [--trust-proxy] [--reports termchat-reports.log] [--db termchat-relay.db] [--max-queue-gib 10] [--puzzle-effort 6]";
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
@@ -43,6 +43,14 @@ async fn main() -> anyhow::Result<()> {
                     bail!("--max-queue-gib takes 1 to 1024");
                 }
                 limits.max_queue_bytes = gib << 30;
+            }
+            // ADR-056: Equi-X solutions per queue over Tor past its budget.
+            "--puzzle-effort" => {
+                let n: u8 = args.next().context(USAGE)?.parse().context(USAGE)?;
+                if !(1..=termchat_proto::MAX_PUZZLE_EFFORT).contains(&n) {
+                    bail!("--puzzle-effort takes 1 to 16");
+                }
+                limits.puzzle_effort = n;
             }
             _ => bail!(USAGE),
         }

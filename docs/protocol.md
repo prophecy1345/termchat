@@ -77,6 +77,23 @@ R -> C  QueueDeleted { recv_id }
 - A client keeps one connection per queue it reads, so the relay cannot link
   queues by connection (ADR-023, section 7); with Tor, each on its own circuit.
 - Queues unused for 90 days are deleted.
+- Over Tor, once the shared budget for new queues is spent (section 11), a
+  client of 0.50.0 or later pays for a queue with work instead of waiting
+  (ADR-056):
+
+  ```
+  C -> R  GetPuzzle
+  R -> C  Puzzle { seed: [u8; 32], effort: u8 }
+  C -> R  CreateQueueSolved { seed, nonce: [u8; 16], solutions: Vec<[u8; 16]> }
+  R -> C  QueueCreated { .. } | Error { code: RateLimited }
+  ```
+
+  The client asks only after `CreateQueue` was refused, only over Tor and only
+  on a relay of 0.50.0 or later. Solution `i` (0 to `effort - 1`) is an Equi-X
+  solution for `"termchat-queue-v1" || seed || nonce || i`; 1 to 64 solutions,
+  otherwise `Malformed`. The seed changes every hour and the previous one is
+  still accepted; a nonce works once per seed. Over a direct connection
+  `GetPuzzle` gets `Malformed` and `CreateQueueSolved` gets `RateLimited`.
 
 ## 4. Keys (prekeys)
 
@@ -473,7 +490,7 @@ fingerprint as one specific person: ~2^99 tries.
 | `Send` of a body over 8 KiB (the 16 KiB and 64 KiB buckets: mostly document chunks) into one queue | a budget of its own: 60 in a burst, then 10 a second (ADR-043 amendment 1, ADR-047) |
 | Connections per IP | 50 (CGNAT: many people behind one IP) |
 | Any frame, per connection | token bucket: 2000 in a burst (a whole queue acknowledged after a reconnect), then 20 per second; past it the connection is closed |
-| New queues per IP | 20 per hour (over onion: a shared budget of 200 per hour, ADR-004) |
+| New queues per IP | 20 per hour (over onion: a shared budget of 200 per hour, ADR-004; past it, a puzzle of 6 Equi-X solutions per queue, `--puzzle-effort`, ADR-056) |
 | One-time keys per queue | an invite queue gets 50 (`Account::max_number_of_one_time_keys()`), a contact's queue 2; the relay stores at most the 100 newest |
 | `PublishKeys` per queue | 30 per hour |
 | `ClaimKey` per connection | 30 per hour |
@@ -492,8 +509,9 @@ no stranger share of a contact's queue any more (ADR-023, section 6).
 Connections over Tor arrive from shared exit IPs, so per-IP limits would hit
 them unfairly. For them the relay publishes an onion address: onion connections
 have no per-IP limits, only per-queue and per-connection limits and the onion
-port's overall budget. There is no proof-of-work of our own: Tor provides it
-for onion services (ADR-004).
+port's overall budget. Tor's proof of work slows floods of onion connections
+(ADR-004); once the budget for new queues is spent, a queue over onion costs
+an Equi-X puzzle (section 3, ADR-056).
 
 ## 12. Error codes
 

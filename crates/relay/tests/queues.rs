@@ -1044,3 +1044,72 @@ async fn metrics_count_without_naming_anyone() {
     }
     assert!(get(addr, "/").await.starts_with("HTTP/1.1 404"));
 }
+
+/// ADR-056: over Tor, past the shared budget, a solved puzzle buys a queue,
+/// once per nonce; direct connections get no puzzle.
+#[tokio::test]
+async fn a_solved_puzzle_buys_a_queue_over_tor_once() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let direct = format!("ws://127.0.0.1:{}/", listener.local_addr().unwrap().port());
+    let onion = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("ws://127.0.0.1:{}/", onion.local_addr().unwrap().port());
+    let config = Config {
+        trust_proxy: false,
+        db: None,
+        reports: None,
+        limits: Limits {
+            onion_queues: Rate {
+                burst: 1.0,
+                per_sec: 0.001,
+            },
+            puzzle_effort: 2,
+            ..Limits::default()
+        },
+    };
+    tokio::spawn(termchat_relay::serve(listener, Some(onion), config));
+    let mut ws = Ws::new(&url).await;
+    ws.create().await;
+    ws.send(ClientFrame::CreateQueue).await;
+    assert_eq!(ws.recv().await, err(None, ErrorCode::RateLimited));
+
+    ws.send(ClientFrame::GetPuzzle).await;
+    let ServerFrame::Puzzle { seed, effort } = ws.recv().await else {
+        panic!("no puzzle");
+    };
+    assert_eq!(effort, 2);
+    // Some challenges have no solution: another nonce then.
+    let (nonce, solutions) = (0u8..)
+        .find_map(|n| {
+            let nonce = [n; 16];
+            (0..effort)
+                .map(|i| {
+                    let c = termchat_proto::puzzle_challenge(&seed, &nonce, i);
+                    Some(equix::solve(&c).ok()?.first()?.to_bytes())
+                })
+                .collect::<Option<Vec<_>>>()
+                .map(|s| (nonce, s))
+        })
+        .unwrap();
+    let solved = |solutions: Vec<[u8; 16]>| ClientFrame::CreateQueueSolved {
+        seed,
+        nonce,
+        solutions,
+    };
+    // Too few, then a wrong one: refused, and the nonce is not spent.
+    ws.send(solved(solutions[..1].to_vec())).await;
+    assert_eq!(ws.recv().await, err(None, ErrorCode::RateLimited));
+    let mut wrong = solutions.clone();
+    wrong[1] = wrong[0];
+    ws.send(solved(wrong)).await;
+    assert_eq!(ws.recv().await, err(None, ErrorCode::RateLimited));
+    ws.send(solved(solutions.clone())).await;
+    assert!(matches!(ws.recv().await, ServerFrame::QueueCreated { .. }));
+    ws.send(solved(solutions.clone())).await;
+    assert_eq!(ws.recv().await, err(None, ErrorCode::RateLimited));
+
+    let mut d = Ws::new(&direct).await;
+    d.send(ClientFrame::GetPuzzle).await;
+    assert_eq!(d.recv().await, err(None, ErrorCode::Malformed));
+    d.send(solved(solutions)).await;
+    assert_eq!(d.recv().await, err(None, ErrorCode::RateLimited));
+}

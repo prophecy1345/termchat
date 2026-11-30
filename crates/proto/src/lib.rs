@@ -48,6 +48,19 @@ pub const MAX_KEYS_PER_PUBLISH: usize = 100;
 /// How long the relay keeps an undelivered envelope (ADR-005). Clients keep an
 /// old fallback key one day longer (ADR-002).
 pub const QUEUE_TTL_DAYS: u64 = 14;
+/// ADR-056: Equi-X solutions in one `CreateQueueSolved`; the relay's effort
+/// is never above it.
+pub const MAX_PUZZLE_SOLUTIONS: usize = 64;
+/// ADR-056: the most a relay asks. A challenge without a solution means a
+/// new nonce, so the cost grows faster than `effort`: at 16, about 60 challenges.
+pub const MAX_PUZZLE_EFFORT: u8 = 16;
+/// One Equi-X solution (`equix::Solution::NUM_BYTES`).
+pub type PuzzleSolution = [u8; 16];
+
+/// ADR-056: the bytes the `i`-th solution of a puzzle answers.
+pub fn puzzle_challenge(seed: &[u8; 32], nonce: &[u8; 16], i: u8) -> Vec<u8> {
+    [b"termchat-queue-v1".as_slice(), seed, nonce, &[i]].concat()
+}
 
 pub type Ed25519Key = [u8; 32];
 pub type Curve25519Key = [u8; 32];
@@ -176,6 +189,14 @@ pub enum ClientFrame {
         token: QueueToken,
         send_id: QueueId,
     },
+    /// ADR-056: after `CreateQueue` was refused over Tor, on a relay of 0.50.0 or later.
+    GetPuzzle,
+    /// ADR-056: a queue paid for with work instead of the shared budget.
+    CreateQueueSolved {
+        seed: [u8; 32],
+        nonce: [u8; 16],
+        solutions: Vec<PuzzleSolution>,
+    },
 }
 
 /// Relay to client. `Error` stays variant 7, as in version 1, so an old
@@ -240,6 +261,11 @@ pub enum ServerFrame {
     GroupDeleted {
         group_id: QueueId,
     },
+    /// ADR-056: the answer to `GetPuzzle`.
+    Puzzle {
+        seed: [u8; 32],
+        effort: u8,
+    },
 }
 
 /// protocol.md, section 12.
@@ -290,6 +316,11 @@ impl ClientFrame {
                 endpoint: Some(url),
                 ..
             } if url.len() > MAX_PUSH_URL_BYTES => return Err(Error::TooLarge),
+            Self::CreateQueueSolved { solutions, .. }
+                if solutions.is_empty() || solutions.len() > MAX_PUZZLE_SOLUTIONS =>
+            {
+                return Err(Error::Malformed);
+            }
             _ => {}
         }
         Ok(frame)
@@ -2272,6 +2303,34 @@ mod tests {
             text: "x".repeat(MAX_TEXT_BYTES + 1),
         };
         assert_eq!(ClientFrame::decode(&report.encode()), Err(Error::TooLarge));
+        // ADR-056: puzzle frames, and a solution count out of bounds.
+        let solved = |n| ClientFrame::CreateQueueSolved {
+            seed: [1; 32],
+            nonce: [2; 16],
+            solutions: vec![[3; 16]; n],
+        };
+        for f in [
+            ClientFrame::GetPuzzle,
+            solved(1),
+            solved(MAX_PUZZLE_SOLUTIONS),
+        ] {
+            assert_eq!(ClientFrame::decode(&f.encode()).unwrap(), f);
+        }
+        for n in [0, MAX_PUZZLE_SOLUTIONS + 1] {
+            assert_eq!(
+                ClientFrame::decode(&solved(n).encode()),
+                Err(Error::Malformed)
+            );
+        }
+        let puzzle = ServerFrame::Puzzle {
+            seed: [1; 32],
+            effort: 8,
+        };
+        assert_eq!(ServerFrame::decode(&puzzle.encode()).unwrap(), puzzle);
+        assert_eq!(
+            puzzle_challenge(&[1; 32], &[2; 16], 3).len(),
+            17 + 32 + 16 + 1
+        );
         assert_eq!(
             ServerFrame::decode(&ServerFrame::PushSet.encode()).unwrap(),
             ServerFrame::PushSet
