@@ -1,0 +1,10 @@
+---
+import BlogIndex from "../../../components/BlogIndex.astro";
+import { PER_PAGE, morePages, posts } from "../../../releases";
+
+export async function getStaticPaths() {
+  return morePages((await posts("en")).length, PER_PAGE.blog);
+}
+---
+
+<BlogIndex lang="en" page={Number(Astro.params.n)} />

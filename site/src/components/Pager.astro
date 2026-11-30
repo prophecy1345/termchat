@@ -1,0 +1,23 @@
+---
+// Newer and older pages of a list; nothing when it fits on one.
+import type { Lang } from "../i18n";
+import { pagePath } from "../releases";
+
+interface Props {
+  lang: Lang;
+  root: string;
+  page: number;
+  pages: number;
+}
+const { lang, root, page, pages } = Astro.props;
+const url = (n: number) => import.meta.env.BASE_URL.replace(/\/$/, "") + pagePath(root, n);
+const t = lang === "en" ? { newer: "Newer", older: "Older", of: "of" } : { newer: "Новее", older: "Старше", of: "из" };
+---
+
+{pages > 1 && (
+  <nav class="pager">
+    {page > 1 ? <a href={url(page - 1)} rel="prev">← {t.newer}</a> : <span />}
+    <span class="dim">{page} {t.of} {pages}</span>
+    {page < pages ? <a href={url(page + 1)} rel="next">{t.older} →</a> : <span />}
+  </nav>
+)}

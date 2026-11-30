@@ -1,0 +1,10 @@
+---
+import Changelog from "../../../../components/Changelog.astro";
+import { PER_PAGE, morePages, releases } from "../../../../releases";
+
+export async function getStaticPaths() {
+  return morePages((await releases()).length, PER_PAGE.changelog);
+}
+---
+
+<Changelog lang="ru" page={Number(Astro.params.n)} />

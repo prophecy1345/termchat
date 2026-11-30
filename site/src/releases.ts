@@ -64,3 +64,13 @@ export async function posts(lang?: "en" | "ru"): Promise<Post[]> {
     .filter((p) => !p.draft && (!lang || p.lang === lang))
     .sort((a, b) => b.date.getTime() - a.date.getTime());
 }
+
+/** Entries per page of the blog and of the changelog. */
+export const PER_PAGE = { blog: 10, changelog: 15 };
+
+/** `/blog/` for page 1, `/blog/page/2/` after it. */
+export const pagePath = (root: string, n: number) => (n <= 1 ? root : `${root}page/${n}/`);
+
+/** Page numbers 2 and up, for `getStaticPaths`. */
+export const morePages = (count: number, per: number) =>
+  Array.from({ length: Math.max(0, Math.ceil(count / per) - 1) }, (_, i) => ({ params: { n: String(i + 2) } }));

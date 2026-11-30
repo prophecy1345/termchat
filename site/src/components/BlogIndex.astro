@@ -1,13 +1,17 @@
 ---
 import Doc from "./Doc.astro";
 import type { Lang } from "../i18n";
-import { posts } from "../releases";
+import Pager from "./Pager.astro";
+import { PER_PAGE, pagePath, posts } from "../releases";
 
 interface Props {
   lang: Lang;
+  page?: number;
 }
-const lang = Astro.props.lang;
-const list = await posts(lang);
+const { lang, page = 1 } = Astro.props;
+const all = await posts(lang);
+const pages = Math.ceil(all.length / PER_PAGE.blog);
+const list = all.slice((page - 1) * PER_PAGE.blog, page * PER_PAGE.blog);
 const p = lang === "en" ? "" : "/ru";
 const url = (path: string) => import.meta.env.BASE_URL.replace(/\/$/, "") + path;
 const t =
@@ -29,7 +33,7 @@ const t =
 const day = (d: Date) => d.toLocaleDateString(t.locale, { day: "numeric", month: "long", year: "numeric", timeZone: "UTC" });
 ---
 
-<Doc lang={lang} title={t.title} description={t.description} h1={t.h1} en="/blog/" ru="/ru/blog/">
+<Doc lang={lang} title={t.title} description={t.description} h1={t.h1} en={pagePath("/blog/", page)} ru={pagePath("/ru/blog/", page)}>
   {list.length === 0 && <p class="sub">{t.empty}</p>}
   {list.map((post) => (
     <article>
@@ -38,4 +42,5 @@ const day = (d: Date) => d.toLocaleDateString(t.locale, { day: "numeric", month:
       <p class="sub">{post.description}</p>
     </article>
   ))}
+  <Pager lang={lang} root={`${p}/blog/`} page={page} pages={pages} />
 </Doc>

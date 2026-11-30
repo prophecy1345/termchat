@@ -914,3 +914,12 @@ footer li a {
 .doc.guide .guide-menu {
   margin-top: 1.5rem;
 }
+
+/* Newer and older pages of the blog and the changelog. */
+.pager {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 1rem;
+  margin: 2.5rem 0 1rem;
+}

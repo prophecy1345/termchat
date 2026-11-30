@@ -1,6 +1,6 @@
 // One feed: releases and articles. No tracking, no third-party service.
 import type { APIRoute } from "astro";
-import { posts, releases } from "../releases";
+import { PER_PAGE, pagePath, posts, releases } from "../releases";
 
 const esc = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 const cdata = (s: string) => `<![CDATA[${s.replace(/]]>/g, "]]]]><![CDATA[>")}]]>`;
@@ -9,15 +9,18 @@ export const GET: APIRoute = async ({ site }) => {
   const base = import.meta.env.BASE_URL.replace(/\/$/, "");
   const abs = (path: string) => new URL(base + path, site).href;
   const items = [
-    ...(await releases()).map((r) => ({
+    ...(await releases()).map((r, i) => ({
       title: `termchat.app ${r.version}`,
-      link: abs(`/changelog/#v${r.version}`),
+      link: abs(`${pagePath("/changelog/", Math.floor(i / PER_PAGE.changelog) + 1)}#v${r.version}`),
+      // Unchanged since before pages, so readers do not see old releases as new.
+      guid: abs(`/changelog/#v${r.version}`),
       date: r.date,
       html: r.html,
     })),
     ...(await posts()).map((p) => ({
       title: p.title,
       link: abs(`${p.lang === "en" ? "" : "/ru"}/blog/${p.slug}/`),
+      guid: abs(`${p.lang === "en" ? "" : "/ru"}/blog/${p.slug}/`),
       date: p.date,
       html: p.html,
     })),
@@ -34,7 +37,7 @@ ${items
     (i) => `<item>
 <title>${esc(i.title)}</title>
 <link>${i.link}</link>
-<guid>${i.link}</guid>
+<guid>${i.guid}</guid>
 ${i.date ? `<pubDate>${i.date.toUTCString()}</pubDate>\n` : ""}<description>${cdata(i.html)}</description>
 </item>`,
   )

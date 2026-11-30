@@ -2,13 +2,17 @@
 // CHANGELOG.md as a page, with the date each release went out.
 import Doc from "./Doc.astro";
 import { REPO, type Lang } from "../i18n";
-import { releases } from "../releases";
+import Pager from "./Pager.astro";
+import { PER_PAGE, pagePath, releases } from "../releases";
 
 interface Props {
   lang: Lang;
+  page?: number;
 }
-const lang = Astro.props.lang;
-const list = await releases();
+const { lang, page = 1 } = Astro.props;
+const all = await releases();
+const pages = Math.ceil(all.length / PER_PAGE.changelog);
+const list = all.slice((page - 1) * PER_PAGE.changelog, page * PER_PAGE.changelog);
 const t =
   lang === "en"
     ? {
@@ -33,7 +37,7 @@ const url = (path: string) => import.meta.env.BASE_URL.replace(/\/$/, "") + path
 const day = (d: Date) => d.toLocaleDateString(t.locale, { day: "numeric", month: "long", year: "numeric", timeZone: "UTC" });
 ---
 
-<Doc lang={lang} title={t.title} description={t.description} h1={t.h1} en="/changelog/" ru="/ru/changelog/">
+<Doc lang={lang} title={t.title} description={t.description} h1={t.h1} en={pagePath("/changelog/", page)} ru={pagePath("/ru/changelog/", page)}>
   <p class="sub">{t.intro} <a href={url("/rss.xml")}>{t.feed}</a>.</p>
   <div class="md">
     {list.map((r) => (
@@ -44,4 +48,5 @@ const day = (d: Date) => d.toLocaleDateString(t.locale, { day: "numeric", month:
       </article>
     ))}
   </div>
+  <Pager lang={lang} root={lang === "en" ? "/changelog/" : "/ru/changelog/"} page={page} pages={pages} />
 </Doc>
