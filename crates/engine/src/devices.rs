@@ -895,8 +895,9 @@ impl Engine {
     ) -> Result<u64, String> {
         let id = self.transmit(key, body.clone())?;
         // ADR-051: a secret goes to the contact's primary device alone, and
-        // no copy of it to our other devices.
-        if let Body::Message { text, .. } = &body
+        // no copy of it to our other devices; as plain `Text` too, for a
+        // contact on an app before ADR-025 (audit 2026-11-30c G11).
+        if let Body::Message { text, .. } | Body::Text { text, .. } = &body
             && crate::data::secret_answer(text).is_some()
         {
             return Ok(id);
