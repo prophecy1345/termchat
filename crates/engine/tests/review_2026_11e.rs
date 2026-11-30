@@ -317,3 +317,47 @@ fn large(e: &mut Engine, i: usize, mine: bool) -> &mut termchat_engine::data::La
         })
         .unwrap()
 }
+
+/// ADR-053: a burst of texts costs a few saves, not one each; a stop
+/// before the save loses nothing and shows each text once.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_burst_of_texts_is_saved_together() {
+    let (mut e, dir) = world("burst").await;
+    befriend(&mut e, ALICE, BOB).await;
+    let (ka, kb) = (e[ALICE].me(), e[BOB].me());
+    let to_bob = e[ALICE].index(&kb).unwrap();
+    for n in 0..50 {
+        e[ALICE].send(to_bob, &format!("burst {n}")).unwrap();
+    }
+    let all = |x: &Engine| (0..50).all(|n| has(x, &ka, &format!("burst {n}")));
+    // Bob takes them in without the timer that saves (`tick`).
+    let before = e[BOB].saves;
+    let deadline = Instant::now() + Duration::from_secs(40);
+    while !all(&e[BOB]) {
+        assert!(Instant::now() < deadline, "timed out");
+        while let Ok(ev) = e[ALICE].events.try_recv() {
+            e[ALICE].on_relay(ev);
+        }
+        e[ALICE].tick();
+        while let Ok(ev) = e[BOB].events.try_recv() {
+            e[BOB].on_relay(ev);
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let saves = e[BOB].saves - before;
+    assert!(saves < 10, "{saves} saves for 50 texts");
+    // Stopped before the save: from disk, the relay brings them again.
+    e[BOB] = unlock(&state(&dir, "bob"));
+    pump(&mut e, |e| all(&e[BOB])).await;
+    let from_alice = e[BOB].index(&ka).unwrap();
+    for n in 0..50 {
+        let text = format!("burst {n}");
+        let count = e[BOB].data.contacts[from_alice]
+            .messages
+            .iter()
+            .filter(|m| m.text == text)
+            .count();
+        assert_eq!(count, 1, "{text}");
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}

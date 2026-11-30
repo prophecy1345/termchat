@@ -337,6 +337,10 @@ pub struct Engine {
     parts_out: BTreeMap<u64, (Ed25519Key, u32, u16)>,
     /// Our final `FileAck`s the relay has not answered yet: contact and document.
     acks_out: BTreeMap<u64, (Ed25519Key, u32)>,
+    /// ADR-053: an observer (the daemon) waits for direct texts.
+    observing: bool,
+    /// Saves of the state so far (ADR-053 tests count them).
+    pub saves: u64,
     /// Tests: every save fails, as on a full disk.
     #[cfg(test)]
     broken_disk: bool,
@@ -877,6 +881,8 @@ impl Engine {
             chunks: BTreeMap::new(),
             parts_out: BTreeMap::new(),
             acks_out: BTreeMap::new(),
+            observing: false,
+            saves: 0,
             #[cfg(test)]
             broken_disk: false,
             heartbeat: None,
@@ -1501,8 +1507,9 @@ impl Engine {
             .and_then(|states| self.data.to_json(&states).map_err(|e| e.to_string()))
             .and_then(|app| self.core().save(&self.key, &app).map_err(|e| e.to_string()))
             .and_then(|bytes| data::write_atomic(&self.path, &bytes).map_err(|e| e.to_string()));
-        if let Err(e) = &saved {
-            self.note(format!("SAVE FAILED: {e}"));
+        match &saved {
+            Err(e) => self.note(format!("SAVE FAILED: {e}")),
+            Ok(()) => self.saves += 1,
         }
         saved.is_ok()
     }
@@ -1741,15 +1748,22 @@ impl Engine {
 
     /// One relay event on `link`.
     pub fn on_relay(&mut self, event: RelayEvent) {
-        self.on_relay_observing_direct_text(event, &mut |_, _| {});
+        self.relay_event(event, &mut |_, _| {});
     }
 
     /// ADR-032: a saved original text from the authenticated direct sender.
+    /// ADR-053: such a text is saved at once, so the observer hears it as soon.
     pub fn on_relay_observing_direct_text(
         &mut self,
         event: RelayEvent,
         observe: &mut dyn FnMut(Ed25519Key, &str),
     ) {
+        self.observing = true;
+        self.relay_event(event, observe);
+        self.observing = false;
+    }
+
+    fn relay_event(&mut self, event: RelayEvent, observe: &mut dyn FnMut(Ed25519Key, &str)) {
         let before = self.happened.len();
         self.on_relay_event(event, observe);
         self.quiet_muted(before);
@@ -2763,11 +2777,14 @@ impl Engine {
         if self.open != Some(sender) {
             self.data.contacts[i].unread += 1;
         }
+        // ADR-053: saved with what comes in the next second (`ack_saved`),
+        // and acknowledged to the relay only then; a text an observer waits
+        // for is saved at once, as the observer hears only saved texts.
+        if !(self.observing && original_direct_text) {
+            return false;
+        }
         let saved = self.persist();
-        if saved
-            && original_direct_text
-            && let Some(message) = self.data.contacts[i].messages.last()
-        {
+        if saved && let Some(message) = self.data.contacts[i].messages.last() {
             observe(sender, secret.as_deref().unwrap_or(&message.text));
         }
         saved
@@ -5020,12 +5037,15 @@ mod tests {
             sent_at: now(),
             expires_in: None,
         };
+        // As the daemon reads: an observer waits for texts (ADR-053).
+        e.observing = true;
         let mut observed = Vec::new();
         let mut receive = |queue, client: &mut Client, body| {
             let envelope = client.encrypt(&me.ed25519, body).unwrap();
-            assert!(e.receive(queue, &envelope, &mut |key, text| {
+            // Acked now or with the next save (ADR-053); only texts are heard.
+            e.receive(queue, &envelope, &mut |key, text| {
                 observed.push((key, text.to_owned()));
-            }));
+            });
             envelope
         };
         receive(me.ed25519, &mut server, text(reply));

@@ -509,6 +509,8 @@ async fn execute(a: &Args) -> Result<(), Fail> {
     let deadline = group::deadline(a.timeout.unwrap_or(60))?;
     if a.group.is_some() || a.command == "groups" {
         let done = group::run(&mut e, a, deadline).await;
+        // ADR-053: what came in is saved and acknowledged before we exit.
+        e.tick();
         if done.is_ok() && a.command == "send" {
             pump(&mut e, deadline, Engine::all_answered).await;
         }
@@ -531,6 +533,8 @@ async fn execute(a: &Args) -> Result<(), Fail> {
         "daemon" => daemon::serve(&mut e, &data::home()).await,
         other => fail(2, format!("unknown command {other}\n{USAGE}")),
     };
+    // ADR-053: what came in is saved and acknowledged before we exit.
+    e.tick();
     // What went to the link must reach the relay before we exit: the ratchet
     // has moved on, so a frame lost now is a hole the contact sees for good.
     if !pump(&mut e, deadline, Engine::all_answered).await && done.is_ok() {

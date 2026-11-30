@@ -13,7 +13,7 @@ Document parts already avoid this since the ADR-047 amendment: their acknowledge
 1. Every envelope taken in from a contact or a group reader is acknowledged to the relay only after a save that holds it, as now. That save no longer happens per envelope: the acknowledgement is held, and the held ones go with the next save, for any reason, or by the timer in `tick` at most about a second later.
 2. Unchanged: anything we encrypt and send is saved before it goes (`transmit`). A sending ratchet never steps forward unsaved. Receipts, answers and a `FileAck` therefore still save at once.
 3. Unchanged: actions of the person on this device (send, edit, delete, settings) save at once.
-4. The daemon's observer (ADR-049, ADR-051) hears a text after the save that holds it, so up to about a second later than now. A secret's value is still never stored.
+4. Where an observer waits for texts (the daemon, ADR-032, ADR-049, ADR-051), an original direct text and a group envelope still save at once, so the observer hears only saved texts, as now. Everything else there is batched too. A secret's value is still never stored.
 5. A state that cannot be saved holds the acknowledgements, as it does now after a failed save.
 
 ## Why this is safe
@@ -29,6 +29,7 @@ The reasoning of the ADR-047 amendment holds for any envelope:
 
 - After a crash or a killed app, up to about a second of messages arrives again and may notify again.
 - The relay holds received envelopes about a second longer than now.
+- The daemon still saves once per direct text: a flood of texts to a script identity on a server still costs a save each.
 - A flood still costs one full save a second. A history limit per chat (rejected for now, see below) would bound the size of that save.
 
 ## Rejected

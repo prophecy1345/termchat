@@ -1583,7 +1583,8 @@ impl Engine {
                 }
                 Err(_) => {}
             }
-            return self.persist();
+            // ADR-053: saved with what comes in the next second (`ack_saved`).
+            return self.observing && self.persist();
         }
         // A session key from a member, or an admin's word to us alone, over Olm.
         let got = self.core().decrypt_on_reader(envelope);
