@@ -331,7 +331,7 @@ pub struct Engine {
     held: Option<Vec<(Ed25519Key, String, ClientFrame)>>,
     /// Chunks before a file's last one, still unanswered, and whose they are:
     /// no message carries their `client_id` (ADR-020).
-    chunks: BTreeMap<u64, Ed25519Key>,
+    chunks: BTreeMap<u64, (Ed25519Key, u32)>,
     /// Parts of large documents the relay has not answered: whose, which
     /// document and which part (audit 2026-11-25, finding 4).
     parts_out: BTreeMap<u64, (Ed25519Key, u32, u16)>,
@@ -1558,8 +1558,8 @@ impl Engine {
                 continue;
             };
             self.parts_out.remove(&client_id);
-            if let Some(key) = self.chunks.remove(&client_id) {
-                self.file_failed(&key, why.clone());
+            if let Some((key, file)) = self.chunks.remove(&client_id) {
+                self.file_failed(&key, file, why.clone());
             }
             self.set_status(client_id, Status::Failed(why.clone()));
         }
@@ -1985,8 +1985,8 @@ impl Engine {
                 code,
             } => {
                 // Only refusals for good get here; the link retries the others (ADR-020).
-                if let Some(key) = self.chunks.remove(&id) {
-                    self.file_failed(&key, why(code));
+                if let Some((key, file)) = self.chunks.remove(&id) {
+                    self.file_failed(&key, file, why(code));
                 }
                 self.set_status(id, Status::Failed(why(code)));
                 self.goodbye_done(Some(id));
@@ -3612,6 +3612,7 @@ impl Engine {
                 let Some(body) = f.next_chunk(expires_in) else {
                     break;
                 };
+                let file = f.id;
                 // Counted before the send, so a restart never repeats a chunk.
                 f.done += 1;
                 let last = f.complete();
@@ -3624,7 +3625,7 @@ impl Engine {
                 match result {
                     Ok(id) if last => msg.status = Status::Sending(id),
                     Ok(id) => {
-                        self.chunks.insert(id, key);
+                        self.chunks.insert(id, (key, file));
                         continue;
                     }
                     Err(e) => msg.status = Status::Failed(e),
@@ -3643,28 +3644,27 @@ impl Engine {
 
     /// A chunk of our file to `key` was refused for good: the rest cannot
     /// make it whole, so it stops (ADR-020).
-    fn file_failed(&mut self, key: &Ed25519Key, why: String) {
+    fn file_failed(&mut self, key: &Ed25519Key, id: u32, why: String) {
         let Some(i) = self.index(key) else { return };
-        let sending = |m: &Msg| m.mine && m.file.as_ref().is_some_and(FileMsg::held);
-        let msgs = &self.data.contacts[i].messages;
+        // That document, not the first one still held (audit 2026-11-30 F5).
+        let sending = |m: &Msg| m.mine && m.file.as_ref().is_some_and(|f| f.id == id && f.held());
+        let Some(m) = self.data.contacts[i].messages.iter().position(sending) else {
+            return;
+        };
+        let msg = &mut self.data.contacts[i].messages[m];
         // ADR-043: the receiver hears too, or it waits for parts that never come.
-        if let Some(m) = msgs.iter().position(sending)
-            && msgs[m].file.as_ref().is_some_and(|f| f.large.is_some())
-        {
+        if msg.file.as_ref().is_some_and(|f| f.large.is_some()) {
             return self.stop_large(i, m, true, Some(why));
         }
-        let sending = |m: &&mut Msg| m.mine && m.file.as_ref().is_some_and(FileMsg::held);
-        if let Some(m) = self.data.contacts[i].messages.iter_mut().find(sending) {
-            m.status = Status::Failed(why);
-            for f in m.file.iter_mut() {
-                f.data = None;
-                f.large
-                    .iter_mut()
-                    .for_each(|l| (l.held, l.stopped) = (false, true));
-            }
-            self.persist();
-            self.sweep_spool();
+        msg.status = Status::Failed(why);
+        for f in msg.file.iter_mut() {
+            f.data = None;
+            f.large
+                .iter_mut()
+                .for_each(|l| (l.held, l.stopped) = (false, true));
         }
+        self.persist();
+        self.sweep_spool();
     }
 
     /// Name and bytes of a received file `m` of contact `i` that is whole and
@@ -5126,6 +5126,33 @@ mod tests {
         let json = r#"{"mine":false,"text":"x","at":1,"expires_at":null,"status":"Received"}"#;
         let old: Msg = serde_json::from_str(json).unwrap();
         assert!(!old.unfetched);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Audit 2026-11-30 F5: a refusal stops the document it was for.
+    #[tokio::test]
+    async fn a_refused_chunk_stops_its_own_document_only() {
+        let (mut e, dir) = offline("refused-chunk");
+        e.data.push_person(contact(1, "Alice"));
+        let file = |id, name: &str| FileMsg {
+            id,
+            name: name.into(),
+            size: 10,
+            done: 0,
+            picture: false,
+            data: Some(vec![0; 10]),
+            large: None,
+        };
+        let msgs = &mut e.data.contacts[0].messages;
+        msgs.push(Msg::outgoing_file(file(1, "first.pdf"), None));
+        msgs.push(Msg::outgoing_file(file(2, "second.pdf"), None));
+        e.file_failed(&[1; 32], 2, "refused".into());
+        let held: Vec<bool> = e.data.contacts[0]
+            .messages
+            .iter()
+            .map(|m| m.file.as_ref().is_some_and(FileMsg::held))
+            .collect();
+        assert_eq!(held, [true, false]);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

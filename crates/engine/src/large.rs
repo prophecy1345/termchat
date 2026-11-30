@@ -205,7 +205,7 @@ impl Engine {
                 };
                 match self.transmit(&key, body) {
                     Ok(client_id) => {
-                        self.chunks.insert(client_id, key);
+                        self.chunks.insert(client_id, (key, id));
                         self.parts_out.insert(client_id, (key, id, index));
                     }
                     Err(e) => {
