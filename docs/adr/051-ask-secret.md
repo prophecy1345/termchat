@@ -99,3 +99,7 @@ From the [review of 0.45.0](../security/review-2026-11-30.md), F2. Section 3 has
 - Engine test: a received `secret CODE VALUE`, and an edit to one, are stored as "secret received"; the observer gets the full text once; the saved state file does not contain the value.
 - Daemon test: a late answer (no live question) leaves no value in the history; a timely one still reaches stdout byte for byte.
 - Daemon test: each of the three cases sends its notice once, to that contact, without the value.
+
+### Addition (2026-11-30, accepted by the owner)
+
+From the [ninth review](../security/review-2026-11-30b.md), G2. A late answer stored before this amendment stays readable after the update. Loading a state therefore redacts the same way: a received direct message whose text is a valid `secret CODE VALUE` becomes "secret received", and the state is saved again if anything changed. Notes and groups stay as they are.

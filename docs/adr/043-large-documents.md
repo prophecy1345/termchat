@@ -140,3 +140,5 @@ From the [review of 0.45.0](../security/review-2026-11-30.md), F4. The receiver 
 - The receiver keeps one flag per document, `ack_due`: set when the final `FileAck` goes, cleared when the relay accepted it. While it is set, each reconnect sends that ack again, whether or not the file was saved or discarded in the meantime, as long as the transfer was not stopped.
 - A second final ack changes nothing on the sender: `acked` only grows.
 - Nothing on the wire changes; the state file gains one field, false by default, so a file received before this version is not acknowledged again.
+
+Addition (2026-11-30, accepted by the owner), from the [ninth review](../security/review-2026-11-30b.md), G4: the due acks are kept per contact, apart from the messages, as (document id, next) pairs, so clearing the history or a chat without history does not lose them. Cleared when the relay took the ack, or after `OFFER_TTL`.
