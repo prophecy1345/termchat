@@ -132,3 +132,11 @@ Where the code differs from the text above:
 ## Note (2026-11-29): group frames stay small
 
 From the 2026-11-29 review (SWE 2.1). Accepted by the owner. A group's Megolm plaintext (`GroupInner`) is refused when its padded size is above 16 KiB. Parts travel only between two people (section 5), so a group never needs the large bucket, and an honest app never sends one. Before, a member could pad a group frame to 64 KiB by hand: the relay paces group sends by count, not size, so every reader got four times the traffic. Nothing on the wire changes.
+
+## Note (2026-11-30, accepted by the owner): the last acknowledgement waits for the relay
+
+From the [review of 0.45.0](../security/review-2026-11-30.md), F4. The receiver sends the final `FileAck` once, right after the last part is written. If the app stops before the relay takes that frame, nothing sends it again: on reconnect only documents not yet whole are acknowledged again, and only while the spool is held. The sender keeps its copy and the line stays busy (a new document to that contact waits) until `OFFER_TTL`, seven days.
+
+- The receiver keeps one flag per document, `ack_due`: set when the final `FileAck` goes, cleared when the relay accepted it. While it is set, each reconnect sends that ack again, whether or not the file was saved or discarded in the meantime, as long as the transfer was not stopped.
+- A second final ack changes nothing on the sender: `acked` only grows.
+- Nothing on the wire changes; the state file gains one field, false by default, so a file received before this version is not acknowledged again.
