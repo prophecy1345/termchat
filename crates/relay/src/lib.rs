@@ -17,7 +17,7 @@ use axum::Router;
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{ConnectInfo, State};
 use axum::http::HeaderMap;
-use axum::response::Response;
+use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use termchat_proto::{
     ClientFrame, Envelope, ErrorCode, MAX_FRAME_BYTES, MAX_GROUP_MEMBERS, MEDIUM_BODY_BYTES,
@@ -174,6 +174,16 @@ pub async fn serve(
     onion: Option<TcpListener>,
     config: Config,
 ) -> std::io::Result<()> {
+    serve_with_metrics(listener, onion, None, config).await
+}
+
+/// `metrics`: `GET /metrics` for the operator (ADR-052); the caller binds it to loopback.
+pub async fn serve_with_metrics(
+    listener: TcpListener,
+    onion: Option<TcpListener>,
+    metrics_listener: Option<TcpListener>,
+    config: Config,
+) -> std::io::Result<()> {
     let db = db::Db::open(config.db.as_deref()).map_err(std::io::Error::other)?;
     let relay = Relay {
         db,
@@ -182,6 +192,7 @@ pub async fn serve(
         connections: HashMap::new(),
         creations: HashMap::new(),
         next_conn: 0,
+        stats: Stats::default(),
     };
     let shared = Arc::new(Shared {
         config,
@@ -200,6 +211,16 @@ pub async fn serve(
             .await
         }
     };
+    if let Some(m) = metrics_listener {
+        let app = Router::new()
+            .route("/metrics", get(metrics))
+            .with_state(Arc::clone(&shared));
+        tokio::spawn(async move {
+            if let Err(e) = axum::serve(m, app).await {
+                tracing::warn!("metrics: {e}");
+            }
+        });
+    }
     match onion {
         Some(o) => tokio::try_join!(run(listener, false), run(o, true)).map(|_| ()),
         None => run(listener, false).await,
@@ -238,6 +259,7 @@ struct Relay {
     connections: HashMap<Origin, usize>,
     creations: HashMap<Origin, Bucket>,
     next_conn: u64,
+    stats: Stats,
 }
 
 /// Per-queue state that never touches the disk (ADR-005).
@@ -426,16 +448,12 @@ async fn connection(shared: Arc<Shared>, mut ws: WebSocket, origin: Origin) {
         let ok = *n < limits.connections(origin);
         if ok {
             *n += 1;
+            relay.stats.connections[usize::from(origin == Origin::Onion)] += 1;
         }
         ok
     };
     if !allowed {
-        let _ = send(
-            &mut ws,
-            &error(None, ErrorCode::RateLimited),
-            limits.send_timeout,
-        )
-        .await;
+        let _ = send(&shared, &mut ws, &error(None, ErrorCode::RateLimited)).await;
         return;
     }
 
@@ -464,7 +482,7 @@ async fn connection(shared: Arc<Shared>, mut ws: WebSocket, origin: Origin) {
         Err(code) => Err(code),
     };
     if let Err(code) = result {
-        let _ = send(&mut ws, &error(None, code), limits.send_timeout).await;
+        let _ = send(&shared, &mut ws, &error(None, code)).await;
     }
 
     let mut relay = shared.lock();
@@ -514,7 +532,7 @@ async fn serve_client(
                         let frame = ClientFrame::decode(&bytes).map_err(ErrorCode::from)?;
                         let (replies, backlog) = handle(shared, conn, &mut mine, origin, frame)?;
                         for reply in replies {
-                            send(ws, &reply, limits.send_timeout).await?;
+                            send(shared, ws, &reply).await?;
                         }
                         if let Some(q) = backlog {
                             let up_to = send_backlog(shared, ws, q).await?;
@@ -530,7 +548,7 @@ async fn serve_client(
                 // Queued while its pages went out, and sent with them.
                 Some(ServerFrame::Deliver { recv_id, relay_id, .. })
                     if sent_up_to.get(&recv_id).is_some_and(|&n| relay_id <= n) => {}
-                Some(frame) => send(ws, &frame, limits.send_timeout).await?,
+                Some(frame) => send(shared, ws, &frame).await?,
                 None => return Ok(()),
             },
             () = conn.kill.notified() => return Ok(()),
@@ -552,7 +570,6 @@ async fn serve_client(
 /// Stored envelopes of a queue just subscribed to, page by page, then its
 /// key count. Returns the last id sent.
 async fn send_backlog(shared: &Shared, ws: &mut WebSocket, q: QueueId) -> Result<u64, ErrorCode> {
-    let timeout = shared.config.limits.send_timeout;
     let mut sent_up_to = 0;
     loop {
         let (page, last) = db(shared.lock().db.queued_after(&q, sent_up_to, QUEUE_PAGE))?;
@@ -566,11 +583,11 @@ async fn send_backlog(shared: &Shared, ws: &mut WebSocket, q: QueueId) -> Result
                 relay_id: e.id,
                 envelope: e.envelope,
             };
-            send(ws, &frame, timeout).await?;
+            send(shared, ws, &frame).await?;
         }
     }
     let count = key_count(&shared.lock().db, q)?;
-    send(ws, &count, timeout).await?;
+    send(shared, ws, &count).await?;
     Ok(sent_up_to)
 }
 
@@ -919,6 +936,8 @@ fn put(
         return Ok(Some(ErrorCode::QueueFull));
     }
     let relay_id = db(relay.db.enqueue(&to, &envelope, unix_now()))?;
+    relay.stats.envelopes += 1;
+    relay.stats.envelope_bytes += size;
     let deliver = ServerFrame::Deliver {
         recv_id: to,
         relay_id,
@@ -951,8 +970,138 @@ fn error(client_id: Option<u64>, code: ErrorCode) -> ServerFrame {
     ServerFrame::Error { client_id, code }
 }
 
-async fn send(ws: &mut WebSocket, frame: &ServerFrame, timeout: Duration) -> Result<(), ErrorCode> {
-    write(ws, Message::Binary(frame.encode().into()), timeout).await
+async fn send(shared: &Shared, ws: &mut WebSocket, frame: &ServerFrame) -> Result<(), ErrorCode> {
+    let timeout = shared.config.limits.send_timeout;
+    write(ws, Message::Binary(frame.encode().into()), timeout).await?;
+    // Only frames that left: a dropped peer must not count as `internal`.
+    if let ServerFrame::Error { code, .. } = frame {
+        shared.lock().stats.errors[error_index(*code)] += 1;
+    }
+    Ok(())
+}
+
+/// ADR-052: relay-wide totals since start, never per queue or per IP.
+#[derive(Default)]
+struct Stats {
+    /// Accepted connections: direct, onion.
+    connections: [u64; 2],
+    envelopes: u64,
+    envelope_bytes: u64,
+    errors: [u64; ERROR_NAMES.len()],
+}
+
+const ERROR_NAMES: [&str; 8] = [
+    "unsupported_version",
+    "malformed",
+    "too_large",
+    "rate_limited",
+    "no_keys",
+    "unknown_queue",
+    "queue_full",
+    "internal",
+];
+
+/// Exhaustive, so a new `ErrorCode` cannot be counted under a wrong name.
+fn error_index(code: ErrorCode) -> usize {
+    match code {
+        ErrorCode::UnsupportedVersion => 0,
+        ErrorCode::Malformed => 1,
+        ErrorCode::TooLarge => 2,
+        ErrorCode::RateLimited => 3,
+        ErrorCode::NoKeys => 4,
+        ErrorCode::UnknownQueue => 5,
+        ErrorCode::QueueFull => 6,
+        ErrorCode::Internal => 7,
+    }
+}
+
+/// ADR-052: Prometheus text format, aggregates only.
+async fn metrics(State(shared): State<Arc<Shared>>) -> impl IntoResponse {
+    use std::fmt::Write;
+    let relay = shared.lock();
+    let s = &relay.stats;
+    let (mut direct, mut onion) = (0, 0);
+    for (origin, &n) in &relay.connections {
+        match origin {
+            Origin::Ip(_) => direct += n as u64,
+            Origin::Onion => onion += n as u64,
+        }
+    }
+    let mut out = String::new();
+    let mut put = |name: &str, kind: &str, help: &str, lines: Vec<(String, u64)>| {
+        let _ = writeln!(out, "# HELP termchat_relay_{name} {help}");
+        let _ = writeln!(out, "# TYPE termchat_relay_{name} {kind}");
+        for (labels, value) in lines {
+            let _ = writeln!(out, "termchat_relay_{name}{labels} {value}");
+        }
+    };
+    let one = |v: u64| vec![(String::new(), v)];
+    let via = |d: u64, o: u64| {
+        vec![
+            (r#"{via="direct"}"#.into(), d),
+            (r#"{via="onion"}"#.into(), o),
+        ]
+    };
+    let version = format!(r#"{{version="{}"}}"#, env!("CARGO_PKG_VERSION"));
+    put(
+        "build_info",
+        "gauge",
+        "The running version.",
+        vec![(version, 1)],
+    );
+    put(
+        "connections",
+        "gauge",
+        "Open connections.",
+        via(direct, onion),
+    );
+    let [total_direct, total_onion] = s.connections;
+    put(
+        "connections_total",
+        "counter",
+        "Connections accepted since start.",
+        via(total_direct, total_onion),
+    );
+    put(
+        "queues_online",
+        "gauge",
+        "Queues with a reader connected.",
+        one(relay.online.len() as u64),
+    );
+    put(
+        "stored_bytes",
+        "gauge",
+        "Ciphertext waiting on disk.",
+        one(relay.db.total_queue_bytes()),
+    );
+    put(
+        "envelopes_total",
+        "counter",
+        "Envelopes accepted into queues.",
+        one(s.envelopes),
+    );
+    put(
+        "envelope_bytes_total",
+        "counter",
+        "Bytes of accepted envelopes, padded.",
+        one(s.envelope_bytes),
+    );
+    let errors = ERROR_NAMES.iter().zip(s.errors);
+    put(
+        "errors_total",
+        "counter",
+        "Error frames sent to clients.",
+        errors
+            .map(|(n, v)| (format!(r#"{{code="{n}"}}"#), v))
+            .collect(),
+    );
+    (
+        [(
+            axum::http::header::CONTENT_TYPE,
+            "text/plain; version=0.0.4",
+        )],
+        out,
+    )
 }
 
 /// A peer that does not read for `timeout` is gone as far as we are concerned.

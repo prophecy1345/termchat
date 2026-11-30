@@ -1,9 +1,9 @@
 //! Relay server: forwards encrypted envelopes, never sees plaintext.
 
 use anyhow::{Context, bail};
-use termchat_relay::{Config, Limits, serve};
+use termchat_relay::{Config, Limits, serve_with_metrics};
 
-const USAGE: &str = "usage: termchat-relay [--listen 127.0.0.1:8080] [--onion-listen 127.0.0.1:8081] [--trust-proxy] [--reports termchat-reports.log] [--db termchat-relay.db]";
+const USAGE: &str = "usage: termchat-relay [--listen 127.0.0.1:8080] [--onion-listen 127.0.0.1:8081] [--metrics-listen 127.0.0.1:9464] [--trust-proxy] [--reports termchat-reports.log] [--db termchat-relay.db]";
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
@@ -14,6 +14,7 @@ async fn main() -> anyhow::Result<()> {
 
     let mut listen = "127.0.0.1:8080".to_string();
     let mut onion_listen = None;
+    let mut metrics_listen = None;
     let mut trust_proxy = false;
     let mut reports = "termchat-reports.log".to_string();
     let mut db = "termchat-relay.db".to_string();
@@ -28,6 +29,9 @@ async fn main() -> anyhow::Result<()> {
                 tracing::warn!("--host is no longer used and can be removed");
             }
             "--onion-listen" => onion_listen = Some(args.next().context(USAGE)?),
+            "--metrics-listen" => {
+                metrics_listen = Some(metrics_addr(&args.next().context(USAGE)?)?)
+            }
             "--trust-proxy" => trust_proxy = true,
             "--reports" => reports = args.next().context(USAGE)?,
             "--db" => db = args.next().context(USAGE)?,
@@ -40,10 +44,15 @@ async fn main() -> anyhow::Result<()> {
         Some(addr) => Some(tokio::net::TcpListener::bind(addr).await?),
         None => None,
     };
-    tracing::info!("listening on {listen} (onion: {onion_listen:?})");
-    serve(
+    let metrics = match metrics_listen {
+        Some(addr) => Some(tokio::net::TcpListener::bind(addr).await?),
+        None => None,
+    };
+    tracing::info!("listening on {listen} (onion: {onion_listen:?}, metrics: {metrics_listen:?})");
+    serve_with_metrics(
         listener,
         onion,
+        metrics,
         Config {
             trust_proxy,
             db: Some(db.into()),
@@ -53,4 +62,28 @@ async fn main() -> anyhow::Result<()> {
     )
     .await?;
     Ok(())
+}
+
+/// ADR-052: metrics only on loopback; no flag overrides this.
+fn metrics_addr(arg: &str) -> anyhow::Result<std::net::SocketAddr> {
+    let addr: std::net::SocketAddr = arg
+        .parse()
+        .context("--metrics-listen takes an IP address and port, like 127.0.0.1:9464")?;
+    if !addr.ip().is_loopback() {
+        bail!("--metrics-listen must be a loopback address (127.0.0.1 or [::1]), not {addr}");
+    }
+    Ok(addr)
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn metrics_only_on_loopback() {
+        assert!(super::metrics_addr("127.0.0.1:9464").is_ok());
+        assert!(super::metrics_addr("[::1]:9464").is_ok());
+        assert!(super::metrics_addr("0.0.0.0:9464").is_err());
+        assert!(super::metrics_addr("10.0.0.1:9464").is_err());
+        assert!(super::metrics_addr("[::]:9464").is_err());
+        assert!(super::metrics_addr("localhost:9464").is_err());
+    }
 }

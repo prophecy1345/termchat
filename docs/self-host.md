@@ -139,6 +139,36 @@ them controls only their own. Two relays run by one person on two servers do
 not give this: one operator still sees both sides; it only helps if one of the
 servers is seized or broken into.
 
+## Metrics (Prometheus)
+
+Off by default. To turn on, add a loopback address (ADR-052):
+
+```sh
+termchat-relay --listen 127.0.0.1:8090 --metrics-listen 127.0.0.1:9464
+```
+
+`GET http://127.0.0.1:9464/metrics` gives relay-wide numbers only: open and
+total connections (direct and onion), queues with a reader online, bytes
+waiting on disk, envelopes and bytes accepted, and error frames by code. No
+queue IDs, no IP addresses. The relay refuses any address that is not
+loopback; reach it from another machine through an SSH tunnel.
+
+```yaml
+scrape_configs:
+  - job_name: termchat-relay
+    scrape_interval: 60s
+    static_configs:
+      - targets: ["127.0.0.1:9464"]
+```
+
+- **Keep the interval long and the retention short** on a small relay. The
+  relay deletes an envelope once delivered; Prometheus keeps its series (15
+  days by default). With few users, `envelopes_total` every 15 s shows when
+  someone was active, though not who.
+- **Do not enable it on a shared machine**: any local user can read it.
+- **Docker** (option A) is not supported: loopback inside the container is
+  not reachable from the host.
+
 ## Running it well
 
 - **Availability alerts.** Put a `termchat watch` watcher on a separate host.

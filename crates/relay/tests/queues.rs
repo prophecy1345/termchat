@@ -836,3 +836,95 @@ async fn a_full_relay_still_takes_small_queues() {
         "but not past a tenth over the cap"
     );
 }
+
+/// One plain HTTP/1.1 GET, enough for `/metrics`.
+async fn get(addr: std::net::SocketAddr, path: &str) -> String {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let mut s = TcpStream::connect(addr).await.unwrap();
+    let req = format!("GET {path} HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n");
+    s.write_all(req.as_bytes()).await.unwrap();
+    let mut out = String::new();
+    s.read_to_string(&mut out).await.unwrap();
+    out
+}
+
+/// ADR-052: aggregates move, and nothing names a queue or an address.
+#[tokio::test]
+async fn metrics_count_without_naming_anyone() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("ws://127.0.0.1:{}/", listener.local_addr().unwrap().port());
+    let metrics = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = metrics.local_addr().unwrap();
+    let config = Config {
+        trust_proxy: false,
+        db: None,
+        reports: None,
+        limits: Limits {
+            sends_per_queue: Rate {
+                burst: 1.0,
+                per_sec: 0.001,
+            },
+            ..Limits::default()
+        },
+    };
+    tokio::spawn(termchat_relay::serve_with_metrics(
+        listener,
+        None,
+        Some(metrics),
+        config,
+    ));
+    let mut owner = Ws::new(&url).await;
+    let q = owner.create().await;
+    owner.subscribe(&q).await;
+    let mut w = Ws::new(&url).await;
+    assert_eq!(
+        w.put(1, q.send_id, 1).await,
+        ServerFrame::Accepted { client_id: 1 }
+    );
+    assert_eq!(
+        w.put(2, q.send_id, 1).await,
+        err(Some(2), ErrorCode::RateLimited)
+    );
+
+    let page = get(addr, "/metrics").await;
+    assert!(page.starts_with("HTTP/1.1 200"), "{page}");
+    assert!(page.contains("text/plain; version=0.0.4"));
+    for line in [
+        "termchat_relay_connections{via=\"direct\"} 2",
+        "termchat_relay_connections{via=\"onion\"} 0",
+        "termchat_relay_connections_total{via=\"direct\"} 2",
+        "termchat_relay_queues_online 1",
+        "termchat_relay_stored_bytes 64",
+        "termchat_relay_envelopes_total 1",
+        "termchat_relay_envelope_bytes_total 64",
+        "termchat_relay_errors_total{code=\"rate_limited\"} 1",
+        "termchat_relay_errors_total{code=\"queue_full\"} 0",
+        concat!(
+            "termchat_relay_build_info{version=\"",
+            env!("CARGO_PKG_VERSION"),
+            "\"} 1"
+        ),
+    ] {
+        assert!(page.lines().any(|l| l == line), "missing {line}:\n{page}");
+    }
+    let body = page.split("\r\n\r\n").nth(1).unwrap();
+    assert!(!body.contains("127.0.0.1"));
+    for id in [q.recv_id, q.send_id] {
+        let hex: String = id.iter().map(|b| format!("{b:02x}")).collect();
+        assert!(!body.contains(&hex));
+    }
+
+    drop(w);
+    let deadline = tokio::time::Instant::now() + WAIT;
+    while !get(addr, "/metrics")
+        .await
+        .contains("termchat_relay_connections{via=\"direct\"} 1\n")
+    {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the closed connection still counts"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(get(addr, "/").await.starts_with("HTTP/1.1 404"));
+}

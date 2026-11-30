@@ -31,7 +31,9 @@ as it is acknowledged); the report log (only texts recipients chose to disclose,
 with no queue and no sender). No user keys, message contents, nicknames, IP
 addresses, senders, history of delivered messages, or "who wrote to whom".
 A relay upgraded from version 1 erases its old database, which held all of
-that (ADR-023).
+that (ADR-023). If the operator turns on metrics (ADR-052, off by default),
+their Prometheus keeps relay-wide counts over time; on a relay with few users
+that shows when someone was active, for as long as Prometheus keeps it.
 
 ## Protected against
 
