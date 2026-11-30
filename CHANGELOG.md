@@ -3,14 +3,15 @@
 Shown inside termchat.app: Ctrl+P, n in the terminal, Settings → What's new in
 the desktop app.
 
-## 0.48.1
+## 0.48.2
 
-0.48.0 was built but not published; its changes are here.
+0.48.0 and 0.48.1 were built but not published; their changes are here.
 
 - Android: a document sent in the background can no longer reach another
   contact when the chat list changes meanwhile.
-- Battery and storage: incoming messages are saved together, about once a
-  second, instead of the whole state after each one (ADR-053). A burst of
+- Battery and storage: incoming messages are saved together, at most once
+  a second, instead of the whole state after each one (ADR-053); the
+  relay hears they arrived with the next save. A burst of
   messages no longer writes the phone's storage over and over. After a
   crash, up to a second of messages arrives again.
 - Secrets: a secret answer kept by an earlier version loses its value when
