@@ -308,7 +308,14 @@ struct ConnLimits {
     frames: Bucket,
     claims: Bucket,
     reports: Bucket,
+    /// ADR-054: per queue written to, the `client_id` refused for now and
+    /// why; later sends there are refused alike until it is accepted.
+    held: HashMap<QueueId, (u64, ErrorCode)>,
 }
+
+/// ADR-054: queues held at once per connection; past this a refusal holds
+/// nothing, and an honest client keeps one frame in flight there anyway.
+const MAX_HELD: usize = 64;
 
 /// At most one wake-up per queue in this time (ADR-012).
 const PUSH_GAP: Duration = Duration::from_secs(30);
@@ -542,6 +549,7 @@ async fn serve_client(
         frames: Bucket::full(limits.frames_per_connection, now),
         claims: Bucket::full(limits.claims_per_connection, now),
         reports: Bucket::full(limits.reports_per_connection, now),
+        held: HashMap::new(),
     };
     // Per subscribed queue: envelopes up to this id went out in its pages.
     let mut sent_up_to: HashMap<QueueId, u64> = HashMap::new();
@@ -732,9 +740,23 @@ fn handle(
             envelope,
         } => {
             if let Some(to) = db(relay.db.recv_id(&send_id))? {
+                // ADR-054: nothing written behind a refused send is stored before it.
+                if let Some(&(held, code)) = mine.held.get(&send_id)
+                    && client_id > held
+                {
+                    return reply(vec![error(Some(client_id), code)]);
+                }
                 return match put(relay, limits, to, envelope, now)? {
-                    None => reply(vec![ServerFrame::Accepted { client_id }]),
-                    Some(code) => reply(vec![error(Some(client_id), code)]),
+                    None => {
+                        mine.held.remove(&send_id);
+                        reply(vec![ServerFrame::Accepted { client_id }])
+                    }
+                    Some(code) => {
+                        if mine.held.len() < MAX_HELD || mine.held.contains_key(&send_id) {
+                            mine.held.insert(send_id, (client_id, code));
+                        }
+                        reply(vec![error(Some(client_id), code)])
+                    }
                 };
             }
             // ADR-027: a group's message goes to each reader's queue. One

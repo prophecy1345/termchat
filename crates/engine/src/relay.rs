@@ -25,6 +25,10 @@ const MAX_DELAY: Duration = Duration::from_secs(60);
 const IDLE: Duration = Duration::from_secs(90);
 /// First wait before a refused `Send` goes again; doubles up to `MAX_DELAY` (ADR-020).
 const RETRY_DELAY: Duration = Duration::from_secs(2);
+/// ADR-054: `Send` frames on the wire to one queue, on a relay that keeps
+/// their order after a refusal. Enough to cover a round trip over Tor.
+const IN_FLIGHT: usize = 8;
+const ORDERED_RELAY: (u32, u32, u32) = (0, 49, 0);
 /// ADR-012: on a wake-up, a link that heard nothing for this long (the relay
 /// pings every 30 s) is checked with a ping of ours.
 const STALE: Duration = Duration::from_secs(35);
@@ -101,6 +105,8 @@ pub struct Relay {
 struct Outgoing {
     frame: ClientFrame,
     group_session: Option<Arc<AtomicBool>>,
+    /// To a group: the relay does not hold its order (ADR-054), one at a time.
+    group: bool,
 }
 
 impl Outgoing {
@@ -176,6 +182,7 @@ impl Relay {
             events: events_tx,
             pending: BTreeMap::new(),
             in_flight: BTreeMap::new(),
+            ordered: false,
             retry: BTreeMap::new(),
             relay_version: None,
             delay,
@@ -201,13 +208,23 @@ impl Relay {
 
     /// Queues a frame. `Send` frames survive reconnects until the relay answers.
     pub fn send(&self, frame: ClientFrame) -> Result<(), Error> {
-        self.send_scoped(frame, None)
+        self.queue_frame(frame, None, false)
     }
 
+    /// A frame to a group.
     pub(crate) fn send_scoped(
         &self,
         frame: ClientFrame,
         group_session: Option<Arc<AtomicBool>>,
+    ) -> Result<(), Error> {
+        self.queue_frame(frame, group_session, true)
+    }
+
+    fn queue_frame(
+        &self,
+        frame: ClientFrame,
+        group_session: Option<Arc<AtomicBool>>,
+        group: bool,
     ) -> Result<(), Error> {
         let counted = matches!(frame, ClientFrame::Send { .. });
         if counted {
@@ -217,6 +234,7 @@ impl Relay {
             .send(Outgoing {
                 frame,
                 group_session,
+                group,
             })
             .map_err(|_| {
                 if counted {
@@ -275,9 +293,12 @@ struct Link {
     events: mpsc::Sender<Event>,
     /// Unanswered `Send` frames by `client_id`.
     pending: BTreeMap<u64, Outgoing>,
-    /// ADR-020: per queue written to, the one `Send` on the wire, so the
-    /// relay takes them in order even when it refuses one for now.
-    in_flight: BTreeMap<QueueId, u64>,
+    /// ADR-020, ADR-054: per queue written to, the `Send` frames on the wire,
+    /// oldest first, so the relay takes them in order even when it refuses
+    /// one for now.
+    in_flight: BTreeMap<QueueId, Vec<u64>>,
+    /// The relay of this connection holds order after a refusal (ADR-054).
+    ordered: bool,
     /// Queues with a refused `Send` that was not yet accepted.
     retry: BTreeMap<QueueId, Retry>,
     /// From the last upgrade response, until `talk` reports it.
@@ -317,7 +338,7 @@ enum Answer {
     /// An answer with no matching pending send.
     Unsolicited,
     /// Refused for now; the engine is not told.
-    Retry,
+    Retry(QueueId),
     /// Accepted or refused for good; this recipient's queue moves on.
     Done(QueueId),
 }
@@ -445,7 +466,12 @@ impl Link {
         if self.handshake(&mut ws).await.is_none() {
             return End::Lost(false);
         }
-        if let Some(v) = self.relay_version.take()
+        let v = self.relay_version.take();
+        self.ordered = v
+            .as_deref()
+            .and_then(parse_version)
+            .is_some_and(|v| v >= ORDERED_RELAY);
+        if let Some(v) = v
             && self.events.send(Event::RelayVersion(v)).await.is_err()
         {
             return End::Lost(false);
@@ -513,7 +539,14 @@ impl Link {
                     let Some(frame) = frame else { return End::Lost(true) };
                     match self.answered(&frame) {
                         Answer::Other => {}
-                        Answer::Retry | Answer::Unsolicited => continue,
+                        Answer::Unsolicited => continue,
+                        // The last answer behind a refusal may free the line for the retry.
+                        Answer::Retry(to) => {
+                            if self.pump(&mut ws, to).await.is_none() {
+                                return End::Lost(true);
+                            }
+                            continue;
+                        }
                         Answer::Done(to) => {
                             if self.pump(&mut ws, to).await.is_none() {
                                 return End::Lost(true);
@@ -556,10 +589,13 @@ impl Link {
         let Some(to) = self.pending.get(&id).and_then(|o| queue(&o.frame)) else {
             return Answer::Unsolicited;
         };
-        if self.in_flight.get(&to) != Some(&id) {
+        let Some(wire) = self.in_flight.get_mut(&to) else {
             return Answer::Unsolicited;
-        }
-        self.in_flight.remove(&to);
+        };
+        let Some(at) = wire.iter().position(|&w| w == id) else {
+            return Answer::Unsolicited;
+        };
+        wire.remove(at);
         if let ServerFrame::Error { code, .. } = frame
             && matches!(
                 code,
@@ -571,9 +607,12 @@ impl Link {
                 due: None,
                 wait: RETRY_DELAY,
             });
-            r.due = Some(Instant::now() + jitter(r.wait));
-            r.wait = (r.wait * 2).min(MAX_DELAY);
-            return Answer::Retry;
+            // The frames refused behind it do not add to the wait (ADR-054).
+            if r.due.is_none() {
+                r.due = Some(Instant::now() + jitter(r.wait));
+                r.wait = (r.wait * 2).min(MAX_DELAY);
+            }
+            return Answer::Retry(to);
         }
         if self.pending.remove(&id).is_some() {
             self.unanswered.fetch_sub(1, Ordering::Relaxed);
@@ -582,32 +621,43 @@ impl Link {
         Answer::Done(to)
     }
 
-    /// Puts the oldest unanswered frame to `to` on the wire, unless one is
-    /// there already or a refused one waits for its retry.
+    /// Puts the oldest unanswered frames to `to` on the wire: up to
+    /// `IN_FLIGHT` on an ordered relay (ADR-054), else one; none while a
+    /// refused one waits for its retry, and one at a time until it is taken.
     async fn pump<S: AsyncRead + AsyncWrite + Unpin>(
         &mut self,
         ws: &mut WebSocketStream<S>,
         to: QueueId,
     ) -> Option<()> {
-        let waiting = self.retry.get(&to).is_some_and(|r| r.due.is_some());
-        if waiting || self.in_flight.contains_key(&to) {
+        let retrying = self.retry.get(&to);
+        if retrying.is_some_and(|r| r.due.is_some()) {
             return Some(());
         }
+        let wide = self.ordered && retrying.is_none();
         loop {
+            let wire = self.in_flight.entry(to).or_default();
             let next = self
                 .pending
                 .iter()
-                .find(|(_, o)| queue(&o.frame) == Some(to));
+                .find(|(id, o)| queue(&o.frame) == Some(to) && !wire.contains(id));
             let Some((&id, outgoing)) = next else {
                 return Some(());
             };
-            // A move or revocation invalidates ciphertext still queued here.
-            if !outgoing.cancelled() {
-                self.in_flight.insert(to, id);
-                return write(ws, &outgoing.frame).await;
+            let room = match wide && !outgoing.group {
+                true => IN_FLIGHT,
+                false => 1,
+            };
+            if wire.len() >= room {
+                return Some(());
             }
-            self.pending.remove(&id);
-            self.unanswered.fetch_sub(1, Ordering::Relaxed);
+            // A move or revocation invalidates ciphertext still queued here.
+            if outgoing.cancelled() {
+                self.pending.remove(&id);
+                self.unanswered.fetch_sub(1, Ordering::Relaxed);
+                continue;
+            }
+            wire.push(id);
+            write(ws, &outgoing.frame).await?;
         }
     }
 
@@ -831,6 +881,83 @@ mod tests {
             Some(Event::Frame(ServerFrame::Accepted { client_id: 3 }))
         ));
         assert_eq!(relay.unanswered(), 0);
+    }
+
+    /// ADR-054: on an ordered relay up to `IN_FLIGHT` frames to one queue go
+    /// at once; after a refusal only the refused one goes again, and the
+    /// window opens once the relay took it.
+    #[tokio::test]
+    #[allow(clippy::unwrap_used, clippy::result_large_err)] // tungstenite's callback type
+    async fn an_ordered_relay_gets_a_window_and_a_refusal_closes_it() {
+        use termchat_proto::Envelope;
+        use tokio::net::TcpListener;
+        use tokio_tungstenite::tungstenite::handshake::server::{Request, Response};
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let (relay, mut events) = Relay::connect(
+            &format!("ws://{}/", listener.local_addr().unwrap()),
+            Dial::Direct,
+        )
+        .unwrap();
+        let (server, _) = listener.accept().await.unwrap();
+        let header = |_: &Request, mut response: Response| {
+            let v = "0.49.0".parse().unwrap();
+            response.headers_mut().insert(VERSION_HEADER, v);
+            Ok(response)
+        };
+        let mut ws = tokio_tungstenite::accept_hdr_async(server, header)
+            .await
+            .unwrap();
+        async fn next(ws: &mut WebSocketStream<tokio::net::TcpStream>) -> u64 {
+            let frame = tokio::time::timeout(Duration::from_secs(10), ws.next()).await;
+            match ClientFrame::decode(&frame.unwrap().unwrap().unwrap().into_data()).unwrap() {
+                ClientFrame::Send { client_id, .. } => client_id,
+                ClientFrame::Hello { .. } => 0,
+                other => panic!("{other:?}"),
+            }
+        }
+        assert_eq!(next(&mut ws).await, 0);
+        assert!(matches!(events.recv().await, Some(Event::RelayVersion(_))));
+        let send = |client_id| ClientFrame::Send {
+            client_id,
+            send_id: [7; 16],
+            envelope: Envelope {
+                version: VERSION,
+                olm_type: 0,
+                body: vec![1],
+            },
+        };
+        for id in 1..=10 {
+            relay.send(send(id)).unwrap();
+        }
+        for id in 1..=8 {
+            assert_eq!(next(&mut ws).await, id);
+        }
+        let quiet = Duration::from_millis(300);
+        assert!(
+            tokio::time::timeout(quiet, ws.next()).await.is_err(),
+            "no ninth before an answer"
+        );
+        let answer = |frame: ServerFrame| Message::Binary(frame.encode().into());
+        for id in 1..=8 {
+            let refused = ServerFrame::Error {
+                client_id: Some(id),
+                code: ErrorCode::RateLimited,
+            };
+            ws.send(answer(refused)).await.unwrap();
+        }
+        assert_eq!(next(&mut ws).await, 1, "the refused one goes again alone");
+        assert!(
+            tokio::time::timeout(quiet, ws.next()).await.is_err(),
+            "nothing behind it until it is taken"
+        );
+        ws.send(answer(ServerFrame::Accepted { client_id: 1 }))
+            .await
+            .unwrap();
+        for id in 2..=9 {
+            assert_eq!(next(&mut ws).await, id);
+        }
+        assert_eq!(relay.unanswered(), 9);
     }
 
     #[test]

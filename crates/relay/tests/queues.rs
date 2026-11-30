@@ -369,6 +369,47 @@ async fn writes_are_limited_per_queue_whoever_writes() {
     );
 }
 
+/// ADR-054: after a refusal, later sends to that queue on that connection
+/// are refused alike, without using the budget, until the refused one is
+/// accepted; so nothing overtakes it. Other connections are not held.
+#[tokio::test]
+async fn a_refused_send_holds_later_ones_on_its_connection() {
+    let url = start(Limits {
+        sends_per_queue: Rate {
+            burst: 1.0,
+            per_sec: 4.0,
+        },
+        ..Limits::default()
+    })
+    .await;
+    let mut owner = Ws::new(&url).await;
+    let q = owner.create().await;
+    let mut w = Ws::new(&url).await;
+    let ok = |client_id| ServerFrame::Accepted { client_id };
+    assert_eq!(w.put(1, q.send_id, 1).await, ok(1));
+    assert_eq!(
+        w.put(2, q.send_id, 2).await,
+        err(Some(2), ErrorCode::RateLimited)
+    );
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    // The budget has one again, yet 3 may not go before 2.
+    assert_eq!(
+        w.put(3, q.send_id, 3).await,
+        err(Some(3), ErrorCode::RateLimited)
+    );
+    // Another connection is not held.
+    let mut other = Ws::new(&url).await;
+    assert_eq!(other.put(9, q.send_id, 9).await, ok(9));
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(
+        w.put(2, q.send_id, 2).await,
+        ok(2),
+        "the held refusal used no budget"
+    );
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(w.put(3, q.send_id, 3).await, ok(3));
+}
+
 /// ADR-043 amendment 1, ADR-047: document chunks (any body above 8 KiB)
 /// have a budget of their own, so they neither use up nor wait for text's.
 #[tokio::test]
@@ -401,7 +442,9 @@ async fn parts_are_paced_apart_from_text() {
     }
     w.send(part(3)).await;
     assert_eq!(w.recv().await, err(Some(3), ErrorCode::RateLimited));
-    // Text still has its whole budget, and then runs out on its own.
+    // Text still has its whole budget, and then runs out on its own. A new
+    // connection: this one now holds sends to the queue (ADR-054).
+    let mut w = Ws::new(&url).await;
     for id in 4..=5 {
         assert_eq!(
             w.put(id, q.send_id, 1).await,
@@ -459,6 +502,8 @@ async fn an_invite_queue_charges_large_envelopes_by_size() {
     assert_eq!(w.recv().await, ServerFrame::Accepted { client_id: 1 });
     w.send(large(2, invite.send_id)).await;
     assert_eq!(w.recv().await, err(Some(2), ErrorCode::RateLimited));
+    // A new connection: this one now holds sends to the invite (ADR-054).
+    let mut w = Ws::new(&url).await;
     assert_eq!(
         w.put(3, invite.send_id, 1).await,
         ServerFrame::Accepted { client_id: 3 }

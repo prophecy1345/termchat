@@ -129,6 +129,13 @@ R -> C  PushSet                                  // or Error { Malformed } for a
   Unacknowledged envelopes are delivered again on every subscription. The
   queue lives in SQLite with a TTL (ADR-005). Only a subscriber of the queue
   can acknowledge.
+- Order after a refusal (ADR-054): once the relay refuses a `Send` to a queue
+  for now (`RateLimited`, `QueueFull`, `Internal`), it refuses every later
+  `Send` to that queue on that connection with a larger `client_id`, with the
+  same code and without storing it, until the refused `client_id` comes again
+  and is accepted. Group sends are not covered. From 0.49.0 a client keeps up
+  to 8 `Send` frames to one queue in flight on such a relay, one on an older
+  relay and for groups.
 - `Accepted` means the relay took the envelope; the client shows it as "on the
   relay". There are no end-to-end read receipts.
 - `Deliver` names no sender: the relay does not know one. The client knows the
