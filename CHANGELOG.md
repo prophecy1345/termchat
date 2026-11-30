@@ -179,7 +179,7 @@ the desktop app.
 
 - Markdown in messages, groups and Notes: **bold**, *italic*,
   ~~strikethrough~~, `code`, code blocks, quotes, lists and
-  [label](address) links (ADR-048). One parser in the engine reads it
+  `[label](address)` links (ADR-048). One parser in the engine reads it
   for all three apps; HTML, images and headings stay plain text.
 - A link shows its full address next to the label. Clicking or tapping
   it copies the address; termchat.app never opens it. In the terminal,

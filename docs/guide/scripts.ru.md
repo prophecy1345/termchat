@@ -263,7 +263,7 @@ fi
 
 ## Запросить у человека секрет
 
-`termchat ask-secret` спрашивает так же и получает обратно значение: пароль, токен, ключ, который есть у кого-то другого. Значение уходит в stdout ровно в том виде, в каком отправлено, без добавленного перевода строки, так что скрипт получает его, ни разу не записав в файл. [ADR-051](../adr/051-ask-secret.ru.md)
+`termchat ask-secret` спрашивает так же и получает обратно значение: пароль, токен, ключ, который есть у кого-то другого. Значение уходит в stdout ровно в том виде, в каком отправлено, без добавленного перевода строки, так что скрипт получает его, ни разу не записав в файл. [ADR-051](https://github.com/prophecy1345/termchat/blob/main/docs/adr/051-ask-secret.ru.md)
 
 ```sh
 DB_PASSWORD=$(termchat ask-secret alice "staging DB password for the 02:00 migration" --timeout 10m) || exit 1
@@ -370,7 +370,7 @@ termchat page --to alice --then bob --every 5m --escalate 15m --key disk-web1 \
 
 ## Пейджер для агентов кода
 
-Агент кода (Claude Code, Codex, Cursor и другие) может сообщить на телефон, что долгая задача готова, или задать вопрос «да или нет» и дождаться ответа. `termchat mcp` — локальный MCP-сервер для этого, через работающий daemon. Нужны Linux или macOS и запущенный `termchat daemon` с тем же `TERMCHAT_HOME`. [ADR-049](../adr/049-mcp-pager.ru.md)
+Агент кода (Claude Code, Codex, Cursor и другие) может сообщить на телефон, что долгая задача готова, или задать вопрос «да или нет» и дождаться ответа. `termchat mcp` — локальный MCP-сервер для этого, через работающий daemon. Нужны Linux или macOS и запущенный `termchat daemon` с тем же `TERMCHAT_HOME`. [ADR-049](https://github.com/prophecy1345/termchat/blob/main/docs/adr/049-mcp-pager.ru.md)
 
 Куда идут сообщения, задаётся один раз, в строке конфига. Агент изменить это не может.
 

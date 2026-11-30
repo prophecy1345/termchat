@@ -263,7 +263,7 @@ Anyone who can send as Alice's primary device, including someone with her unlock
 
 ## Ask a person for a secret
 
-`termchat ask-secret` asks the same way and takes a value back: a password, a token, a key someone else holds. The value goes to stdout, exactly as sent and with no newline added, so a script takes it without it ever sitting in a file. [ADR-051](../adr/051-ask-secret.md)
+`termchat ask-secret` asks the same way and takes a value back: a password, a token, a key someone else holds. The value goes to stdout, exactly as sent and with no newline added, so a script takes it without it ever sitting in a file. [ADR-051](https://github.com/prophecy1345/termchat/blob/main/docs/adr/051-ask-secret.md)
 
 ```sh
 DB_PASSWORD=$(termchat ask-secret alice "staging DB password for the 02:00 migration" --timeout 10m) || exit 1
@@ -370,7 +370,7 @@ An acknowledgement only stops the reminders. It authorizes nothing on the server
 
 ## A pager for coding agents
 
-A coding agent (Claude Code, Codex, Cursor and others) can tell you on your phone that a long task is done, or ask a yes or no question and wait for your answer. `termchat mcp` is a local MCP server for it, through the running daemon. It needs Linux or macOS and a running `termchat daemon` for the same `TERMCHAT_HOME`. [ADR-049](../adr/049-mcp-pager.md)
+A coding agent (Claude Code, Codex, Cursor and others) can tell you on your phone that a long task is done, or ask a yes or no question and wait for your answer. `termchat mcp` is a local MCP server for it, through the running daemon. It needs Linux or macOS and a running `termchat daemon` for the same `TERMCHAT_HOME`. [ADR-049](https://github.com/prophecy1345/termchat/blob/main/docs/adr/049-mcp-pager.md)
 
 Pick where the messages go, once, in the config line. The agent cannot change it.
 
