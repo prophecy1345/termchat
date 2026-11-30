@@ -37,7 +37,7 @@ const url = (path: string) => import.meta.env.BASE_URL.replace(/\/$/, "") + path
 const day = (d: Date) => d.toLocaleDateString(t.locale, { day: "numeric", month: "long", year: "numeric", timeZone: "UTC" });
 ---
 
-<Doc lang={lang} title={t.title} description={t.description} h1={t.h1} en={pagePath("/changelog/", page)} ru={pagePath("/ru/changelog/", page)}>
+<Doc lang={lang} title={page > 1 ? `${t.title} · ${lang === "en" ? "page" : "стр."} ${page}` : t.title} description={t.description} h1={t.h1} en={pagePath("/changelog/", page)} ru={pagePath("/ru/changelog/", page)}>
   <p class="sub">{t.intro} <a href={url("/rss.xml")}>{t.feed}</a>.</p>
   <div class="md">
     {list.map((r) => (

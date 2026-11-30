@@ -33,7 +33,7 @@ const t =
 const day = (d: Date) => d.toLocaleDateString(t.locale, { day: "numeric", month: "long", year: "numeric", timeZone: "UTC" });
 ---
 
-<Doc lang={lang} title={t.title} description={t.description} h1={t.h1} en={pagePath("/blog/", page)} ru={pagePath("/ru/blog/", page)}>
+<Doc lang={lang} title={page > 1 ? `${t.title} · ${lang === "en" ? "page" : "стр."} ${page}` : t.title} description={t.description} h1={t.h1} en={pagePath("/blog/", page)} ru={pagePath("/ru/blog/", page)}>
   {list.length === 0 && <p class="sub">{t.empty}</p>}
   {list.map((post) => (
     <article>
