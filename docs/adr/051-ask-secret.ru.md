@@ -78,7 +78,7 @@ To decline, send: no 4f0c19a2be7d3e81
 - Собственное стирание в daemon (`forget_answer`) и сохранение перед передачей значения убираются: состояние никогда не держало значения. Вместе с ними из модели угроз уходит утечка «файл состояния между двумя сохранениями».
 - Не в группах и не в Notes: там ответа не бывает (раздел 2). Набранное там значение остаётся, как любой текст.
 - **Отправитель узнаёт причину**, когда daemon получил ответ, который не может использовать: одно короткое сообщение в ответ, без значения.
-  - Вопрос истёк: `secret not used: the question timed out at HH:MM. The value was not kept. Ask whoever asked to run it again.`
+  - Вопрос истёк: `secret not used: the question timed out at 2026-11-30 02:10 UTC. The value was not kept. Ask whoever asked to run it again.`
   - На вопрос уже ответили или отказали: `secret not used: this question was already answered. The value was not kept.` (или `declined`).
   - Вопроса с таким кодом daemon не знает, например после перезапуска: `secret not used: no question with this code is open; the asking side may have restarted. The value was not kept.`
   - Закрытые вопросы (код, причина, время) daemon помнит 24 часа, только в памяти; после перезапуска любой код попадает в последний случай. Только тому контакту, от которого сопоставляется ответ (ADR-032), и один раз на код.

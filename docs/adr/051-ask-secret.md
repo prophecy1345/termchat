@@ -78,7 +78,7 @@ From the [review of 0.45.0](../security/review-2026-11-30.md), F2. Section 3 has
 - The daemon's own wipe (`forget_answer`) and the save before handing the value over go: the state never held the value. With them goes the "state file between two saves" leak in the threat model.
 - Not in groups, not in Notes: neither ever carries an answer (section 2). A value typed there stays, as any text does.
 - **The sender hears why**, when the daemon gets an answer it cannot use: one short message back, without the value.
-  - The question timed out: `secret not used: the question timed out at HH:MM. The value was not kept. Ask whoever asked to run it again.`
+  - The question timed out: `secret not used: the question timed out at 2026-11-30 02:10 UTC. The value was not kept. Ask whoever asked to run it again.`
   - The question was answered or declined already: `secret not used: this question was already answered. The value was not kept.` (or `declined`).
   - No question with that code is known, after a daemon restart for example: `secret not used: no question with this code is open; the asking side may have restarted. The value was not kept.`
   - The daemon remembers closed questions (code, reason, time) for 24 hours, in memory only; after a restart every code falls into the last case. Only to the contact the answer is matched from (ADR-032), and once per code.
