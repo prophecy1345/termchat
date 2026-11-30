@@ -16,7 +16,7 @@ use termchat_core::{
 };
 use tokio::sync::mpsc::{self, Receiver, Sender};
 use tokio_tungstenite::tungstenite::http::Uri;
-use zeroize::Zeroize;
+use zeroize::{Zeroize, Zeroizing};
 
 use crate::data::{self, Addr, Contact, Data, FileMsg, Msg, Queue, Status};
 
@@ -2386,6 +2386,19 @@ impl Engine {
             // A device of theirs speaks for them.
             got.sender = k;
         }
+        // ADR-051 amendment 1: a secret answer's value is never stored; it
+        // goes on in memory to `observe` alone, matched there or dropped.
+        let secret = match &mut got.body {
+            Body::Text { text, .. } | Body::Message { text, .. } | Body::Edit { text, .. }
+                if data::secret_answer(text).is_some() =>
+            {
+                Some(Zeroizing::new(std::mem::replace(
+                    text,
+                    "secret received".into(),
+                )))
+            }
+            _ => None,
+        };
         let sender = got.sender;
         let known = self.index(&sender);
         // Turned down, blocked, or a contact of another of our identities
@@ -2735,7 +2748,7 @@ impl Engine {
             && original_direct_text
             && let Some(message) = self.data.contacts[i].messages.last()
         {
-            observe(sender, &message.text);
+            observe(sender, secret.as_deref().unwrap_or(&message.text));
         }
         saved
     }
@@ -3149,7 +3162,7 @@ impl Engine {
     /// ADR-051: `value` for the secret question with `code` in chat `i`:
     /// gone from the contact's side in a minute, and from ours once sent.
     pub fn send_secret(&mut self, i: usize, code: &str, value: &str) -> Result<(), String> {
-        let text = zeroize::Zeroizing::new(format!("secret {code} {value}"));
+        let text = Zeroizing::new(format!("secret {code} {value}"));
         if data::secret_answer(&text).is_none() {
             return Err(format!(
                 "a secret is 1 to {} bytes on one line",

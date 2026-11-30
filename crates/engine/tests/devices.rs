@@ -1219,13 +1219,14 @@ async fn a_secret_reaches_the_contact_alone_and_leaves_a_line_here() {
     );
     let secret = "secret 0123456789abcdef hunter2 ё";
     pump(&mut e, |e| {
-        has(&e[2], &alice, secret, false) && has(&e[0], &bob, "secret sent", true)
+        has(&e[2], &alice, "secret received", false) && has(&e[0], &bob, "secret sent", true)
     })
     .await;
+    // ADR-051 amendment 1: the receiving engine keeps no value either.
     let got = e[2].data.contacts[e[2].index(&alice).unwrap()]
         .messages
         .iter()
-        .find(|m| m.text == secret)
+        .find(|m| m.text == "secret received")
         .unwrap();
     assert!(
         got.expires_at.is_some(),
