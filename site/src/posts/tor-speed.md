@@ -31,7 +31,7 @@ The fix in 0.49 moves that job to the relay. When it refuses a piece, it remembe
 
 Now order is safe even with several pieces on the way, so the app keeps up to eight. Eight pieces at our usual pace cover a round trip of about a second, which is Tor's. After a refusal it sends only the refused piece until the relay takes it, and then opens up again.
 
-On a test setup with the same 0.9 second round trip as Tor, the same 20 MiB went from 5 minutes 2 seconds to 39 seconds. That's about eight pieces a second, right at the pace the relay allows. On real Tor it also depends on how fast your circuit is that day, so your number will vary.
+On a test setup with the same 0.9 second round trip as Tor, the same 20 MiB went from 5 minutes 2 seconds to 39 seconds. That's about eight pieces a second, right at the pace the relay allows. Then the real thing, after the public relay got 0.49: the same 20 MiB from a sender on Tor took 65 seconds instead of about five minutes. That's about five pieces a second; the rest of the gap is the Tor circuit itself, which differs from day to day, so your number will vary.
 
 What didn't change: the encryption, the size of the pieces, the bytes on the wire. There's no new protocol level either. The receiver can run any version, because the relay hands pieces over in order. Only the sender and the relay need 0.49. If you run your own relay, the app notices its version and keeps the old one-at-a-time pace until you update it.
 
