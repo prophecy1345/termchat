@@ -3,6 +3,21 @@
 Shown inside termchat.app: Ctrl+P, n in the terminal, Settings → What's new in
 the desktop app.
 
+## 0.47.0
+
+- Documents: when the app stopped right after a large document arrived,
+  before the relay took the last acknowledgement, the sender kept its copy
+  and could not send you another document for up to a week. The
+  acknowledgement now goes again on the next start (ADR-043, note of
+  2026-11-30).
+- Android: picking, sharing and saving documents no longer freeze the app
+  while a cloud provider loads the file. A group stops reading a picked file
+  at its 1 MiB limit instead of reading up to 25 MiB first.
+- Relay: the cleanup every ten minutes deletes old messages in small
+  batches, so sends no longer wait for it after a long downtime.
+- Release builds: macOS is compared against the build that ships, and a
+  release takes about 17 minutes again.
+
 ## 0.46.0
 
 - Terminal: a secret answer is never kept, not even one that comes too late.

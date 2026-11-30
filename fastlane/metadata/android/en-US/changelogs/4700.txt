@@ -1,0 +1,1 @@
+Documents: a lost last acknowledgement no longer blocks the next document for a week. Picking, sharing and saving documents no longer freeze the app.
