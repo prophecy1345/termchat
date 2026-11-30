@@ -46,13 +46,13 @@ const en = {
   ] as Item[],
   featuresTitle: "What it can do",
   features: [
-    ["Private by design", [
+    ["Privacy", [
       ["End-to-end encryption", "Olm from vodozemac, the library behind Matrix: an X3DH-style handshake and the Double Ratchet, the design behind Signal. No cryptography of our own."],
       ["The relay does not know who talks to whom", "It sees anonymous queues, not people: no accounts, no keys, no senders. Each contact writes to a queue made just for them."],
       ["Tor built in", "One switch hides your IP address from the relay and your provider, with a circuit per contact. Where Tor is blocked, obfs4, webtunnel or snowflake bridges get through."],
       ["Your own relay", "One small binary with SQLite, on any server, with an onion address if you like. It stores queues and ciphertext, nothing about people. Your queues stay on it while friends keep theirs on the public relay, so no single server sees both sides of a conversation."],
     ]],
-    ["Contacts on your terms", [
+    ["Contacts and groups", [
       ["Invites, not a directory", "Nobody can find you: people join with an invite you give them, one-time or public, and wait as a request until you accept. Block, reject or report."],
       ["Safety numbers", "Compare 60 digits with a friend once, or scan the QR code on their screen, and rule out anyone in the middle."],
       ["Introductions with consent", "Introduce two of your contacts: the one introduced is asked first, the other decides whether to add them, and nobody can be reached without saying yes. The relay cannot tell an introduction from any other invite."],
@@ -60,16 +60,18 @@ const en = {
       ["Small private groups", "Up to 32 devices (32 people with one each), by invitation only, and nobody can find the group. Up to four admins: the main one removes, sets the timer and hands over; the others invite their own contacts. Megolm from the same vodozemac; new members do not read the old history, removed ones not the new. Documents go there as in a chat."],
       ["Phone and laptop, one identity", "Link up to four devices with a code and a fingerprint check on both screens. Contacts write to each of them; each device has keys of its own, and a lost one is removed from the main device. Groups, documents and what you send reach all of them."],
     ]],
-    ["If your device is in the wrong hands", [
+    ["Device in wrong hands", [
       ["Duress password", "A second password that silently erases everything and shows a fresh install."],
       ["Auto-lock and disappearing messages", "Keys leave memory after 1 to 30 idle minutes, or at once with Ctrl+K. Messages can vanish after 5 minutes to a week, or never touch the disk."],
       ["Backups and moving", "Back up your identity and restore it on a new device; the old one is wiped without telling anyone."],
     ]],
-    ["Where you work", [
+    ["Apps and scripts", [
       ["Terminal, desktop and Android", "The same engine in a terminal, a window on macOS, Linux and Windows, and an app for your phone without Google services. Mouse, themes and UnifiedPush wake-ups if you want them."],
       ["Scripts and servers", "Send and read encrypted messages from shell, cron or CI. With termchat ask, a deploy can wait for a verified contact to approve it in chat on their main device, such as their phone. Use termchat watch to hear when a server goes quiet, and termchat run to learn how a job ended.", ["Set up chat approvals", "/docs/scripts/#ask-for-approval-before-a-script-step"]],
       ["Alerts and on-call, without a SaaS", "termchat hook turns Alertmanager, Grafana and Uptime Kuma webhooks into encrypted messages to a verified contact or a private group. termchat page repeats an alert until someone answers ack, passes it to the next person, and says when it resolved.", ["Connect your monitoring", "/docs/scripts/#alerts-from-your-monitoring"]],
       ["Private groups in scripts", "Send backup reports from cron or CI to a private group. List your groups with termchat groups and use termchat recv --group to read new messages and replies as JSON.", ["Use groups from scripts", "/docs/scripts/#private-groups"]],
+    ]],
+    ["Everyday chat", [
       ["Answers, edits and reactions", "Answer a particular message, edit or delete your own for both of you, react with one of seven pixel sprites. All inside the encryption; the relay sees an ordinary message."],
       ["Markdown that opens nothing", "Bold, italic, code, quotes, lists and links, with buttons above the input. A link always shows its full address, and a click only copies it: the app never opens a browser around Tor."],
       ["Delivered and read", "Two checks when a message is on their device; read receipts only if both of you turn them on. Off by default for read, never in groups, and the docs say what their timing shows the relay."],
@@ -203,13 +205,13 @@ const ru: typeof en = {
   ],
   featuresTitle: "Что умеет",
   features: [
-    ["Приватность по устройству", [
+    ["Приватность", [
       ["Сквозное шифрование", "Olm из vodozemac, библиотеки Matrix: рукопожатие в стиле X3DH и Double Ratchet, та же схема, что в Signal. Никакой своей криптографии."],
       ["Relay не знает, кто кому пишет", "Он видит анонимные очереди, а не людей: ни аккаунтов, ни ключей, ни отправителей. Каждый контакт пишет в очередь, созданную специально для него."],
       ["Встроенный Tor", "Один переключатель скрывает ваш IP от relay и провайдера, с отдельной цепочкой на каждый контакт. Где Tor заблокирован, помогут мосты obfs4, webtunnel или snowflake."],
       ["Свой relay", "Один небольшой бинарник с SQLite, на любом сервере, можно с onion-адресом. Хранит очереди и шифртекст, ничего о людях. Ваши очереди остаются на нём, а очереди друзей — на публичном relay, так что ни один сервер не видит обе стороны разговора."],
     ]],
-    ["Контакты на ваших условиях", [
+    ["Контакты и группы", [
       ["Приглашения вместо каталога", "Найти вас нельзя: люди приходят по приглашению, которое вы дали, одноразовому или публичному, и ждут как запрос, пока вы не примете. Блокировка, отказ, жалоба."],
       ["Номер безопасности", "Один раз сверьте 60 цифр с другом или отсканируйте QR-код на его экране и исключите посредника."],
       ["Знакомства с согласия", "Познакомьте два своих контакта: сначала спрашивают того, кого представляют, второй решает, добавлять ли, и до человека нельзя достучаться без его «да». Relay не отличит знакомство от любого другого приглашения."],
@@ -217,16 +219,18 @@ const ru: typeof en = {
       ["Маленькие приватные группы", "До 32 устройств (32 человека с одним устройством), только по приглашению, найти группу нельзя. До четырёх администраторов: основной исключает, ставит таймер и передаёт роль, остальные приглашают своих контактов. Megolm из той же vodozemac; новые участники не читают старую историю, исключённые — новую. Документы отправляются туда, как в чат."],
       ["Телефон и ноутбук, одна личность", "Привяжите до четырёх устройств кодом со сверкой отпечатка на обоих экранах. Контакты пишут на каждое; у каждого устройства свои ключи, а потерянное удаляется с основного. Группы, документы и отправленное вами доходят до всех."],
     ]],
-    ["Если устройство попало в чужие руки", [
+    ["Устройство в чужих руках", [
       ["Пароль под принуждением", "Второй пароль, который молча стирает всё и показывает чистую установку."],
       ["Автоблокировка и исчезающие сообщения", "Ключи уходят из памяти после 1–30 минут бездействия или сразу по Ctrl+K. Сообщения исчезают через 5 минут – неделю или вовсе не попадают на диск."],
       ["Копия и переезд", "Сохраните личность и восстановите её на новом устройстве; старое стирается, никого не оповещая."],
     ]],
-    ["Там, где вы работаете", [
+    ["Приложения и скрипты", [
       ["Терминал, компьютер и Android", "Один движок в терминале, в окне на macOS, Linux и Windows и в приложении для телефона без сервисов Google. Мышь, темы и пробуждения через UnifiedPush — по желанию."],
       ["Скрипты и серверы", "Отправляйте и читайте зашифрованные сообщения из shell, cron или CI. С termchat ask выкладка может ждать, пока проверенный контакт не подтвердит её в чате на основном устройстве, например на телефоне. termchat watch сообщает, если сервер замолчит, а termchat run — чем закончилась задача.", ["Настроить подтверждение в чате", "/ru/docs/scripts/#запросить-подтверждение-перед-шагом-скрипта"]],
       ["Алерты и дежурства без SaaS", "termchat hook превращает вебхуки Alertmanager, Grafana и Uptime Kuma в зашифрованные сообщения проверенному контакту или в приватную группу. termchat page повторяет алерт, пока кто-то не ответит ack, передаёт его следующему и сообщает, когда проблема ушла.", ["Подключить мониторинг", "/ru/docs/scripts/#алерты-из-вашего-мониторинга"]],
       ["Приватные группы в скриптах", "Отправляйте отчёты о резервных копиях из cron или CI в приватную группу. Команда termchat groups показывает список групп, а termchat recv --group читает новые сообщения и ответы в JSON.", ["Использовать группы в скриптах", "/ru/docs/scripts/#приватные-группы"]],
+    ]],
+    ["Переписка", [
       ["Ответы, правка и реакции", "Ответ на конкретное сообщение, правка и удаление своих у обоих, реакция одним из семи пиксельных спрайтов. Всё внутри шифрования; relay видит обычное сообщение."],
       ["Markdown, который ничего не открывает", "Жирный, курсив, код, цитаты, списки и ссылки, с кнопками над полем ввода. У ссылки всегда виден полный адрес, а нажатие только копирует его: приложение не открывает браузер в обход Tor."],
       ["Доставлено и прочитано", "Две галочки, когда сообщение на устройстве собеседника; «прочитано» — только если оно включено у обоих. «Прочитано» по умолчанию выключено, в группах отметок нет, а в документации сказано, что их время показывает relay."],

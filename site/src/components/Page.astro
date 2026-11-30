@@ -103,9 +103,15 @@ const ld = {
 
       <section id="features">
         <h2>{t.featuresTitle}</h2>
-        {t.features.map(([group, items]) => (
-          <div class="feature-group">
-            <h3 class="group-title">{group}</h3>
+        <div class="tabs feature-tabs">
+          {t.features.map(([group], i) => (
+            <>
+              <input type="radio" name="feat" id={`feat-${i}`} checked={i === 0} />
+              <label for={`feat-${i}`}>{group}</label>
+            </>
+          ))}
+        {t.features.map(([, items], i) => (
+          <div class="panel" data-for={`feat-${i}`}>
             <div class="cards">
               {items.map(([title, text, link]) => (
                 <article class="card">
@@ -116,6 +122,7 @@ const ld = {
             </div>
           </div>
         ))}
+        </div>
       </section>
 
       <section id="desktop">

@@ -79,7 +79,8 @@ a:hover {
 
 a:focus-visible,
 button:focus-visible,
-label:focus-within {
+label:focus-within,
+.tabs input:focus-visible + label {
   outline: 2px solid var(--mauve);
   outline-offset: 3px;
 }
@@ -474,16 +475,10 @@ h2::before {
 }
 
 /* Cards */
-.feature-group + .feature-group {
-  margin-top: 2rem;
-}
-
-.group-title {
-  font-size: 0.85rem;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
-  color: var(--subtext);
-  margin-bottom: 0.75rem;
+.feature-tabs .panel {
+  padding: 0;
+  border: 0;
+  background: none;
 }
 
 .cards {
@@ -569,7 +564,7 @@ h2::before {
   font-size: 0.92rem;
 }
 
-/* Install tabs: radio buttons, no JavaScript. */
+/* Tabs (install, features): radio buttons, no JavaScript. */
 .tabs {
   display: flex;
   flex-wrap: wrap;
@@ -614,7 +609,12 @@ h2::before {
 #os-win:checked ~ [data-for="os-win"],
 #os-desktop:checked ~ [data-for="os-desktop"],
 #os-android:checked ~ [data-for="os-android"],
-#os-manual:checked ~ [data-for="os-manual"] {
+#os-manual:checked ~ [data-for="os-manual"],
+#feat-0:checked ~ [data-for="feat-0"],
+#feat-1:checked ~ [data-for="feat-1"],
+#feat-2:checked ~ [data-for="feat-2"],
+#feat-3:checked ~ [data-for="feat-3"],
+#feat-4:checked ~ [data-for="feat-4"] {
   display: block;
 }
 
