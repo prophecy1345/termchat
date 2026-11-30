@@ -310,11 +310,6 @@ impl Db {
         Ok(id)
     }
 
-    /// The whole queue; the relay itself reads it in pages (`queued_after`).
-    pub fn queued(&self, queue: &QueueId) -> Result<Vec<Queued>> {
-        Ok(self.queued_after(queue, 0, usize::MAX)?.0)
-    }
-
     /// Up to `limit` envelopes with an id above `after`, oldest first, and the
     /// id to continue from. A whole queue is 10 MiB: a connection holds one
     /// page of it at a time, not all of it.
@@ -555,12 +550,12 @@ mod tests {
         assert_ne!(stored, [1; 32]);
 
         // Only the queue an envelope is in can ack it.
-        let q = db.queued(&[1; 16]).unwrap();
+        let q = queued(&db, &[1; 16]).unwrap();
         assert_eq!((q.len(), q[0].envelope.clone()), (1, env()));
         db.ack(&[2; 16], q[0].id).unwrap();
-        assert_eq!(db.queued(&[1; 16]).unwrap().len(), 1);
+        assert_eq!(queued(&db, &[1; 16]).unwrap().len(), 1);
         db.ack(&[1; 16], q[0].id).unwrap();
-        assert!(db.queued(&[1; 16]).unwrap().is_empty());
+        assert!(queued(&db, &[1; 16]).unwrap().is_empty());
         assert_eq!(db.total_queue_bytes(), 0);
         drop(db);
         remove(&path);
@@ -627,7 +622,11 @@ mod tests {
             seen.extend(page.iter().map(|q| q.id));
             after = last;
         }
-        let all: Vec<u64> = db.queued(&[2; 16]).unwrap().iter().map(|q| q.id).collect();
+        let all: Vec<u64> = queued(&db, &[2; 16])
+            .unwrap()
+            .iter()
+            .map(|q| q.id)
+            .collect();
         assert_eq!(
             (seen.len(), &seen),
             (5, &all),
@@ -668,7 +667,7 @@ mod tests {
         db.touch(&[2; 16], 80 * DAY).unwrap();
 
         db.expire(15 * DAY, 14 * DAY, 90 * DAY).unwrap();
-        assert_eq!(db.queued(&[2; 16]).unwrap().len(), 1);
+        assert_eq!(queued(&db, &[2; 16]).unwrap().len(), 1);
         assert_eq!(db.total_queue_bytes(), 100);
         db.expire(91 * DAY, 14 * DAY, 90 * DAY).unwrap();
         assert!(!db.owns(&[1; 16], &[1; 32]).unwrap(), "idle queue removed");
