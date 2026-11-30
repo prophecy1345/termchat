@@ -381,3 +381,34 @@ async fn a_burst_of_texts_is_saved_together() {
     }
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+/// Audit 2026-11-30e, finding 1: any good save sends the acks held for
+/// ADR-053, not only the `tick` timer, which a busy chat keeps resetting.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_save_for_any_reason_sends_the_held_acks() {
+    let (mut e, dir) = world("held-acks").await;
+    befriend(&mut e, ALICE, BOB).await;
+    let (ka, kb) = (e[ALICE].me(), e[BOB].me());
+    let to_bob = e[ALICE].index(&kb).unwrap();
+    e[ALICE].send(to_bob, "held").unwrap();
+    // Bob takes it in without `tick`: its ack is held.
+    let deadline = Instant::now() + Duration::from_secs(40);
+    while !has(&e[BOB], &ka, "held") {
+        assert!(Instant::now() < deadline, "timed out");
+        while let Ok(ev) = e[ALICE].events.try_recv() {
+            e[ALICE].on_relay(ev);
+        }
+        e[ALICE].tick();
+        while let Ok(ev) = e[BOB].events.try_recv() {
+            e[BOB].on_relay(ev);
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(e[BOB].held_acks() > 0);
+    // Bob writes back: that save covers what came in, and the ack goes.
+    let to_alice = e[BOB].index(&ka).unwrap();
+    e[BOB].send(to_alice, "back").unwrap();
+    assert!(e[BOB].persist());
+    assert_eq!(e[BOB].held_acks(), 0);
+    std::fs::remove_dir_all(&dir).unwrap();
+}

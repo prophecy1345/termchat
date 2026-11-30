@@ -261,6 +261,8 @@ internal fun ShareTo(m: Model) {
     fun done(note: String, screen: Screen) {
         // A newer share that came while this one went stays (audit 2026-11-30d, 4).
         if (m.share === share) m.share = null
+        // Locked while it went: the unlock screen stays (audit 2026-11-30e, 2).
+        if (m.account !== a) return
         m.note = note
         m.screen = screen
         m.changed()

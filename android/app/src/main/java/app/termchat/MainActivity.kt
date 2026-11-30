@@ -54,13 +54,18 @@ class MainActivity : ComponentActivity() {
         val seq = ++model.shareSeq
         if (uri == null) {
             model.share = text?.let { Share(it, null, null) }
+            model.note = ""
             return
         }
+        // The earlier choice goes at once: a failed import never leaves it
+        // there to send (audit 2026-11-30e, 4).
+        model.share = null
+        model.note = "reading the shared file…"
         // Audit 2026-11-30 F8: a cloud provider may take long; not on the main thread.
         lifecycleScope.launch {
             val read = withContext(Dispatchers.IO) { runCatching { readDocument(this@MainActivity, uri) } }
             if (seq != model.shareSeq) return@launch
-            read.onSuccess { (name, bytes) -> model.share = Share(null, name, bytes) }
+            read.onSuccess { (name, bytes) -> model.share = Share(null, name, bytes); model.note = "" }
                 .onFailure { model.note = it.message ?: "this file cannot be shared" }
         }
     }

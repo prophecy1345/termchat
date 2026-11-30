@@ -925,6 +925,8 @@ impl Data {
             c.later.clear();
             c.outbox.clear();
             c.device_outbox.clear();
+            // Which documents arrived and when (audit 2026-11-30e, finding 6).
+            c.acks_due.clear();
         }
         for g in &mut self.groups {
             g.messages.clear();
@@ -1778,10 +1780,26 @@ fn shred(p: &Path) -> io::Result<()> {
     if !meta.is_file() {
         return Ok(());
     }
-    let len = meta.len();
-    let mut noise = vec![0u8; usize::try_from(len).unwrap_or(0)];
+    let mut opts = OpenOptions::new();
+    opts.write(true);
+    // Swapped for a link after the check above: the open fails instead of
+    // following it (audit 2026-11-30e, finding 3).
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::custom_flags(
+        &mut opts,
+        rustix::fs::OFlags::NOFOLLOW.bits() as i32,
+    );
+    // Not openable (swapped for a link, say): the entry still goes, and the
+    // wipe goes on with the other files.
+    let Ok(mut file) = opts.open(p) else {
+        return fs::remove_file(p);
+    };
+    let meta = file.metadata()?;
+    if !meta.is_file() {
+        return Ok(());
+    }
+    let mut noise = vec![0u8; usize::try_from(meta.len()).unwrap_or(0)];
     getrandom::fill(&mut noise).map_err(|e| io::Error::other(e.to_string()))?;
-    let mut file = OpenOptions::new().write(true).open(p)?;
     file.write_all(&noise)?;
     file.sync_all()?;
     fs::remove_file(p)
@@ -1909,6 +1927,7 @@ mod tests {
         d.contacts.push(Contact {
             messages: vec![said("direct secret")],
             draft: "draft secret".into(),
+            acks_due: vec![(7, 3, 1_764_000_000)],
             ..Default::default()
         });
         d.groups.push(Group {
@@ -1919,6 +1938,10 @@ mod tests {
         d.strip_conversations();
         let json = String::from_utf8(serde_json::to_vec(&d).unwrap()).unwrap();
         assert!(!json.contains("secret") && !json.contains("group draft"));
+        assert!(
+            d.contacts[0].acks_due.is_empty(),
+            "nor which documents came when"
+        );
         assert_eq!(d.groups.len(), 1, "the group itself stays");
     }
 

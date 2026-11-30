@@ -1515,6 +1515,7 @@ impl Engine {
             Ok(()) => {
                 self.saves += 1;
                 self.saved_at = Instant::now();
+                self.release_acks();
             }
         }
         saved.is_ok()
@@ -2291,9 +2292,22 @@ impl Engine {
     /// saved together (ADR-047 amendment of 2026-11-28, ADR-053). Now, at
     /// once: a one-shot command calls it before it exits.
     pub fn ack_saved(&mut self) {
-        if self.unsaved.is_empty() || !self.persist() {
-            return;
+        if !self.unsaved.is_empty() {
+            // A good save sends the held acks itself (`release_acks`).
+            self.persist();
         }
+    }
+
+    /// Deliveries taken in but not yet acknowledged to the relay (ADR-053).
+    pub fn held_acks(&self) -> usize {
+        self.unsaved.len()
+    }
+
+    /// The state on disk holds every delivery held back: ack them all. Run
+    /// after each good save, whatever made it, so a busy chat whose saves
+    /// keep the `tick` timer from firing still frees the relay's queue
+    /// (audit 2026-11-30e, finding 1).
+    fn release_acks(&mut self) {
         for u in std::mem::take(&mut self.unsaved) {
             match u {
                 Unsaved::Link(link, recv_id, relay_id) => {
