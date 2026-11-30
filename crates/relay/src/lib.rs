@@ -409,10 +409,20 @@ async fn cleanup(shared: Arc<Shared>) {
             }
             tokio::task::yield_now().await;
         }
+        loop {
+            let gone = db(shared
+                .lock()
+                .db
+                .expire_queues(unix, ttl(limits.idle_queue_ttl), 100));
+            if !gone.is_ok_and(|n| n == 100) {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
         let _ = db(shared
             .lock()
             .db
-            .expire_queues(unix, ttl(limits.idle_queue_ttl)));
+            .expire_groups(unix, ttl(limits.idle_queue_ttl)));
     }
 }
 
@@ -737,7 +747,8 @@ fn handle(
                 return reply(vec![error(Some(client_id), ErrorCode::RateLimited)]);
             }
             // Accepted if any reader's queue took it; refused by all, the
-            // sender hears why and its link tries again (ADR-020).
+            // sender hears why and its link tries again (ADR-020). No reader
+            // at all: nowhere to keep it, refused for good (audit G5).
             let (mut stored, mut refused) = (false, None);
             for reader in db(relay.db.readers(&group))? {
                 match put(relay, limits, reader, envelope.clone(), now)? {
@@ -745,9 +756,10 @@ fn handle(
                     Some(code) => refused = Some(code),
                 }
             }
-            match refused.filter(|_| !stored) {
-                Some(code) => reply(vec![error(Some(client_id), code)]),
-                None => reply(vec![ServerFrame::Accepted { client_id }]),
+            match (stored, refused) {
+                (true, _) => reply(vec![ServerFrame::Accepted { client_id }]),
+                (false, Some(code)) => reply(vec![error(Some(client_id), code)]),
+                (false, None) => unknown(Some(client_id)),
             }
         }
 

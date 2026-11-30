@@ -39,6 +39,7 @@ CREATE TABLE IF NOT EXISTS queues (
     grp BLOB REFERENCES groups(id) ON DELETE CASCADE
 );
 CREATE INDEX IF NOT EXISTS queues_grp ON queues(grp);
+CREATE INDEX IF NOT EXISTS queues_seen ON queues(last_seen);
 CREATE TABLE IF NOT EXISTS prekeys (
     id INTEGER PRIMARY KEY,
     queue BLOB NOT NULL REFERENCES queues(recv_id) ON DELETE CASCADE,
@@ -108,16 +109,25 @@ impl Db {
                  VACUUM; PRAGMA user_version = {VERSION};"
             ))?;
         } else if version == 3 {
-            // ADR-027: groups join; every queue stays. One transaction: a
-            // stop halfway leaves version 3 to upgrade again.
-            conn.execute_batch(&format!(
-                "BEGIN;
-                 CREATE TABLE groups (id BLOB PRIMARY KEY, send_id BLOB NOT NULL UNIQUE,
-                     token_hash BLOB NOT NULL, created_at INTEGER NOT NULL, last_seen INTEGER NOT NULL);
-                 ALTER TABLE queues ADD COLUMN grp BLOB REFERENCES groups(id) ON DELETE CASCADE;
-                 PRAGMA user_version = {VERSION};
-                 COMMIT;"
-            ))?;
+            // ADR-027: groups join; every queue stays. One transaction, and
+            // what a relay before it left done halfway is not done again
+            // (audit 2026-11-30 G6).
+            let has = |sql: &str| {
+                conn.query_row(sql, [], |r| r.get::<_, i64>(0))
+                    .map(|n| n > 0)
+            };
+            let groups =
+                has("SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'groups'")?;
+            let grp = has("SELECT COUNT(*) FROM pragma_table_info('queues') WHERE name = 'grp'")?;
+            let mut steps = String::from("BEGIN;");
+            if !groups {
+                steps += "CREATE TABLE groups (id BLOB PRIMARY KEY, send_id BLOB NOT NULL UNIQUE,
+                     token_hash BLOB NOT NULL, created_at INTEGER NOT NULL, last_seen INTEGER NOT NULL);";
+            }
+            if !grp {
+                steps += "ALTER TABLE queues ADD COLUMN grp BLOB REFERENCES groups(id) ON DELETE CASCADE;";
+            }
+            conn.execute_batch(&format!("{steps} PRAGMA user_version = {VERSION}; COMMIT;"))?;
         }
         conn.execute_batch(SCHEMA)?;
         let (queue_bytes, last_id): (i64, i64) = conn.query_row(
@@ -478,19 +488,34 @@ impl Db {
         Ok(sizes.len())
     }
 
-    /// Drops queues unseen for `idle_ttl` (seconds) and groups no reader
-    /// still uses, then gives the freed pages back so old ciphertext does
-    /// not linger in the file.
-    pub fn expire_queues(&mut self, now: i64, idle_ttl: i64) -> Result<()> {
-        let freed: i64 = self.conn.query_row(
-            "SELECT COALESCE(SUM(m.size), 0) FROM messages m JOIN queues q ON m.queue = q.recv_id
-                 WHERE q.last_seen < ?",
-            [now - idle_ttl],
-            |r| r.get(0),
-        )?;
-        self.conn
-            .execute("DELETE FROM queues WHERE last_seen < ?", [now - idle_ttl])?;
+    /// Drops up to `batch` queues unseen for `idle_ttl` (seconds) with what
+    /// waits in them; how many went. Found by `last_seen`, counted by queue:
+    /// no scan of all messages (audit 2026-11-30 G9).
+    pub fn expire_queues(&mut self, now: i64, idle_ttl: i64, batch: usize) -> Result<usize> {
+        let tx = self.conn.transaction()?;
+        let ids = tx
+            .prepare_cached("SELECT recv_id FROM queues WHERE last_seen < ? LIMIT ?")?
+            .query_map(params![now - idle_ttl, batch as i64], |r| {
+                r.get::<_, Vec<u8>>(0)
+            })?
+            .collect::<Result<Vec<_>>>()?;
+        let mut freed = 0i64;
+        for id in &ids {
+            freed += tx.query_row(
+                "SELECT COALESCE(SUM(size), 0) FROM messages WHERE queue = ?",
+                [id],
+                |r| r.get::<_, i64>(0),
+            )?;
+            tx.execute("DELETE FROM queues WHERE recv_id = ?", [id])?;
+        }
+        tx.commit()?;
         self.queue_bytes = self.queue_bytes.saturating_sub(freed as u64);
+        Ok(ids.len())
+    }
+
+    /// Drops groups no reader still uses, then gives the freed pages back
+    /// so old ciphertext does not linger in the file.
+    pub fn expire_groups(&mut self, now: i64, idle_ttl: i64) -> Result<()> {
         // A quiet group lives on while any reader still comes by.
         self.conn.execute(
             "DELETE FROM groups WHERE last_seen < ?1 AND NOT EXISTS
@@ -520,7 +545,8 @@ mod tests {
 
     fn expire(db: &mut Db, now: i64, queue_ttl: i64, idle_ttl: i64) {
         while db.expire_envelopes(now, queue_ttl, 2).unwrap() > 0 {}
-        db.expire_queues(now, idle_ttl).unwrap();
+        while db.expire_queues(now, idle_ttl, 2).unwrap() > 0 {}
+        db.expire_groups(now, idle_ttl).unwrap();
         // Counted as they go, the bytes still match a full sum.
         let sum: i64 = db
             .conn
@@ -742,27 +768,30 @@ mod tests {
         assert_eq!(db.push(&[1; 16]).unwrap(), None);
     }
 
-    /// Audit 2026-11-30 F6: an upgrade that fails halfway leaves nothing done.
+    /// Audit 2026-11-30 F6, G6: an upgrade an older relay left halfway
+    /// (groups made, version still 3) finishes on the next start.
     #[test]
-    fn a_failed_version_3_upgrade_changes_nothing() {
+    fn a_halfway_version_3_upgrade_finishes() {
         let path = std::env::temp_dir().join(format!("termchat-relay-v3h-{}", std::process::id()));
         remove(&path);
         let conn = Connection::open(&path).unwrap();
-        // `grp` already there: the ALTER after CREATE TABLE groups fails.
         conn.execute_batch(
-            "CREATE TABLE queues (recv_id BLOB, grp BLOB); PRAGMA user_version = 3;",
+            "CREATE TABLE queues (recv_id BLOB PRIMARY KEY, send_id BLOB NOT NULL UNIQUE,
+                 token_hash BLOB NOT NULL, created_at INTEGER NOT NULL, last_seen INTEGER NOT NULL,
+                 push TEXT, fallback_key BLOB, fallback_sig BLOB,
+                 fallback_used INTEGER NOT NULL DEFAULT 0);
+             CREATE TABLE groups (id BLOB PRIMARY KEY, send_id BLOB NOT NULL UNIQUE,
+                 token_hash BLOB NOT NULL, created_at INTEGER NOT NULL, last_seen INTEGER NOT NULL);
+             PRAGMA user_version = 3;",
         )
         .unwrap();
-        assert!(Db::open(Some(&path)).is_err());
-        let groups: i64 = conn
-            .query_row(
-                "SELECT COUNT(*) FROM sqlite_master WHERE name = 'groups'",
-                [],
-                |r| r.get(0),
-            )
-            .unwrap();
-        assert_eq!(groups, 0);
         drop(conn);
+        let db = Db::open(Some(&path)).unwrap();
+        db.create_group(&[7; 16], &[8; 16], &[7; 32], 0).unwrap();
+        db.create(&[9; 16], &[10; 16], &[9; 32], 0, Some(&[7; 16]))
+            .unwrap();
+        assert_eq!(db.readers(&[7; 16]).unwrap(), [[9; 16]]);
+        drop(db);
         remove(&path);
     }
 

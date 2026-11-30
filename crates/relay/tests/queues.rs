@@ -645,8 +645,16 @@ async fn a_group_send_no_reader_took_is_refused() {
     .await;
     let mut admin = Ws::new(&url).await;
     let g = admin.group().await;
-    let (r1, _r2) = (admin.reader(&g).await, admin.reader(&g).await);
+    // G5: a group with no reader keeps nothing.
     let mut member = Ws::new(&url).await;
+    assert!(matches!(
+        member.put(9, g.send_id, 9).await,
+        ServerFrame::Error {
+            client_id: Some(9),
+            ..
+        }
+    ));
+    let (r1, _r2) = (admin.reader(&g).await, admin.reader(&g).await);
     assert_eq!(
         member.put(1, r1.send_id, 1).await,
         ServerFrame::Accepted { client_id: 1 }
