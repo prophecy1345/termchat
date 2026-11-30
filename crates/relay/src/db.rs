@@ -522,8 +522,21 @@ impl Db {
                  (SELECT 1 FROM queues WHERE grp = groups.id AND last_seen >= ?1)",
             [now - idle_ttl],
         )?;
-        self.conn.execute_batch("PRAGMA incremental_vacuum;")?;
         Ok(())
+    }
+
+    /// Gives up to `pages` free pages back to the file system; whether
+    /// more could go. In steps, so the lock is not held for all of them
+    /// after a large cleanup (audit 2026-11-30c G13). A file made without
+    /// incremental auto-vacuum frees nothing: then `false`, never a loop.
+    pub fn vacuum_some(&mut self, pages: u32) -> Result<bool> {
+        let free =
+            |c: &Connection| c.query_row("PRAGMA freelist_count", [], |r| r.get::<_, i64>(0));
+        let before = free(&self.conn)?;
+        self.conn
+            .execute_batch(&format!("PRAGMA incremental_vacuum({pages});"))?;
+        let after = free(&self.conn)?;
+        Ok(after > 0 && after < before)
     }
 }
 
@@ -547,6 +560,7 @@ mod tests {
         while db.expire_envelopes(now, queue_ttl, 2).unwrap() > 0 {}
         while db.expire_queues(now, idle_ttl, 2).unwrap() > 0 {}
         db.expire_groups(now, idle_ttl).unwrap();
+        while db.vacuum_some(2).unwrap() {}
         // Counted as they go, the bytes still match a full sum.
         let sum: i64 = db
             .conn

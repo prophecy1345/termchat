@@ -423,6 +423,9 @@ async fn cleanup(shared: Arc<Shared>) {
             .lock()
             .db
             .expire_groups(unix, ttl(limits.idle_queue_ttl)));
+        while db(shared.lock().db.vacuum_some(500)).unwrap_or(false) {
+            tokio::task::yield_now().await;
+        }
     }
 }
 
