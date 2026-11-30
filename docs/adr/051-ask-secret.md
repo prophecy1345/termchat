@@ -66,3 +66,36 @@ One `ask` or `ask-secret` waits at a time per contact (ADR-032). The value is at
 - **The engine does the forgetting**, for any message of the form `secret CODE VALUE`, typed or not: it goes to the contact's primary device only, never as a copy to our own devices, and once the relay has it our side keeps the line "secret sent" instead. A masked field adds nothing to that on the desktop and in the terminal, where the code can be selected and the line typed.
 - **Send secret** with a masked field is on Android only, where typing the code is the hard part; the answer goes with a 60-second timer.
 - The question's hint line says "termchat.app 0.44 or later keeps no copy of the value once sent": older apps do keep it.
+
+## Amendment 1 (2026-11-30, accepted by the owner): the receiving engine keeps no value either
+
+From the [review of 0.45.0](../security/review-2026-11-30.md), F2. Section 3 has the daemon wipe the answer only once it matched a live question. An answer typed after the timeout, after a daemon restart, or with a code the daemon no longer waits for is never matched, so the value stays in the history and in plain `recv`.
+
+### Decision
+
+- **The receiving engine redacts**, as the sending one already does: a direct message from a contact whose text is a valid `secret CODE VALUE` (`data::secret_answer`) is stored as "secret received", in every app, whether or not anyone waits for it. The same for an edit whose new text has that form.
+- **The value goes on in memory only**: the engine hands the original text to the daemon's observer (`observe`, ADR-049) after the redacted line is saved, as it hands any original direct text now. The daemon matches it as before. Unmatched, the value is dropped.
+- The daemon's own wipe (`forget_answer`) and the save before handing the value over go: the state never held the value. With them goes the "state file between two saves" leak in the threat model.
+- Not in groups, not in Notes: neither ever carries an answer (section 2). A value typed there stays, as any text does.
+- **The sender hears why**, when the daemon gets an answer it cannot use: one short message back, without the value.
+  - The question timed out: `secret not used: the question timed out at HH:MM. The value was not kept. Ask whoever asked to run it again.`
+  - The question was answered or declined already: `secret not used: this question was already answered. The value was not kept.` (or `declined`).
+  - No question with that code is known, after a daemon restart for example: `secret not used: no question with this code is open; the asking side may have restarted. The value was not kept.`
+  - The daemon remembers closed questions (code, reason, time) for 24 hours, in memory only; after a restart every code falls into the last case. Only to the contact the answer is matched from (ADR-032), and once per code.
+
+### Threat model
+
+- **A value nobody waits for is lost**, also to a person reading the chat in an app: they see "secret received". Only text of the exact form, with a 16-hex-digit code, is affected; "secret plans tonight" is a chat line.
+- **Old apps** (before this amendment) still keep a received value. The question's hint line speaks about the sender's side and stays.
+- **Memory**: the text lives in the decrypted body until the observer returns, as before; no new copy.
+- **The notice** tells the sender the daemon is running and was not waiting for that code: the same metadata any reply gives. It never repeats the value.
+
+### Rejected
+
+- **Matching in the engine against the daemon's open questions**: the engine would learn the daemon's state; redacting by form is simpler and covers every late answer.
+
+### Acceptance
+
+- Engine test: a received `secret CODE VALUE`, and an edit to one, are stored as "secret received"; the observer gets the full text once; the saved state file does not contain the value.
+- Daemon test: a late answer (no live question) leaves no value in the history; a timely one still reaches stdout byte for byte.
+- Daemon test: each of the three cases sends its notice once, to that contact, without the value.
