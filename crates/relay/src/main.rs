@@ -3,7 +3,7 @@
 use anyhow::{Context, bail};
 use termchat_relay::{Config, Limits, serve_with_metrics};
 
-const USAGE: &str = "usage: termchat-relay [--listen 127.0.0.1:8080] [--onion-listen 127.0.0.1:8081] [--metrics-listen 127.0.0.1:9464] [--trust-proxy] [--reports termchat-reports.log] [--db termchat-relay.db]";
+const USAGE: &str = "usage: termchat-relay [--listen 127.0.0.1:8080] [--onion-listen 127.0.0.1:8081] [--metrics-listen 127.0.0.1:9464] [--trust-proxy] [--reports termchat-reports.log] [--db termchat-relay.db] [--max-queue-gib 10]";
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
@@ -18,6 +18,7 @@ async fn main() -> anyhow::Result<()> {
     let mut trust_proxy = false;
     let mut reports = "termchat-reports.log".to_string();
     let mut db = "termchat-relay.db".to_string();
+    let mut limits = Limits::default();
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -35,6 +36,14 @@ async fn main() -> anyhow::Result<()> {
             "--trust-proxy" => trust_proxy = true,
             "--reports" => reports = args.next().context(USAGE)?,
             "--db" => db = args.next().context(USAGE)?,
+            // ADR-055 A: all queues together; the operator knows their disk.
+            "--max-queue-gib" => {
+                let gib: u64 = args.next().context(USAGE)?.parse().context(USAGE)?;
+                if !(1..=1024).contains(&gib) {
+                    bail!("--max-queue-gib takes 1 to 1024");
+                }
+                limits.max_queue_bytes = gib << 30;
+            }
             _ => bail!(USAGE),
         }
     }
@@ -57,7 +66,7 @@ async fn main() -> anyhow::Result<()> {
             trust_proxy,
             db: Some(db.into()),
             reports: Some(reports.into()),
-            limits: Limits::default(),
+            limits,
         },
     )
     .await?;

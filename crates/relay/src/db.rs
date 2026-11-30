@@ -62,6 +62,8 @@ pub struct Db {
     conn: Connection,
     /// Sum of queued envelope sizes, kept here instead of summing on every send.
     queue_bytes: u64,
+    /// ADR-055 B: bytes in queues younger than `young_queue_age`; recounted by `cleanup`.
+    young_bytes: u64,
     /// Last envelope id handed out. SQLite alone gives `max(id) + 1`, so an
     /// emptied queue starts again at 1, and a connection that already got
     /// ids up to N in its subscribe pages would skip the live ones (lib.rs).
@@ -138,6 +140,7 @@ impl Db {
         Ok(Self {
             conn,
             queue_bytes: queue_bytes as u64,
+            young_bytes: 0,
             last_id: last_id as u64,
         })
     }
@@ -296,12 +299,43 @@ impl Db {
             .unwrap_or(false))
     }
 
-    pub fn queue_stats(&self, queue: &QueueId) -> Result<(usize, u64)> {
+    /// Envelopes and bytes waiting in `queue`, and when it was created.
+    pub fn queue_stats(&self, queue: &QueueId) -> Result<(usize, u64, i64)> {
         self.conn.query_row(
-            "SELECT COUNT(*), COALESCE(SUM(size), 0) FROM messages WHERE queue = ?",
+            "SELECT COUNT(m.id), COALESCE(SUM(m.size), 0), q.created_at
+             FROM queues q LEFT JOIN messages m ON m.queue = q.recv_id WHERE q.recv_id = ?",
             [queue],
-            |r| Ok((r.get::<_, i64>(0)? as usize, r.get::<_, i64>(1)? as u64)),
+            |r| {
+                Ok((
+                    r.get::<_, i64>(0)? as usize,
+                    r.get::<_, i64>(1)? as u64,
+                    r.get::<_, Option<i64>>(2)?.unwrap_or(0),
+                ))
+            },
         )
+    }
+
+    pub fn young_queue_bytes(&self) -> u64 {
+        self.young_bytes
+    }
+
+    /// An envelope went into a young queue.
+    pub fn count_young(&mut self, size: u64) {
+        self.young_bytes += size;
+    }
+
+    /// Bytes in queues created after `since`.
+    /// shortcut: deliveries are not taken off between recounts (every 10
+    /// minutes), so the count errs high; on a relay moving more than the pool
+    /// (2 GiB) through young queues in 10 minutes, subtract on `delete` instead.
+    pub fn recount_young(&mut self, since: i64) -> Result<()> {
+        self.young_bytes = self.conn.query_row(
+            "SELECT COALESCE(SUM(m.size), 0) FROM messages m
+             JOIN queues q ON q.recv_id = m.queue WHERE q.created_at > ?",
+            [since],
+            |r| r.get::<_, i64>(0),
+        )? as u64;
+        Ok(())
     }
 
     pub fn total_queue_bytes(&self) -> u64 {
@@ -606,6 +640,20 @@ mod tests {
         }
     }
 
+    /// ADR-055 B: the recount takes only queues created after the cut.
+    #[test]
+    fn young_bytes_count_only_young_queues() {
+        let mut db = Db::open(None).unwrap();
+        queue(&db, 1, 0);
+        queue(&db, 2, 10 * DAY);
+        db.enqueue(&[1; 16], &env(), 10 * DAY).unwrap();
+        db.enqueue(&[2; 16], &env(), 10 * DAY).unwrap();
+        db.enqueue(&[2; 16], &env(), 10 * DAY).unwrap();
+        db.recount_young(3 * DAY).unwrap();
+        assert_eq!(db.young_queue_bytes(), 200);
+        assert_eq!(db.queue_stats(&[2; 16]).unwrap(), (2, 200, 10 * DAY));
+    }
+
     /// Audit 2026-11-30d, finding 7: one call gives back many pages, not one.
     #[test]
     fn a_vacuum_step_frees_many_pages() {
@@ -747,7 +795,8 @@ mod tests {
             (5, &all),
             "every envelope once, in order"
         );
-        assert_eq!(db.queue_stats(&[2; 16]).unwrap(), (5, 500));
+        assert_eq!(db.queue_stats(&[2; 16]).unwrap().0, 5);
+        assert_eq!(db.queue_stats(&[2; 16]).unwrap().1, 500);
     }
 
     #[test]

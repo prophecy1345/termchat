@@ -481,6 +481,8 @@ fingerprint as one specific person: ~2^99 tries.
 | Time to send `Hello` | 10 seconds after connecting |
 | Writing to a client | 30 seconds: a client that does not read is disconnected |
 | Queue | 1000 envelopes and 10 MiB, TTL 14 days; unused queues go after 90 days |
+| All queues | 10 GiB (`--max-queue-gib`); past it only queues under 1 MiB take more, up to a tenth over (ADR-030 §7) |
+| Queues younger than 7 days | 2 GiB together; past it a young queue over 1 MiB takes no more (ADR-055) |
 | `Report` per connection | 10 per day |
 | Full channel to an online client | the relay drops the connection; the client reconnects and gets the queue (ADR-007) |
 

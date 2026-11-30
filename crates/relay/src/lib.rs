@@ -77,6 +77,10 @@ pub struct Limits {
     /// else's messages.
     pub max_queue_bytes: u64,
     pub fair_share_bytes: u64,
+    /// ADR-055 B: queues younger than this share `young_queue_bytes`; past
+    /// it, a young queue above `fair_share_bytes` takes no more.
+    pub young_queue_age: Duration,
+    pub young_queue_bytes: u64,
     pub reports_per_connection: Rate,
     /// Review 2026-11c, finding 9: a reconnect refills the connection's budget,
     /// a queue's does not.
@@ -138,6 +142,8 @@ impl Default for Limits {
             idle_queue_ttl: Duration::from_secs(90 * 86_400),
             max_queue_bytes: 10 << 30,
             fair_share_bytes: 1 << 20,
+            young_queue_age: Duration::from_secs(7 * 86_400),
+            young_queue_bytes: 2 << 30,
             reports_per_connection: Rate::per(10.0, DAY),
             reports_per_queue: Rate::per(3.0, DAY),
         }
@@ -403,6 +409,7 @@ async fn cleanup(shared: Arc<Shared>) {
             // Queues read over a long-lived connection count as seen.
             let online: Vec<QueueId> = relay.online.keys().copied().collect();
             let _ = db(relay.db.touch_all(&online, unix));
+            let _ = db(relay.db.recount_young(unix - ttl(limits.young_queue_age)));
         }
         // In small batches: senders wait for one batch at most, not for a
         // whole backlog after downtime (audit 2026-11-30 F9).
@@ -986,15 +993,28 @@ fn put(
         return Ok(Some(ErrorCode::RateLimited));
     }
     let size = envelope.body.len() as u64;
-    let (count, bytes) = db(relay.db.queue_stats(&to))?;
+    let (count, bytes, born) = db(relay.db.queue_stats(&to))?;
     let total = relay.db.total_queue_bytes() + size;
     let over = total > limits.max_queue_bytes
         && (bytes + size > limits.fair_share_bytes
             || total > limits.max_queue_bytes + limits.max_queue_bytes / 10);
-    if count >= limits.queue_envelopes || bytes + size > limits.queue_bytes as u64 || over {
+    // ADR-055 B: fresh queues filled on purpose meet their own pool first.
+    let unix = unix_now();
+    let young = unix - born < limits.young_queue_age.as_secs() as i64;
+    let crowded = young
+        && relay.db.young_queue_bytes() + size > limits.young_queue_bytes
+        && bytes + size > limits.fair_share_bytes;
+    if count >= limits.queue_envelopes
+        || bytes + size > limits.queue_bytes as u64
+        || over
+        || crowded
+    {
         return Ok(Some(ErrorCode::QueueFull));
     }
-    let relay_id = db(relay.db.enqueue(&to, &envelope, unix_now()))?;
+    let relay_id = db(relay.db.enqueue(&to, &envelope, unix))?;
+    if young {
+        relay.db.count_young(size);
+    }
     relay.stats.envelopes += 1;
     relay.stats.envelope_bytes += size;
     let deliver = ServerFrame::Deliver {

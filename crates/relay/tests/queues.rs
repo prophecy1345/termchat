@@ -410,6 +410,42 @@ async fn a_refused_send_holds_later_ones_on_its_connection() {
     assert_eq!(w.put(3, q.send_id, 3).await, ok(3));
 }
 
+/// ADR-055 B: young queues share a pool. Past it a young queue above the
+/// fair share takes nothing more, a small one still does; a relay where no
+/// queue counts as young is not affected.
+#[tokio::test]
+async fn young_queues_share_a_pool() {
+    for (age, refused) in [(Duration::from_secs(3600), true), (Duration::ZERO, false)] {
+        let url = start(Limits {
+            fair_share_bytes: 150,
+            young_queue_bytes: 250,
+            young_queue_age: age,
+            ..Limits::default()
+        })
+        .await;
+        let mut owner = Ws::new(&url).await;
+        let (a, b) = (owner.create().await, owner.create().await);
+        let mut w = Ws::new(&url).await;
+        for id in 1..=3 {
+            assert_eq!(
+                w.put(id, a.send_id, 1).await,
+                ServerFrame::Accepted { client_id: id }
+            );
+        }
+        let expect = match refused {
+            true => err(Some(4), ErrorCode::QueueFull),
+            false => ServerFrame::Accepted { client_id: 4 },
+        };
+        assert_eq!(w.put(4, a.send_id, 1).await, expect);
+        let mut other = Ws::new(&url).await;
+        assert_eq!(
+            other.put(5, b.send_id, 1).await,
+            ServerFrame::Accepted { client_id: 5 },
+            "a small queue still takes messages"
+        );
+    }
+}
+
 /// ADR-043 amendment 1, ADR-047: document chunks (any body above 8 KiB)
 /// have a budget of their own, so they neither use up nor wait for text's.
 #[tokio::test]

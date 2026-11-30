@@ -139,6 +139,14 @@ them controls only their own. Two relays run by one person on two servers do
 not give this: one operator still sees both sides; it only helps if one of the
 servers is seized or broken into.
 
+## Disk for queues
+
+All queues together keep at most 10 GiB. A relay with more disk can keep more:
+`--max-queue-gib 50`. Past the limit, only queues holding less than 1 MiB take
+more, so text keeps flowing while documents wait. Queues younger than a week
+share 2 GiB of their own, so someone who makes fresh queues to fill the relay
+fills that instead (ADR-055).
+
 ## Metrics (Prometheus)
 
 Off by default. To turn on, add a loopback address (ADR-052):
