@@ -108,12 +108,15 @@ impl Db {
                  VACUUM; PRAGMA user_version = {VERSION};"
             ))?;
         } else if version == 3 {
-            // ADR-027: groups join; every queue stays.
+            // ADR-027: groups join; every queue stays. One transaction: a
+            // stop halfway leaves version 3 to upgrade again.
             conn.execute_batch(&format!(
-                "CREATE TABLE groups (id BLOB PRIMARY KEY, send_id BLOB NOT NULL UNIQUE,
+                "BEGIN;
+                 CREATE TABLE groups (id BLOB PRIMARY KEY, send_id BLOB NOT NULL UNIQUE,
                      token_hash BLOB NOT NULL, created_at INTEGER NOT NULL, last_seen INTEGER NOT NULL);
                  ALTER TABLE queues ADD COLUMN grp BLOB REFERENCES groups(id) ON DELETE CASCADE;
-                 PRAGMA user_version = {VERSION};"
+                 PRAGMA user_version = {VERSION};
+                 COMMIT;"
             ))?;
         }
         conn.execute_batch(SCHEMA)?;
@@ -488,6 +491,10 @@ mod tests {
     #![allow(clippy::unwrap_used)]
     use super::*;
 
+    fn queued(db: &Db, queue: &QueueId) -> Result<Vec<Queued>> {
+        Ok(db.queued_after(queue, 0, usize::MAX)?.0)
+    }
+
     const DAY: i64 = 86_400;
 
     fn key(n: u8) -> SignedKey {
@@ -687,12 +694,36 @@ mod tests {
         assert_eq!(db.recv_id(&[102; 16]).unwrap(), None);
         assert_eq!(db.claim(&[2; 16], true).unwrap(), None);
         assert_eq!(db.push(&[2; 16]).unwrap(), None);
-        assert!(db.queued(&[2; 16]).unwrap().is_empty());
-        assert_eq!(db.queued(&[1; 16]).unwrap().len(), 1, "other queues stay");
+        assert!(queued(&db, &[2; 16]).unwrap().is_empty());
+        assert_eq!(queued(&db, &[1; 16]).unwrap().len(), 1, "other queues stay");
         assert_eq!(db.total_queue_bytes(), 100);
         db.set_push(&[1; 16], Some("https://ntfy.sh/up1")).unwrap();
         db.set_push(&[1; 16], None).unwrap();
         assert_eq!(db.push(&[1; 16]).unwrap(), None);
+    }
+
+    /// Audit 2026-11-30 F6: an upgrade that fails halfway leaves nothing done.
+    #[test]
+    fn a_failed_version_3_upgrade_changes_nothing() {
+        let path = std::env::temp_dir().join(format!("termchat-relay-v3h-{}", std::process::id()));
+        remove(&path);
+        let conn = Connection::open(&path).unwrap();
+        // `grp` already there: the ALTER after CREATE TABLE groups fails.
+        conn.execute_batch(
+            "CREATE TABLE queues (recv_id BLOB, grp BLOB); PRAGMA user_version = 3;",
+        )
+        .unwrap();
+        assert!(Db::open(Some(&path)).is_err());
+        let groups: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master WHERE name = 'groups'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(groups, 0);
+        drop(conn);
+        remove(&path);
     }
 
     #[test]
