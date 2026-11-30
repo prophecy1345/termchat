@@ -1920,10 +1920,11 @@ impl Main {
             Popup::Unsend(key) => {
                 if k.code == KeyCode::Char('y') {
                     let at = key.row(self.messages()).ok_or("the message is gone");
-                    if let Err(e) = at
-                        .map_err(String::from)
-                        .and_then(|at| self.engine.delete_message(i, at))
-                    {
+                    let group = self.group_index();
+                    if let Err(e) = at.map_err(String::from).and_then(|at| match group {
+                        Some(g) => self.engine.delete_group_message(g, at),
+                        None => self.engine.delete_message(i, at),
+                    }) {
                         self.status = e;
                     }
                 }
@@ -2574,6 +2575,38 @@ mod tests {
             "{}",
             main.status
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// "Delete for both" in an open group deletes the group message, not a
+    /// contact's (it used to call the contact path and fail).
+    #[tokio::test(flavor = "multi_thread")]
+    async fn delete_for_both_works_in_a_group() {
+        use crossterm::event::{KeyEvent, KeyModifiers};
+        let dir = std::env::temp_dir().join(format!("termchat-unsend-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap_or_default();
+        let setup = termchat_engine::Setup {
+            relay_url: "ws://127.0.0.1:9/",
+            onion_url: None,
+            tor: false,
+            nickname: "alice",
+            password: "correct horse battery staple violin",
+        };
+        let Ok(engine) = Engine::setup(&dir.join("state"), &setup) else {
+            panic!("setup");
+        };
+        let mut main = Main::new(engine, &dir);
+        assert!(main.engine.create_group("docs").is_ok());
+        main.selected = main.engine.data.people();
+        assert!(main.engine.send_group(0, "oops").is_ok());
+        let before = main.engine.data.groups[0].messages.len();
+        let key = data::MsgKey::of(&main.engine.data.groups[0].messages[before - 1]);
+        main.popup = Some(Popup::Unsend(key));
+        let y = KeyEvent::new(KeyCode::Char('y'), KeyModifiers::NONE);
+        main.on_key(y, true, &mut Settings::default());
+        assert_eq!(main.status, "");
+        assert_eq!(main.engine.data.groups[0].messages.len(), before - 1);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
