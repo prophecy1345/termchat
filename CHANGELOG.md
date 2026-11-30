@@ -3,6 +3,23 @@
 Shown inside termchat.app: Ctrl+P, n in the terminal, Settings → What's new in
 the desktop app.
 
+## 0.46.0
+
+- Terminal: a secret answer is never kept, not even one that comes too late.
+  Any app stores a received `secret CODE VALUE` as "secret received"; the
+  daemon hands the value to a waiting `ask-secret` only (ADR-051, amendment
+  1). An answer after the timeout, after a daemon restart or to a question
+  already answered gets a short reply saying why the value was not used.
+- Relay: a group message that no member's queue could take is refused, so
+  `send --group` tries again instead of reporting success. A database
+  upgrade stopped halfway no longer keeps the relay from starting.
+- Saving a backup to `backup.tc` no longer removes a file named
+  `backup.tmp` beside it.
+- A message to send later, or a reminder, that could not be saved is not
+  planned and you are told so, instead of vanishing at the next start.
+- Documents: a refused part stops only the document it belongs to, not an
+  earlier offer to the same contact.
+
 ## 0.45.0
 
 - Relay: `termchat-relay --metrics-listen 127.0.0.1:9464` serves relay-wide
