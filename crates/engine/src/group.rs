@@ -859,6 +859,136 @@ impl Engine {
         Ok(())
     }
 
+    /// The invite for `who`, with the reader made for it.
+    fn send_invite(&mut self, g: usize, who: Ed25519Key, grant: ReaderGrant) {
+        let group = &self.data.groups[g];
+        let body = Body::GroupInvite {
+            roster: group
+                .roster
+                .clone()
+                .unwrap_or_else(|| empty_roster(group.id)),
+            relay_url: group.relay_url.clone(),
+            onion_url: group.onion_url.clone(),
+            send_id: group.send_id,
+            reader: grant,
+        };
+        // ADR-042: the admin lists go just before the invite.
+        let group = &self.data.groups[g];
+        if !group.admins.is_empty() {
+            let lists = Body::GroupAdmins {
+                group: group.id,
+                chain: group.admins.clone(),
+            };
+            self.group_tell(&who, lists);
+        }
+        // A linked device of a contact gets its invite alone (ADR-028).
+        match self.index(&who) {
+            Some(o) => {
+                // Our own device: we are in the group, so it joins.
+                if self.data.contacts[o].own {
+                    let gid = self.data.groups[g].id;
+                    self.data.contacts[o]
+                        .outbox
+                        .push(Body::OwnGroupJoin { group: gid });
+                    self.deliver(o);
+                }
+                if let Err(e) = self.transmit(&who, body) {
+                    self.note(e);
+                }
+            }
+            None => {
+                if let Some(c) = self.owner_of_device(&who) {
+                    let key = self.data.contacts[c].key;
+                    self.transmit_device(&key, who, body);
+                }
+            }
+        }
+        // A device of someone in the group already: everyone hears.
+        let owner = self.person(&who);
+        if owner != who
+            && self.data.groups[g]
+                .members()
+                .iter()
+                .any(|m| m.ed25519 == owner)
+        {
+            self.publish_devices(g, owner);
+        }
+    }
+
+    /// Whom a reader is for: the contact a linked device belongs to, us for
+    /// our own devices, else the key itself.
+    fn person(&self, k: &Ed25519Key) -> Ed25519Key {
+        match self.owner_of_device(k) {
+            Some(c) => self.data.contacts[c].key,
+            None if self.lists(k) => self.identity_key(),
+            None => *k,
+        }
+    }
+
+    /// A reader for `person` still waits for the relay's answer.
+    fn asking_for(&self, g: usize, person: Ed25519Key) -> bool {
+        self.data.groups[g]
+            .asking
+            .iter()
+            .any(|k| self.person(k) == person)
+    }
+
+    /// The held readers of `person`, with their grants, out of `held`.
+    fn take_held(&mut self, g: usize, person: Ed25519Key) -> Vec<(Ed25519Key, ReaderGrant)> {
+        let held = std::mem::take(&mut self.data.groups[g].held);
+        let (theirs, rest): (Vec<_>, Vec<_>) =
+            held.into_iter().partition(|k| self.person(k) == person);
+        self.data.groups[g].held = rest;
+        let group = &self.data.groups[g];
+        theirs
+            .into_iter()
+            .filter_map(|k| group.invited.iter().rev().find(|(x, _)| *x == k).cloned())
+            .collect()
+    }
+
+    fn remove_reader(&self, g: usize, recv_id: QueueId) {
+        if let Some((group_id, token)) = self.data.groups[g].admin {
+            self.group_send(
+                g,
+                ClientFrame::RemoveReader {
+                    group_id,
+                    token,
+                    recv_id,
+                },
+            );
+        }
+    }
+
+    /// The relay refused the first reader waiting: one device refused is
+    /// all of that person's refused.
+    fn refuse_first(&mut self, g: usize, why: &str) {
+        let who = self.data.groups[g].asking.remove(0);
+        let person = self.person(&who);
+        if !self.data.groups[g].refused.contains(&person) {
+            self.data.groups[g].refused.push(person);
+            self.note(why);
+        }
+        self.settle_refused(g, person);
+        self.persist();
+    }
+
+    /// Once no answer for `person` is due, the readers made for them go,
+    /// and so does the refusal.
+    fn settle_refused(&mut self, g: usize, person: Ed25519Key) {
+        if self.asking_for(g, person) {
+            return;
+        }
+        for (k, grant) in self.take_held(g, person) {
+            let group = &mut self.data.groups[g];
+            group
+                .invited
+                .retain(|(x, r)| !(*x == k && r.recv_id == grant.recv_id));
+            group.readers.retain(|(x, _)| *x != k);
+            self.remove_reader(g, grant.recv_id);
+        }
+        self.data.groups[g].refused.retain(|x| *x != person);
+    }
+
     /// Our reaction to message `m` of group `g`, or none.
     pub fn react_group(&mut self, g: usize, m: usize, reaction: Option<u8>) -> Result<(), String> {
         if reaction.is_some_and(|r| r >= proto::REACTIONS) {
@@ -1190,63 +1320,25 @@ impl Engine {
                     // Our own linked devices join our new group (ADR-028).
                     self.group_devices_changed(who, &[]);
                 } else {
+                    let person = self.person(&who);
+                    if self.data.groups[g].refused.contains(&person) {
+                        // One of their devices was refused: so is this one.
+                        self.data.groups[g].readers.retain(|(k, _)| *k != who);
+                        self.remove_reader(g, recv_id);
+                        self.settle_refused(g, person);
+                        return self.persist_unit();
+                    }
                     self.data.groups[g].invited.push((who, grant.clone()));
+                    // Their invites wait for the last of their devices.
+                    if self.asking_for(g, person) {
+                        self.data.groups[g].held.push(who);
+                        return self.persist_unit();
+                    }
                     self.persist();
-                    let group = &self.data.groups[g];
-                    let body = Body::GroupInvite {
-                        roster: group
-                            .roster
-                            .clone()
-                            .unwrap_or_else(|| empty_roster(group.id)),
-                        relay_url: group.relay_url.clone(),
-                        onion_url: group.onion_url.clone(),
-                        send_id: group.send_id,
-                        reader: grant,
-                    };
-                    // ADR-042: the admin lists go just before the invite.
-                    let group = &self.data.groups[g];
-                    if !group.admins.is_empty() {
-                        let lists = Body::GroupAdmins {
-                            group: group.id,
-                            chain: group.admins.clone(),
-                        };
-                        self.group_tell(&who, lists);
+                    for (h, grant) in self.take_held(g, person) {
+                        self.send_invite(g, h, grant);
                     }
-                    // A linked device of a contact gets its invite alone (ADR-028).
-                    match self.index(&who) {
-                        Some(o) => {
-                            // Our own device: we are in the group, so it joins.
-                            if self.data.contacts[o].own {
-                                let gid = self.data.groups[g].id;
-                                self.data.contacts[o]
-                                    .outbox
-                                    .push(Body::OwnGroupJoin { group: gid });
-                                self.deliver(o);
-                            }
-                            if let Err(e) = self.transmit(&who, body) {
-                                self.note(e);
-                            }
-                        }
-                        None => {
-                            if let Some(c) = self.owner_of_device(&who) {
-                                let key = self.data.contacts[c].key;
-                                self.transmit_device(&key, who, body);
-                            }
-                        }
-                    }
-                    // A device of someone in the group already: everyone hears.
-                    let owner = match self.owner_of_device(&who) {
-                        Some(c) => Some(self.data.contacts[c].key),
-                        None => self.lists(&who).then(|| self.identity_key()),
-                    };
-                    if let Some(owner) = owner.filter(|o| {
-                        self.data.groups[g]
-                            .members()
-                            .iter()
-                            .any(|m| m.ed25519 == *o)
-                    }) {
-                        self.publish_devices(g, owner);
-                    }
+                    self.send_invite(g, who, grant);
                 }
             }
             ServerFrame::KeyCount {
@@ -1408,13 +1500,22 @@ impl Engine {
                 .first()
                 .is_some_and(|k| *k != self.me()) =>
             {
-                self.data.groups[g].asking.remove(0);
-                self.note(RELAY_BUSY);
-                self.persist();
+                self.refuse_first(g, RELAY_BUSY);
             }
             // Review 2026-11-29c, F2: the relay holds 32 readers. Answers come
             // in the order asked, so the refused one is the first waiting; a
             // move goes on without it.
+            ServerFrame::Error {
+                client_id: None,
+                code: ErrorCode::QueueFull,
+            } if self.data.groups[g].moving.is_none()
+                && self.data.groups[g]
+                    .asking
+                    .first()
+                    .is_some_and(|k| *k != self.me()) =>
+            {
+                self.refuse_first(g, TOO_MANY_DEVICES);
+            }
             ServerFrame::Error {
                 client_id: None,
                 code: ErrorCode::QueueFull,
@@ -2151,6 +2252,15 @@ impl Engine {
             .map(|m| m.ed25519)
             .filter(|k| !gone.contains(k))
             .collect();
+        // Readers asked or made for someone refused one are not asked again.
+        let group = &self.data.groups[g];
+        let refused: Vec<Ed25519Key> = group
+            .invited
+            .iter()
+            .map(|(k, _)| *k)
+            .chain(group.asking.iter().copied())
+            .filter(|k| group.refused.contains(&self.person(k)))
+            .collect();
         let group = &mut self.data.groups[g];
         match group.moving.as_mut() {
             // Removed while moving: out of the move too.
@@ -2166,13 +2276,20 @@ impl Engine {
                     .invited
                     .drain(..)
                     .map(|(k, _)| k)
-                    .filter(|k| !gone.contains(k))
+                    .filter(|k| !gone.contains(k) && !refused.contains(k))
                     .collect();
                 for k in &group.asking {
-                    if !gone.contains(k) && !stay.contains(k) && !reinvite.contains(k) {
+                    if !gone.contains(k)
+                        && !stay.contains(k)
+                        && !reinvite.contains(k)
+                        && !refused.contains(k)
+                    {
                         reinvite.push(*k);
                     }
                 }
+                // The move asks again for whole people: nothing waits held.
+                group.held.clear();
+                group.refused.clear();
                 let mut asking = stay.clone();
                 asking.extend(&reinvite);
                 group.moving = Some(GroupMoving {

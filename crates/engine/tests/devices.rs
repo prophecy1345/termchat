@@ -1238,3 +1238,77 @@ async fn a_secret_reaches_the_contact_alone_and_leaves_a_line_here() {
     assert!(!has(&e[0], &bob, secret, true));
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// One device refused a reader is all of them refused: the reader made for
+/// the phone goes, and neither device gets an invite (2026-11-30).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_reader_refused_for_one_device_refuses_them_all() {
+    use termchat_engine::Event;
+    use termchat_engine::engine::Link;
+    use termchat_proto::{ErrorCode, ServerFrame};
+    let url = start_relay().await;
+    let dir = std::env::temp_dir().join(format!("termchat-devices-refused-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut e = linked_with_bob(&dir, &url).await;
+    let (alice, laptop) = (e[0].me(), e[1].me());
+    pump(&mut e, |e| {
+        let i = e[2].index(&alice).unwrap();
+        e[2].data.contacts[i]
+            .their_devices
+            .as_ref()
+            .is_some_and(|d| d.devices.len() == 2)
+    })
+    .await;
+    let g = e[2].create_group("trip").unwrap();
+    pump(&mut e, |e| e[2].data.groups[0].reader.is_some()).await;
+    let i = e[2].index(&alice).unwrap();
+    e[2].invite_to_group(g, i).unwrap();
+    assert_eq!(e[2].data.groups[g].asking, [alice, laptop]);
+
+    // The relay's answers, before its real ones: the phone gets a reader,
+    // the laptop is refused. The real answers then find nobody waiting.
+    let gid = e[2].data.groups[g].id;
+    let mut who = [0xff; 32];
+    who[..16].copy_from_slice(&gid);
+    let link = || Link {
+        who,
+        relay: url.clone(),
+    };
+    let group_id = e[2].data.groups[g].admin.unwrap().0;
+    let added = ServerFrame::ReaderAdded {
+        group_id,
+        recv_id: [7; 16],
+        send_id: [8; 16],
+        token: [9; 32],
+    };
+    e[2].on_relay((link(), Event::Frame(added)));
+    assert_eq!(
+        e[2].data.groups[g].held,
+        [alice],
+        "the phone's invite waits"
+    );
+    let refused = ServerFrame::Error {
+        client_id: None,
+        code: ErrorCode::QueueFull,
+    };
+    e[2].on_relay((link(), Event::Frame(refused)));
+    let group = &e[2].data.groups[g];
+    assert!(group.asking.is_empty() && group.held.is_empty() && group.refused.is_empty());
+    assert!(
+        !group
+            .invited
+            .iter()
+            .any(|(k, _)| *k == alice || *k == laptop)
+    );
+    assert!(
+        !group
+            .readers
+            .iter()
+            .any(|(k, _)| *k == alice || *k == laptop)
+    );
+
+    settle(&mut e, 2000).await;
+    assert!(e[0].data.group_invites.is_empty() && e[1].data.group_invites.is_empty());
+    assert_eq!(e[2].invite_to_group(g, i), Ok(()), "can be asked again");
+    std::fs::remove_dir_all(&dir).unwrap();
+}

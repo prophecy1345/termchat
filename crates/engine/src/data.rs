@@ -243,6 +243,14 @@ pub struct Group {
     /// roster to come back before theirs is signed: (key, reader's send_id).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub joins: Vec<(Ed25519Key, QueueId)>,
+    /// Admin: readers made whose invite waits for every other device of
+    /// the same person: one refused is all refused.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub held: Vec<Ed25519Key>,
+    /// Admin: people a reader was refused for; answers still due for them
+    /// are undone.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub refused: Vec<Ed25519Key>,
 }
 
 /// The roster ours replaced, to judge a rival of the same number against:
