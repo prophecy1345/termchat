@@ -532,10 +532,27 @@ pub fn state_exists(dir: String) -> bool {
     state(&dir).exists()
 }
 
-/// Copies a backup in; unlock it with the backup's password next.
+/// Copies a backup in after its password opens it. `None` is the duress one:
+/// everything is gone (ADR-003, amendment 1); otherwise it is open at once.
 #[uniffi::export]
-pub fn restore(dir: String, backup: String) -> Result<()> {
-    Ok(engine::restore(&state(&dir), Path::new(&backup))?)
+pub fn restore(
+    dir: String,
+    backup: String,
+    password: String,
+    listener: Arc<dyn Listener>,
+) -> Result<Option<Arc<Account>>> {
+    let _rt = runtime().enter();
+    match engine::restore(&state(&dir), Path::new(&backup), password.as_bytes())? {
+        Unlocked::Open(engine) => Ok(Some(Account::start(engine, listener))),
+        Unlocked::Wiped => Ok(None),
+    }
+}
+
+/// The first slot's salt of a backup, so a SAF document can be checked again
+/// before the duress wipe deletes it (ADR-003, amendment 1).
+#[uniffi::export]
+pub fn backup_id(bytes: Vec<u8>) -> Option<Vec<u8>> {
+    termchat_core::store::file_id(&bytes).map(|id| id.to_vec())
 }
 
 #[derive(uniffi::Record)]
@@ -2196,13 +2213,27 @@ mod tests {
         assert!(state_exists(dir.clone()));
         let wrong = unlock(dir.clone(), "nope".into(), Arc::new(Quiet));
         assert!(matches!(wrong, Err(TermchatError::Failed(_))));
-        let a = unlock(dir.clone(), pw, Arc::new(Quiet)).unwrap().unwrap();
+        let a = unlock(dir.clone(), pw.clone(), Arc::new(Quiet))
+            .unwrap()
+            .unwrap();
         assert_eq!(a.fingerprint(), me);
+        let backup = Path::new(&dir).join("backup").display().to_string();
+        a.backup(backup.clone(), pw.clone()).unwrap();
+        let restored_dir =
+            std::env::temp_dir().join(format!("termchat-ffi-restored-{}", std::process::id()));
+        std::fs::create_dir_all(&restored_dir).unwrap();
+        let restored_dir = restored_dir.display().to_string();
+        let b = restore(restored_dir.clone(), backup, pw, Arc::new(Quiet))
+            .unwrap()
+            .unwrap();
+        assert_eq!(b.fingerprint(), me);
+        drop(b);
         // A wipe stays a wipe when the account is dropped (it saves on drop).
         assert!(a.leave(true));
         drop(a);
         assert!(!state_exists(dir.clone()));
         std::fs::remove_dir_all(dir).unwrap();
+        std::fs::remove_dir_all(restored_dir).unwrap();
     }
 
     /// Kotlin calls in from threads outside the runtime. An action that
