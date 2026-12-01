@@ -22,6 +22,12 @@ English version: [desktop.md](desktop.md).
 
 Двойной клик по сообщению — ответить на него. Правый клик — ответить, поставить реакцию, а на своих — исправить или удалить; см. [Сообщения](messages.ru.md).
 
+## Системный трей
+
+Значок termchat появляется в строке меню macOS, в области уведомлений Windows и на панелях Linux с поддержкой StatusNotifier. Точка означает, что в незаглушённых чатах или группах есть непрочитанное. Щёлкните значок, чтобы открыть окно. Правый щелчок открывает меню с пунктами **Open** и **Quit**. В сеансе Wayland вывод окна на передний план зависит от композитора.
+
+В **Settings → Appearance** включите **Keep running in the tray when the window is closed**, чтобы при закрытии окно скрывалось, а приложение оставалось на связи до блокировки. Включённые уведомления продолжают приходить. По умолчанию настройка выключена. В сеансе Wayland или без системного трея, например в GNOME без расширения, закрытие окна завершает приложение.
+
 ## Группы
 
 Маленькая приватная группа до 32 устройств (32 человека с одним устройством; меньше, если у участников их несколько), только по приглашению. Новая группа никому не видна, найти её нельзя.
@@ -44,7 +50,7 @@ English version: [desktop.md](desktop.md).
 
 **Settings** под списком контактов:
 
-- **Appearance:** тема (те же, что в терминале и на Android) и **Show formatting**.
+- **Appearance:** тема (те же, что в терминале и на Android) **Show formatting** и **Keep running in the tray when the window is closed**.
 - **Notifications:** системный звук и уведомление о новых сообщениях, отметки о доставке и прочтении.
 - **Contacts and devices:** **One connection for all contacts** и **Connect the open chat at once** (см. [Tor и мосты](tor.ru.md)); **Devices** — список ваших устройств, **Link to my main device** — на новом устройстве (см. [Устройства](devices.ru.md)).
 - **Security:** **Lock after** 1, 5, 15 или 30 минут, **Back up your identity**, **Change password**, **Set a duress password**, **Turn Tor on/off**, **Tor bridges**, **What's new in this version** и **Wipe everything** (см. [Копии, блокировка, стирание](safety.ru.md)). Точка на вкладке значит, что резервной копии ещё нет.
