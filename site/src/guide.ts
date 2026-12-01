@@ -21,6 +21,7 @@ export const sections: Section[] = [
   { slug: "tor", title: { en: "Tor and bridges", ru: "Tor и мосты" } },
   { slug: "safety", title: { en: "Backups, locking, wiping", ru: "Копии, блокировка, стирание" } },
   { slug: "settings", title: { en: "Settings and data", ru: "Настройки и данные" } },
+  { slug: "ai", title: { en: "AI contact", ru: "AI-контакт" } },
   { slug: "scripts", title: { en: "Scripts and servers", ru: "Скрипты и серверы" } },
   {
     slug: "relay",

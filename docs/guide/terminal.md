@@ -41,6 +41,7 @@ description: "The termchat.app terminal client: what is on the screen, what the 
 | `-` | the contact deleted their account |
 | `↻` | needs a new invite (from before anonymous queues) |
 | `#` | a group; the number on the right counts its members |
+| `AI` | the local AI pseudo-contact, never end-to-end encrypted |
 | `alice·36335` | name plus the start of the fingerprint: for unverified contacts, and whenever two names look the same |
 | `…` `✓` `✗` | your message: sending, on the relay, failed |
 | `▲ ♥ ☺ ◎ ☹ ✧ ▼` | reactions: like, love, laugh, wow, sad, thanks, dislike |
@@ -65,7 +66,7 @@ description: "The termchat.app terminal client: what is on the screen, what the 
 | **Ctrl+B** | block / unblock |
 | **Ctrl+D** | delete the contact, or reject a request |
 | **Ctrl+X** | report to the relay operator |
-| **Ctrl+P** | menu: **s** settings, **k** keys, **m** manual, **n** what's new, **o** invite, **a** add, **b** backup, **g** new group, **v** devices, **l** link to my main device (a new device); with a chat open, **c** its icon (the next one each time) |
+| **Ctrl+P** | menu: **s** settings, **q** AI settings, **k** keys, **m** manual, **n** what's new, **o** invite, **a** add, **b** backup, **g** new group, **v** devices, **l** link to my main device (a new device); with a chat open, **c** its icon (the next one each time) |
 | **Ctrl+K** | lock now |
 | **Ctrl+Q** or **Ctrl+C** | quit |
 | **?** or **F1** | the list of keys |

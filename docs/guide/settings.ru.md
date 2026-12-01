@@ -9,11 +9,11 @@ English version: [settings.md](settings.md).
 
 ## Как открыть настройки
 
-- **Терминал:** **Ctrl+P**, затем **s**. **Tab** или щелчок переключают вкладки (theme, notifications, interface, security), **↑/↓** перемещают, **Enter** или щелчок меняют значение.
-- **Компьютер:** **Settings** под списком контактов, по вкладкам: **Appearance**, **Notifications**, **Contacts and devices**, **Security**.
-- **Android:** ⋮ → **Settings**, по вкладкам: **Appearance**, **Notifications**, **Security**, **About**.
+- **Терминал:** **Ctrl+P**, затем **s** для общих настроек или **q** для AI. **Tab** или щелчок переключают вкладки (theme, notifications, interface, security, ai), **↑/↓** перемещают, **Enter** или щелчок меняют значение.
+- **Компьютер:** **Settings** под списком контактов, по вкладкам: **Appearance**, **Notifications**, **Contacts and devices**, **Security**, **AI**.
+- **Android:** ⋮ → **Settings**, по вкладкам: **Appearance**, **Notifications**, **Security**, **About**, **AI**.
 
-Настройки безопасности (копия, пароли, Tor, мосты, подключения, время блокировки, стирание) описаны в разделах [Копии, блокировка, стирание](safety.ru.md) и [Tor и мосты](tor.ru.md).
+Настройки безопасности (копия, пароли, Tor, мосты, подключения, время блокировки, стирание) описаны в разделах [Копии, блокировка, стирание](safety.ru.md) и [Tor и мосты](tor.ru.md). Необязательный AI-псевдоконтакт описан в разделе [AI-контакт](ai.ru.md).
 
 ## Темы
 

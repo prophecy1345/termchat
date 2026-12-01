@@ -53,6 +53,7 @@ English version: [desktop.md](desktop.md).
 - **Appearance:** тема (как в терминале и на Android), **Show formatting** и **Keep running in the tray when the window is closed**.
 - **Notifications:** системный звук и уведомление о новых сообщениях, отметки о доставке и прочтении.
 - **Contacts and devices:** **One connection for all contacts** и **Connect the open chat at once** (см. [Tor и мосты](tor.ru.md)); **Devices** — список ваших устройств, **Link to my main device** — на новом устройстве (см. [Устройства](devices.ru.md)).
+- **AI:** необязательный локальный AI-псевдоконтакт, описанный в разделе [AI-контакт](ai.ru.md).
 - **Security:** **Lock after** 1, 5, 15 или 30 минут, **Back up your identity**, **Change password**, **Set a duress password**, **Turn Tor on/off**, **Tor bridges**, **What's new in this version** и **Wipe everything** (см. [Копии, блокировка, стирание](safety.ru.md)). Точка на вкладке значит, что резервной копии ещё нет.
 
 ## Что показывает окно

@@ -3,6 +3,14 @@
 Shown inside termchat.app: Ctrl+P, n in the terminal, Settings → What's new in
 the desktop app.
 
+## Unreleased
+
+- Optional AI contact: a local pseudo-contact can send explicitly typed or
+  explicitly forwarded text to an OpenAI-compatible endpoint you choose,
+  over HTTPS or Tor. It is never end-to-end encrypted, keeps at most six
+  exchanges of memory, and its API key stays out of backups and linked
+  devices.
+
 ## 0.53.0
 
 - Restore asks for the backup's password before anything is replaced. The

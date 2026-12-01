@@ -48,11 +48,12 @@ A new member does not see what was said before they joined. Documents go to the 
 
 ## Settings
 
-**Settings** under the contact list, in four tabs:
+**Settings** under the contact list, in five tabs:
 
 - **Appearance:** the theme (the same as in the terminal and on Android), **Show formatting**, and **Keep running in the tray when the window is closed**.
 - **Notifications:** the system sound and notification for new messages, delivery and read receipts.
 - **Contacts and devices:** **One connection for all contacts** and **Connect the open chat at once** (see [Tor and bridges](tor.md)); **Devices** lists your devices, **Link to my main device** on a new one (see [Devices](devices.md)).
+- **AI:** the optional local AI pseudo-contact, described in [AI contact](ai.md).
 - **Security:** **Lock after** 1, 5, 15 or 30 minutes, **Back up your identity**, **Change password**, **Set a duress password**, **Turn Tor on/off**, **Tor bridges**, **What's new in this version**, and **Wipe everything** (see [Backups, locking, wiping](safety.md)). A dot on the tab means there is no backup yet.
 
 ## What a window shows

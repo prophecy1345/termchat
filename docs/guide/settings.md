@@ -9,11 +9,11 @@ description: "termchat.app settings in the terminal, desktop and Android apps: c
 
 ## Opening settings
 
-- **Terminal:** **Ctrl+P**, then **s**. **Tab** or a click switches tabs (theme, notifications, interface, security), **↑/↓** move, **Enter** or a click changes the value.
-- **Desktop:** **Settings** under the contact list, in tabs: **Appearance**, **Notifications**, **Contacts and devices**, **Security**.
-- **Android:** ⋮ → **Settings**, in tabs: **Appearance**, **Notifications**, **Security**, **About**.
+- **Terminal:** **Ctrl+P**, then **s** for general settings or **q** for AI. **Tab** or a click switches tabs (theme, notifications, interface, security, ai), **↑/↓** move, **Enter** or a click changes the value.
+- **Desktop:** **Settings** under the contact list, in tabs: **Appearance**, **Notifications**, **Contacts and devices**, **Security**, **AI**.
+- **Android:** ⋮ → **Settings**, in tabs: **Appearance**, **Notifications**, **Security**, **About**, **AI**.
 
-The security settings (backup, passwords, Tor, bridges, connections, lock time, wipe) are described in [Backups, locking, wiping](safety.md) and [Tor and bridges](tor.md).
+The security settings (backup, passwords, Tor, bridges, connections, lock time, wipe) are described in [Backups, locking, wiping](safety.md) and [Tor and bridges](tor.md). The optional AI pseudo-contact is described in [AI contact](ai.md).
 
 ## Themes
 
