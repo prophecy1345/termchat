@@ -1890,6 +1890,16 @@ pub fn wipe(path: &Path) -> io::Result<()> {
     remove_tor_dir(path)
 }
 
+/// The file chosen for restore is erased only when a fresh read still has the
+/// salt of the file the duress password opened (ADR-003, amendment 1).
+pub(crate) fn shred_backup(backup: &Path, opened: &[u8]) {
+    if let Some(id) = file_id(opened)
+        && fs::read(backup).ok().and_then(|b| file_id(&b)) == Some(id)
+    {
+        let _ = shred(backup);
+    }
+}
+
 fn shred(p: &Path) -> io::Result<()> {
     // Not followed: a link goes itself, its target is never overwritten
     // (audit 2026-11-30d, finding 3).
@@ -2409,6 +2419,23 @@ mod tests {
         // Nothing to remove is not an error.
         remove_tor_dir(&path).unwrap();
         let _ = fs::remove_dir(&dir);
+    }
+
+    #[test]
+    fn restore_backup_is_shredded_only_when_fresh_salt_matches() {
+        let dir =
+            std::env::temp_dir().join(format!("termchat-restore-wipe-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let backup = dir.join("backup");
+        let opened = vec![1; 200];
+        write_atomic(&backup, &opened).unwrap();
+        shred_backup(&backup, &opened);
+        assert!(!backup.exists());
+        let other = vec![2; 200];
+        write_atomic(&backup, &other).unwrap();
+        shred_backup(&backup, &opened);
+        assert_eq!(fs::read(&backup).unwrap(), other);
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

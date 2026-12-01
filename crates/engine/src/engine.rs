@@ -656,14 +656,39 @@ fn why(code: ErrorCode) -> String {
     }
 }
 
-/// A backup is a state file without sessions or messages: restoring is a copy.
-pub fn restore(state: &Path, backup: &Path) -> Result<(), String> {
+/// ADR-003, amendment 1: the password is checked before the state is replaced,
+/// and the copy opens unlocked when it is the main one.
+pub fn restore(state: &Path, backup: &Path, password: &[u8]) -> Result<Unlocked, String> {
     let bytes = std::fs::read(backup).map_err(|e| format!("cannot read backup: {e}"))?;
     // Audit 2026-11-25, finding 8: a wrong file would leave a state that never opens.
     termchat_core::store::params(&bytes).map_err(|_| "not a termchat.app backup".to_string())?;
-    data::write_atomic(state, &bytes).map_err(|e| e.to_string())?;
-    // ADR-003: the copy brought onto this device is erased with it.
-    data::remember_backup(state, backup, &bytes).map_err(|e| e.to_string())
+    match Client::load(password, &bytes) {
+        Err(CoreError::Duress) => {
+            wipe_state(state);
+            data::shred_backup(backup, &bytes);
+            Ok(Unlocked::Wiped)
+        }
+        Err(CoreError::WrongPassword) => Err("wrong password".into()),
+        Err(e) => Err(e.to_string()),
+        Ok((core, key, app)) => {
+            let data = Data::from_json(&app).map_err(|e| e.to_string())?;
+            data::write_atomic(state, &bytes).map_err(|e| e.to_string())?;
+            // ADR-003: the copy brought onto this device is erased with it.
+            data::remember_backup(state, backup, &bytes).map_err(|e| e.to_string())?;
+            Engine::open(core, key, data, state.to_owned()).map(Unlocked::Open)
+        }
+    }
+}
+
+fn wipe_state(path: &Path) {
+    // If shredding fails (read-only, locked file), still cut the state to
+    // nothing: the screen must look fresh either way (ADR-003), so the data
+    // must not survive behind it.
+    if data::wipe(path).is_err() {
+        let cut = std::fs::OpenOptions::new().write(true).open(path);
+        let _ = cut.and_then(|f| f.set_len(0).and_then(|()| f.sync_all()));
+        let _ = std::fs::remove_file(path);
+    }
 }
 
 /// ADR-056: refused since the last queue made, over Tor, on a relay that
@@ -834,14 +859,7 @@ impl Engine {
         match Client::load(password, &bytes) {
             // Erase first, say nothing.
             Err(CoreError::Duress) => {
-                // If shredding fails (read-only, locked file), still cut the
-                // state to nothing: the screen must look fresh either way
-                // (ADR-003), so the data must not survive behind it.
-                if data::wipe(path).is_err() {
-                    let cut = std::fs::OpenOptions::new().write(true).open(path);
-                    let _ = cut.and_then(|f| f.set_len(0).and_then(|()| f.sync_all()));
-                    let _ = std::fs::remove_file(path);
-                }
+                wipe_state(path);
                 Ok(Unlocked::Wiped)
             }
             Err(CoreError::WrongPassword) => Err("wrong password".into()),
