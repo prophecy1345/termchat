@@ -3,6 +3,13 @@
 Shown inside termchat.app: Ctrl+P, n in the terminal, Settings → What's new in
 the desktop app.
 
+## Unreleased
+
+- Restore asks for the backup's password before anything is replaced. The right
+  password installs and opens the backup at once; a wrong one leaves the
+  previous state untouched. A backup's duress password wipes as at unlock,
+  including the selected backup after its salt is checked again.
+
 ## 0.52.0
 
 - Desktop: a tray icon on macOS, Windows and Linux desktops with a
