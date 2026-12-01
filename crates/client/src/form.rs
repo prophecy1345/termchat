@@ -67,6 +67,8 @@ impl Kind {
                 ("Save to", false),
                 ("Backup password", true),
                 ("Repeat", true),
+                ("Duress password (optional)", true),
+                ("Repeat duress password", true),
             ],
             Self::Duress => &[
                 ("Current password", true),
@@ -94,7 +96,7 @@ impl Kind {
                 "The backup opens at once. Chats start fresh; contacts see that\nyou restarted the conversation.   Esc: back"
             }
             Self::Backup => {
-                "Your identity and contacts, no messages. Keep it OFF this device\n(USB stick, another computer). Ctrl+G: generate a password"
+                "Your identity and contacts, no messages. Keep it OFF this device\n(USB stick, another computer). A duress password is optional:\ntyping it on restore erases this copy. Ctrl+G: generate a password"
             }
             Self::Duress => {
                 "Entering the duress password at unlock silently erases everything\nand shows the first-run screen. It does NOT help if someone copied\nthe disk first. The code is public, so they may know the feature.\nDestroying data after seizure can be a crime where you live."
@@ -118,9 +120,10 @@ impl Kind {
     }
 
     /// Which secret field Ctrl+G fills (with the next one as its repeat).
-    fn generated_field(self) -> Option<usize> {
+    fn generated_field(self, at: usize) -> Option<usize> {
         match self {
             Self::Setup => Some(4),
+            Self::Backup if at >= 3 => Some(3),
             Self::Backup | Self::Duress | Self::Password => Some(1),
             Self::Restore | Self::Wipe | Self::SendFile | Self::SaveFile | Self::Export => None,
         }
@@ -155,7 +158,7 @@ impl Form {
             KeyCode::Tab | KeyCode::Down => self.field = (self.field + 1) % n,
             KeyCode::BackTab | KeyCode::Up => self.field = (self.field + n - 1) % n,
             KeyCode::Char('g') if ctrl => {
-                if let Some(i) = self.kind.generated_field() {
+                if let Some(i) = self.kind.generated_field(self.field) {
                     let phrase = password::generate();
                     self.fields[i] = phrase.as_str().into();
                     self.fields[i + 1] = phrase.as_str().into();

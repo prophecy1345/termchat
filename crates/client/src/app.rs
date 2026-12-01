@@ -2467,9 +2467,17 @@ impl Main {
                     return Err("where should it go? A USB stick, for example".into());
                 }
                 let path = form::expand(&f.fields[0]);
-                self.engine.backup(&path, f.new_password(1)?)?;
+                let duress = match f.fields[3].is_empty() && f.fields[4].is_empty() {
+                    true => None,
+                    false => Some(f.new_password(3)?),
+                };
+                self.engine.backup(&path, f.new_password(1)?, duress)?;
+                let warning = match duress {
+                    Some(_) => "\nThe backup's duress password erases it on restore.",
+                    None => "",
+                };
                 Ok(format!(
-                    "Backup written to {}.\nMove it off this device: a wipe erases it only while it\nstays at this path. Restore: Ctrl+B on the first-run screen.",
+                    "Backup written to {}.\nMove it off this device: a wipe erases it only while it\nstays at this path. Restore: Ctrl+B on the first-run screen.{warning}",
                     path.display()
                 ))
             }
