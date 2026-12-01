@@ -227,10 +227,13 @@ that shows when someone was active, for as long as Prometheus keeps it.
   run. Without it the identity cannot be recovered. After a restore, contacts
   see a new-session warning.
 - **Being forced to give a password.** The duress password (ADR-003)
-  irreversibly destroys the data key and shows the first-run screen. No help if
-  the disk was copied before. The code is open, so an adversary knows about the
-  feature. Destroying data after a seizure can be a crime and can increase the
-  pressure.
+  irreversibly destroys the data key and shows the first-run screen. A backup's
+  password is checked before a restore replaces the state; if the backup was
+  written with a duress password and that password is typed, the state, the
+  registered backups and the selected file are wiped the same way. Backups
+  written without one have no such password. No help if the disk was copied
+  before. The code is open, so an adversary knows about the feature. Destroying
+  data after a seizure can be a crime and can increase the pressure.
 - **Interface traces outside encryption (ADR-008).** The settings file (theme,
   sound, mouse) is plain and says only that termchat.app is installed; it is wiped
   with the data. The window title shows only the unread count. The system

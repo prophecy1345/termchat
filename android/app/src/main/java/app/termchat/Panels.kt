@@ -231,26 +231,30 @@ fun Settings(m: Model) = Panel(m, "Settings") {
     var f1 by remember { mutableStateOf("") }
     var f2 by remember { mutableStateOf("") }
     var f3 by remember { mutableStateOf("") }
+    var f4 by remember { mutableStateOf("") }
+    var f5 by remember { mutableStateOf("") }
     var result by remember { mutableStateOf("") }
-    fun open(which: String) { form = which; f1 = ""; f2 = ""; f3 = ""; result = "" }
+    fun open(which: String) { form = which; f1 = ""; f2 = ""; f3 = ""; f4 = ""; f5 = ""; result = "" }
 
     // Backup: written to a private temporary file, copied to where the user picked, then erased.
     val save = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { uri ->
         uri ?: return@rememberLauncherForActivityResult
         val pw = f2
+        val duress = f4.ifEmpty { null }
         val tmp = File(context.cacheDir, "backup")
         m.slow({
-            a.backup(tmp.absolutePath, pw)
+            a.backup(tmp.absolutePath, pw, duress)
             context.contentResolver.openOutputStream(uri, "wt")!!.use { o -> tmp.inputStream().use { it.copyTo(o) } }
             context.contentResolver.takePersistableUriPermission(
                 uri, Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION,
             )
         }) { r ->
             tmp.delete()
-            f2 = ""; f3 = ""
+            f2 = ""; f3 = ""; f4 = ""; f5 = ""
             r.onSuccess {
                 m.rememberBackup(uri)
-                result = "Backup written. Move it off this phone, to storage you control: a wipe erases it only while it stays where you saved it, and a cloud keeps copies of its own."
+                result = "Backup written. Move it off this phone, to storage you control: a wipe erases it only while it stays where you saved it, and a cloud keeps copies of its own." +
+                    if (duress != null) "\nThe backup's duress password erases it on restore." else ""
                 form = null
             }.onFailure { result = it.message ?: "$it" }
         }
@@ -409,11 +413,13 @@ fun Settings(m: Model) = Panel(m, "Settings") {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 when (which) {
                     "backup" -> {
-                        Text("A password for the backup file. Write it down.", style = Tc.small)
+                        Text("A password for the backup file. Write it down. The duress password is optional: typing it on restore erases this copy instead of opening it.", style = Tc.small)
                         Field(f2, { f2 = it }, "Backup password", Modifier.fillMaxWidth(), secret = true)
                         Field(f3, { f3 = it }, "Repeat", Modifier.fillMaxWidth(), secret = true)
+                        Field(f4, { f4 = it }, "Duress password (optional)", Modifier.fillMaxWidth(), secret = true)
+                        Field(f5, { f5 = it }, "Repeat duress password", Modifier.fillMaxWidth(), secret = true)
                         Flat("Choose where to save", enabled = !m.busy) {
-                            if (f2 != f3) result = "passwords do not match" else save.launch("termchat-backup")
+                            if (f2 != f3 || f4 != f5) result = "passwords do not match" else save.launch("termchat-backup")
                         }
                     }
                     "password", "duress" -> {

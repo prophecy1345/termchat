@@ -83,6 +83,8 @@ pub enum Dialog {
         path: String,
         password: Zeroizing<String>,
         again: Zeroizing<String>,
+        duress: Zeroizing<String>,
+        duress_again: Zeroizing<String>,
         error: String,
     },
     /// A document to send from a path (ADR-017).
@@ -186,6 +188,8 @@ impl Dialog {
             path: String::new(),
             password: Zeroizing::default(),
             again: Zeroizing::default(),
+            duress: Zeroizing::default(),
+            duress_again: Zeroizing::default(),
             error: String::new(),
         }
     }
@@ -1863,12 +1867,16 @@ impl Chat {
                 path,
                 password,
                 again,
+                duress,
+                duress_again,
                 error,
             } => {
                 ui.heading("Back up your identity");
                 ui.label(
                     "Your keys and contacts, without messages, in one file with its own \
-                     password. Without a backup, a lost device means a lost identity.",
+                     password. Without a backup, a lost device means a lost identity. \
+                     The duress password is optional: typing it on restore erases this \
+                     copy instead of opening it.",
                 );
                 egui::Grid::new("backup").num_columns(2).show(ui, |ui| {
                     ui.label("Save to");
@@ -1882,6 +1890,12 @@ impl Chat {
                     ui.label("Again");
                     ui.add(egui::TextEdit::singleline(&mut **again).password(true));
                     ui.end_row();
+                    ui.label("Duress password (optional)");
+                    ui.add(egui::TextEdit::singleline(&mut **duress).password(true));
+                    ui.end_row();
+                    ui.label("Repeat duress password");
+                    ui.add(egui::TextEdit::singleline(&mut **duress_again).password(true));
+                    ui.end_row();
                 });
                 error_line(ui, p, error);
                 let (go, stay) = buttons(ui, p, "Write backup");
@@ -1890,15 +1904,23 @@ impl Chat {
                 }
                 if path.trim().is_empty() {
                     *error = "where should it go? A USB stick, for example".into();
-                } else if **password != **again {
+                } else if **password != **again || **duress != **duress_again {
                     *error = "passwords do not match".into();
                 } else {
                     let to = data::expand(path);
-                    match self.engine.backup(&to, password) {
+                    let duress = match duress.is_empty() {
+                        true => None,
+                        false => Some(duress.as_str()),
+                    };
+                    match self.engine.backup(&to, password, duress) {
                         Ok(()) => {
+                            let warning = match duress {
+                                Some(_) => "\nThe backup's duress password erases it on restore.",
+                                None => "",
+                            };
                             self.dialog = Some(Dialog::Notice(format!(
                                 "Backup written to {}.\nMove it off this device: a wipe erases \
-                                 it only while it stays at this path.",
+                                 it only while it stays at this path.{warning}",
                                 to.display()
                             )));
                             return false;

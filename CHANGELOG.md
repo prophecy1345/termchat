@@ -3,11 +3,24 @@
 Shown inside termchat.app: Ctrl+P, n in the terminal, Settings → What's new in
 the desktop app.
 
-## Unreleased
+## 0.53.0
 
-- Desktop: the group's actions moved into one ⋮ menu, like a chat's, and
-  both menus are grouped into sections (Chat, Contact or Group), with
-  what loses something (Clear history, Block, Delete, Leave) last, in red.
+- Restore asks for the backup's password before anything is replaced. The
+  right password opens the backup at once; a wrong one leaves the previous
+  state untouched. After a restore the backup's passwords are the device's.
+- Backups can carry their own optional duress password. It cannot be the
+  backup's password; typing it while restoring erases the state and the
+  selected backup. Older backups, and backups written with the field empty,
+  have no such password.
+- Polls: Voters shows each option beside the people who chose it, each name
+  in its colour from the group chat, in the terminal, desktop and Android.
+- Desktop: Voters, poll options and Close poll answer clicks again. The
+  group's actions moved into one ⋮ menu, like a chat's, and both menus are
+  grouped into sections, with what loses something last, in red.
+- Desktop: the tray icon is plain white (on macOS it follows the menu bar).
+  The app now asks macOS for badges too, so the Dock shows the unread count;
+  if notifications were allowed before, turn on badges in System Settings →
+  Notifications → termchat.app.
 
 ## 0.52.1
 

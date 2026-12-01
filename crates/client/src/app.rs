@@ -471,14 +471,17 @@ impl App {
                     self.screen = Screen::Setup(Form::new(Kind::Setup))
                 }
                 Action::Submit if f.kind == Kind::Restore => {
-                    match engine::restore(&self.path, &form::expand(&f.fields[0])) {
-                        Ok(()) => {
-                            let hint = "restored: enter the backup's password".to_string();
-                            self.screen = Screen::Unlock(Unlock {
-                                error: hint,
-                                ..Unlock::default()
-                            });
+                    let password = f.fields[1].take();
+                    let result = engine::restore(
+                        &self.path,
+                        &form::expand(&f.fields[0]),
+                        password.as_bytes(),
+                    );
+                    match result {
+                        Ok(Unlocked::Open(engine)) => {
+                            self.screen = Screen::Main(Main::new(engine, &self.path))
                         }
+                        Ok(Unlocked::Wiped) => self.wiped(String::new()),
                         Err(e) => f.error = e,
                     }
                 }
@@ -2464,9 +2467,17 @@ impl Main {
                     return Err("where should it go? A USB stick, for example".into());
                 }
                 let path = form::expand(&f.fields[0]);
-                self.engine.backup(&path, f.new_password(1)?)?;
+                let duress = match f.fields[3].is_empty() && f.fields[4].is_empty() {
+                    true => None,
+                    false => Some(f.new_password(3)?),
+                };
+                self.engine.backup(&path, f.new_password(1)?, duress)?;
+                let warning = match duress {
+                    Some(_) => "\nThe backup's duress password erases it on restore.",
+                    None => "",
+                };
                 Ok(format!(
-                    "Backup written to {}.\nMove it off this device: a wipe erases it only while it\nstays at this path. Restore: Ctrl+B on the first-run screen.",
+                    "Backup written to {}.\nMove it off this device: a wipe erases it only while it\nstays at this path. Restore: Ctrl+B on the first-run screen.{warning}",
                     path.display()
                 ))
             }

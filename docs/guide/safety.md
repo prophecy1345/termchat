@@ -13,12 +13,13 @@ Your identity, the keys, exists only on your device. **Without a backup, a lost 
 
 - **Make one:** **Ctrl+P**, then **b** in the terminal; **Back up your identity** in the settings of the desktop app and on Android. Choose where to save it and a password for the backup (the terminal's **Ctrl+G** makes one up).
 - It holds your identity and contact list, not your messages.
-- **Move it off this device:** a USB stick, another computer. termchat.app remembers where it wrote a backup, and any wipe, the duress password included, erases the backup still at that path, so one left on this disk does not give you away. A copy elsewhere is not touched; that copy is how you get your identity back.
+- **Duress password** is optional. If you set one for this backup, typing it while restoring erases this backup and the state on that device. It is separate from the device's duress password, though you may choose the same words. Backups written before this field existed, or with it empty, have no such password. It cannot protect a copy someone copied beforehand.
+- **Move it off this device:** a USB stick, another computer. termchat.app remembers where it wrote a backup, and any wipe, the duress password included, erases the backup still at that path, so one left on this disk does not give you away. A copy elsewhere is not touched by that wipe; that copy is how you get your identity back.
 - Until you make one, the app reminds you: "no backup" in the status bar, a dot by the menu item.
 
 ## Restore
 
-On the first-run screen of a new device: **Ctrl+B** in the terminal, **Restore from a backup** in the desktop app, **Restore** on Android. Give the backup file, then unlock with the **backup's** password. Chats start fresh, and contacts see that you restarted the conversation.
+On the first-run screen of a new device: **Ctrl+B** in the terminal, **Restore from a backup** in the desktop app, **Restore** on Android. Give the backup file and the **backup's** password. The password is checked before anything is replaced; the right one opens the backup at once, without a second unlock. If the backup was written with its own duress password, typing that password here erases instead. Once restored, the backup's passwords become the device's passwords: its password unlocks the device, and its duress password, if set, wipes it at the unlock screen until they are changed in settings. Chats start fresh, and contacts see that you restarted the conversation.
 
 Use one device at a time: two devices with the same identity would fight over the same keys.
 

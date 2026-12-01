@@ -337,6 +337,10 @@ class Model(private val context: Context) : Listener {
         if (uri.toString() !in known) safList.appendText(uri.toString() + "\n")
     }
 
+    fun eraseBackup(uri: Uri) {
+        runCatching { DocumentsContract.deleteDocument(context.contentResolver, uri) }
+    }
+
     private fun eraseBackups() {
         val list = safList.takeIf { it.exists() } ?: return
         for (line in list.readLines()) {

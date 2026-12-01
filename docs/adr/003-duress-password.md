@@ -1,6 +1,6 @@
 # ADR-003: duress password
 
-Status: accepted; section "Backups on this device" accepted 2026-10-17. Date: 2026-10-15. Русская версия: [003-duress-password.ru.md](003-duress-password.ru.md).
+Status: accepted; section "Backups on this device" accepted 2026-10-17; amendment 1 accepted by the owner 2026-12-01; amendment 2 accepted by the owner 2026-12-01. Date: 2026-10-15. Русская версия: [003-duress-password.ru.md](003-duress-password.ru.md).
 
 ## Context
 
@@ -143,3 +143,54 @@ What this does not do, honestly:
 - Implemented in M4. Tests: both passwords take the same time (within noise);
   after the duress password the main password no longer opens the file; a file
   without duress is structurally indistinguishable from one with it.
+
+## Amendment 1 (2026-12-01, accepted by the owner): password on restore
+
+Finding 8 of the [2026-11-25 review](../security/review-2026-11-25.md): restore checked only the header and never asked for the backup's password. A backup whose password was forgotten or mistyped was installed silently, and the mistake appeared only at the next unlock, after the previous state had already been replaced. This amendment decides when the password is checked and what the duress password means in the restore form.
+
+### Decision
+
+1. **Ask before writing.** The restore form takes both the backup file and its password. The file is opened in memory before anything is written; the state on disk is replaced only after the password opens it and it parses as a termchat.app state. A restore that fails the format or password check writes nothing and adds nothing to `backups`.
+2. **The main password** installs the backup and opens it unlocked at once. There is no second password prompt: it would repeat the same proof with the same input and cost another two Argon2id computations, without testing anything new or adding a security boundary. The one check is the same full check as at unlock: Argon2id is computed for both slots and the body is decrypted once.
+3. **A backup's duress password, when the file has such a slot, acts as at unlock (variant a).** Before anything is shown, the client wipes the state on this device (if any), the files this ADR wipes, every registered backup, and the selected backup itself, whether or not it was registered yet. Before erasing that selected file, its header is read again and the salt of its first slot must match the file that was opened, as for entries in `backups`; on a mismatch the file is left untouched. On Android this covers the picked document's SAF URI and the temporary copy made for reading it. The wipe is best effort, as before: a read-only stick, a cloud copy the OS or provider does not really delete, or a copy made elsewhere survives. Then the first-run screen is shown, with no "wrong password" or "data erased" message. Nothing goes to the network.
+4. **A wrong password installs nothing and erases nothing.** Except for the duress password (point 3), every password that does not open the DEK gets the same text as at unlock, `wrong password`. There is no attempt counter: the file is in the user's hands, and a counter is bypassed by copying it. Argon2id and the password strength rules remain the real cost.
+5. **Time and memory.** Restore costs one unlock (two Argon2id computations), not two. The password is handled in `Zeroizing` memory where the platform permits, and never goes to logs, errors or panic messages (rule 6).
+6. **Compatibility.** The file format does not change, and the protocol and relay are untouched. Old backups open the same way. Clients older than this amendment still restore without checking the password first; the fix needs the update.
+7. **CLI.** There is no restore command in the CLI today. If one appears, it takes the password through `--password-file` or `--password-stdin`, like the other commands, never as a command-line argument or an environment variable.
+
+### Why variant (a) for the duress password
+
+- **(a) Erase as at unlock.** This is the only variant that still does the job when someone is forced to restore a backup from a USB stick on a foreign device: the selected copy is destroyed too, so it cannot simply be tried again with the main password. The answer and the time differ from a wrong password because the wipe itself is visible, but this ADR already accepts that: the empty first-run screen may reveal that the trap was used. The slot check still costs the same before the decision because both Argon2id computations always run.
+- **(b) The same error as a wrong password.** This keeps the wrong and duress passwords indistinguishable in answer and time, as a non-erasing variant must, but it protects nothing: the backup file survives, and whoever controls the device can copy it before or during the restore or force another attempt. It makes the duress password useless in exactly the situation it is meant for.
+- **(c) Install now, erase at the next unlock.** The weakest of the three: it leaves a working copy on the device for a while, its behavior depends on what is typed next, and an observer can use that window to copy the state or stop the erase.
+
+None of the variants helps if the backup or the disk was copied before the password was typed, or if malware records the password itself. That limitation of this ADR is unchanged.
+
+### Acceptance
+
+- The main password installs the backup and opens it without a second prompt.
+- A wrong password leaves the state file byte for byte as it was, writes no `backups` entry and answers exactly as a wrong password at unlock.
+- For a backup written with a duress password, that password wipes the state, the selected backup and the registered backups before the first-run screen is shown; the selected backup is erased only if its first-slot salt still matches after being read again.
+- A file that is not a termchat.app backup is still rejected before any write.
+- For the main, duress and wrong passwords alike, both Argon2id computations finish before the outcome is chosen.
+
+## Amendment 2 (2026-12-01, accepted by the owner): duress password in a backup
+
+Amendment 1 made the duress branch of restore depend on the backup's second slot, but the backup writer always generated that slot at random. As a result no backup written by the client could actually carry a duress password. This amendment gives a backup its own optional duress slot without changing the file format.
+
+### Decision
+
+1. **The backup form** gets optional hidden fields `Duress password` and `Repeat duress password`; the repeat is required only when the first is filled. Empty means the second slot is random, as before. When filled, the slot is set with the existing `core::store::set_duress`; there are no new primitives and no format change. A file with a duress slot is indistinguishable from one without it, which is already a property of the format. The repeat is a deliberate addition to the one-field sketch: a typo cannot be detected later without erasing the copy, so it needs the same confirmation as the backup password and the device's duress password.
+2. **Checks.** The backup's duress password must not be the backup's password and must satisfy the same rules as the device's duress password: a Levenshtein distance of at least 4 from the backup password and the same strength check (`password::weakness`, with the backup password and the nickname as user inputs). Reuse the same checking functions rather than copying their rules.
+3. **The device password is not carried over.** The engine does not store it and must not start storing it. The backup's duress password is typed separately and may be the same as the device's duress password: the owner can choose one input that erases both the device and this copy, or different ones. Nothing in the file says which choice was made. Because the engine never has the device password when writing the copy, it cannot check the copy's passwords against it. Restore, however, installs the backup file as the state file: both slots move with it, so after a restore the backup password unlocks the device and the backup's duress password, if set, wipes it at the unlock screen until they are changed in settings.
+4. **Warning after writing.** Beside the existing advice to move the copy away, the client says: `The backup's duress password erases it on restore.` The warning is shown only when such a password was set; an empty field needs no warning.
+5. **CLI.** There is no backup command in the CLI today. If one appears, both the backup password and its optional duress password come from files or stdin, like the other passwords, never as command-line arguments or environment variables.
+6. **Honest limits.** The duress password cannot protect a copy that was copied beforehand. Old backups without the slot stay without it; to gain one, a backup has to be written again. Writing a backup with such a slot does not prove the user has a duress password, because the second slot is indistinguishable from random bytes.
+
+### Acceptance
+
+- A backup written with an empty duress field behaves as before; a mismatched repeat is rejected before anything is written.
+- A backup written with a duress password restores with its main password; typing the backup's duress password on restore wipes the state and the selected backup under the rules of amendment 1.
+- After a restore, the backup password unlocks the device and the backup's duress password, if set, wipes it at the unlock screen until they are changed in settings.
+- A duress password equal to the backup's password is rejected before anything is written, as are weak passwords and passwords too close to the backup's password.
+- The file format, protocol and relay do not change.
