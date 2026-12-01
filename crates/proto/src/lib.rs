@@ -702,6 +702,26 @@ pub enum Body {
         #[serde(deserialize_with = "one_level")]
         body: Box<Body>,
     },
+    /// ADR-057: a group poll in the author's message ID space.
+    Poll {
+        id: u64,
+        sent_at: u64,
+        expires_in: Option<u32>,
+        question: String,
+        options: Vec<String>,
+        multi: bool,
+    },
+    /// ADR-057: a member's latest choices, or empty to withdraw.
+    Vote {
+        target: Ref,
+        author: Ed25519Key,
+        choices: Vec<u8>,
+        seq: u64,
+    },
+    /// ADR-057: the author closes their poll.
+    PollClose {
+        id: u64,
+    },
     /// A kind this version does not know, from a newer client (ADR-025): its
     /// `seq` counts, nothing is shown. Never on the wire; keep it last, and
     /// put new kinds above it.
@@ -713,14 +733,18 @@ pub enum Body {
 pub const MAX_GROUP_MEMBERS: usize = 32;
 
 /// Kinds of `Body` on the wire: every variant but `Unknown`.
-const KNOWN_KINDS: u32 = 43;
+const KNOWN_KINDS: u32 = 46;
 
 /// What `Understands` says this version reads: 1 = ADR-025, 2 = groups
 /// (ADR-027), 3 = devices (ADR-028), 4 = devices that prove themselves and
 /// copies that name their chat (ADR-030), 5 = receipts (ADR-041), 6 = several
 /// group admins (ADR-042), 7 = documents on request (ADR-043), 8 =
-/// introductions (ADR-045), 9 = notes to self (ADR-046).
-pub const UNDERSTANDS: u16 = 9;
+/// introductions (ADR-045), 9 = notes to self (ADR-046), 10 = polls (ADR-057).
+pub const UNDERSTANDS: u16 = POLLS_LEVEL;
+
+pub const POLLS_LEVEL: u16 = 10;
+pub const MAX_POLL_OPTIONS: usize = 10;
+pub const MAX_POLL_OPTION_CHARS: usize = 100;
 
 /// The level from which our own device takes notes (ADR-046).
 pub const NOTES_LEVEL: u16 = 9;
@@ -1240,6 +1264,33 @@ fn one_level<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Box<Body>, D::Err
     Body::deserialize(d).map(Box::new)
 }
 
+pub fn check_poll(question: &str, options: &[String]) -> Result<(), Error> {
+    if question.len() > MAX_TEXT_BYTES
+        || question.trim().is_empty()
+        || !(2..=MAX_POLL_OPTIONS).contains(&options.len())
+        || options.iter().any(|option| {
+            option.trim().is_empty() || option.chars().count() > MAX_POLL_OPTION_CHARS
+        })
+        || question.len() + options.iter().map(String::len).sum::<usize>() > MAX_TEXT_BYTES
+    {
+        return Err(Error::Malformed);
+    }
+    Ok(())
+}
+
+/// The decoder supplies the wire maxima. The engine supplies the poll's limits.
+pub fn check_choices(choices: &[u8], option_count: usize, multi: bool) -> Result<(), Error> {
+    if choices.len() > option_count
+        || (!multi && choices.len() > 1)
+        || choices.iter().enumerate().any(|(i, choice)| {
+            usize::from(*choice) >= option_count || choices[..i].contains(choice)
+        })
+    {
+        return Err(Error::Malformed);
+    }
+    Ok(())
+}
+
 fn check_body(body: &Body) -> Result<(), Error> {
     match body {
         Body::Text { text, .. } | Body::Message { text, .. } | Body::Edit { text, .. }
@@ -1248,6 +1299,10 @@ fn check_body(body: &Body) -> Result<(), Error> {
             Err(Error::TooLarge)
         }
         Body::Unknown => Err(Error::Malformed),
+        Body::Poll {
+            question, options, ..
+        } => check_poll(question, options),
+        Body::Vote { choices, .. } => check_choices(choices, MAX_POLL_OPTIONS, true),
         // One level: a copy of a copy is no message anyone sent.
         // ADR-042: the admin token goes to the admin's primary device alone.
         Body::Copy { body, .. } if matches!(**body, Body::Copy { .. }) || direct_only(body) => {
@@ -1554,7 +1609,7 @@ mod tests {
         let last = Body::IntroDecline { intro: 1 };
         let raw = postcard::to_allocvec(&with(last)).unwrap();
         let head = postcard::to_allocvec(&(&[1u8; 32], &[2u8; 32], 7u64)).unwrap();
-        assert_eq!(u32::from(raw[head.len()]), KNOWN_KINDS - 3);
+        assert_eq!(raw[head.len()], 40);
         let raw = postcard::to_allocvec(&with(Body::IntroOffer {
             intro: 1,
             nickname: "c".into(),
@@ -1572,13 +1627,116 @@ mod tests {
             },
         }))
         .unwrap();
-        assert_eq!(u32::from(raw[head.len()]), KNOWN_KINDS - 2);
+        assert_eq!(raw[head.len()], 41);
         let note = Body::Note {
             body: Box::new(Body::Delete { id: 1 }),
         };
         let raw = postcard::to_allocvec(&with(note)).unwrap();
-        assert_eq!(u32::from(raw[head.len()]), KNOWN_KINDS - 1);
         assert_eq!(raw[head.len()], 42);
+        let raw = postcard::to_allocvec(&with(Body::PollClose { id: 1 })).unwrap();
+        assert_eq!(u32::from(raw[head.len()]), KNOWN_KINDS - 1);
+        assert_eq!(raw[head.len()], 45);
+    }
+
+    #[test]
+    fn polls_round_trip_in_groups_and_one_level_copies() {
+        for body in [
+            Body::Poll {
+                id: 1,
+                sent_at: 2,
+                expires_in: Some(60),
+                question: "When?".into(),
+                options: vec!["Today".into(), "Tomorrow".into()],
+                multi: true,
+            },
+            Body::Vote {
+                target: Ref {
+                    id: 1,
+                    theirs: true,
+                },
+                author: [3; 32],
+                choices: vec![0, 1],
+                seq: 1,
+            },
+            Body::PollClose { id: 1 },
+        ] {
+            let group = GroupInner {
+                sender: [1; 32],
+                group: [2; 16],
+                body: body.clone(),
+            };
+            assert_eq!(
+                GroupInner::from_padded(&group.to_padded().unwrap()),
+                Ok(group)
+            );
+            let copy = with(Body::Copy {
+                contact: [2; 32],
+                body: Box::new(body.clone()),
+            });
+            assert_eq!(Inner::from_padded(&copy.to_padded().unwrap()), Ok(copy));
+            let note = with(Body::Note {
+                body: Box::new(body),
+            });
+            assert_eq!(
+                Inner::from_padded(&pad(postcard::to_allocvec(&note).unwrap())),
+                Err(Error::Malformed)
+            );
+        }
+    }
+
+    #[test]
+    fn malformed_poll_fields_are_rejected_by_the_wire_decoder() {
+        let poll = |question: String, options| Body::Poll {
+            id: 1,
+            sent_at: 0,
+            expires_in: None,
+            question,
+            options,
+            multi: false,
+        };
+        let options = || vec!["a".into(), "b".into()];
+        let vote = |choices| Body::Vote {
+            target: Ref {
+                id: 1,
+                theirs: true,
+            },
+            author: [3; 32],
+            choices,
+            seq: 1,
+        };
+        for body in [
+            poll("Q".into(), vec![]),
+            poll("Q".into(), vec!["a".into()]),
+            poll("Q".into(), vec!["a".into(); 11]),
+            poll("Q".into(), vec!["a".into(), " ".into()]),
+            poll("Q".into(), vec!["a".into(), "é".repeat(101)]),
+            poll(" ".into(), options()),
+            poll("a".repeat(MAX_TEXT_BYTES + 1), options()),
+            poll("a".repeat(MAX_TEXT_BYTES), options()),
+            vote(vec![0, 0]),
+            vote(vec![10]),
+            vote(vec![0; 11]),
+        ] {
+            let inner = with(body.clone());
+            let group = GroupInner {
+                sender: [1; 32],
+                group: [2; 16],
+                body,
+            };
+            assert_eq!(inner.to_padded(), Err(Error::Malformed));
+            assert_eq!(
+                Inner::from_padded(&pad(postcard::to_allocvec(&inner).unwrap())),
+                Err(Error::Malformed)
+            );
+            assert_eq!(
+                GroupInner::from_padded(&pad(postcard::to_allocvec(&group).unwrap())),
+                Err(Error::Malformed)
+            );
+        }
+        assert_eq!(check_choices(&[2], 2, true), Err(Error::Malformed));
+        assert_eq!(check_choices(&[0, 1], 2, false), Err(Error::Malformed));
+        assert_eq!(check_choices(&[], 2, false), Ok(()));
+        assert_eq!(check_poll("Q", &vec!["é".repeat(100); 10]), Ok(()));
     }
 
     #[test]

@@ -2770,6 +2770,10 @@ impl Engine {
             Body::GroupRoster { .. } => return self.persist(),
             // ADR-042: a resign is said inside the group only.
             Body::GroupResign { .. } => return self.persist(),
+            // ADR-057: these bodies only have meaning inside a group.
+            Body::Poll { .. } | Body::Vote { .. } | Body::PollClose { .. } => {
+                return self.persist();
+            }
             // Pointing at messages waits for the request to be accepted.
             Body::Edit { .. } | Body::Delete { .. } | Body::React { .. } if got.request => {
                 return self.persist();

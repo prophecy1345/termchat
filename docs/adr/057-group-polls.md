@@ -1,6 +1,6 @@
 # ADR-057: polls in groups
 
-Status **proposed**, pending maintainer approval. [Русская версия](057-group-polls.ru.md).
+Status **accepted** (maintainer, 2026-12-01). [Русская версия](057-group-polls.ru.md).
 
 ## Context
 
@@ -75,7 +75,7 @@ In the terminal, desktop and Android clients, the creation form has a question, 
 - Poll content and votes remain inside the existing Megolm protection and local encrypted history. New arrivals get live traffic from their admission onward. They cannot reconstruct an earlier poll from newer votes.
 - The greatest ballot sequence converges when devices see the same valid updates while the poll is open. A close has no shared cutoff or final snapshot. If a vote crosses a close or a roster change in flight, devices can freeze different totals. A member's departure can also leave a non-expiring poll without its author to close it.
 - A member on an older client sees no poll, votes or close. The author receives no indication that a member missed the poll.
-- Implementation needs wire round trips, malformed-input and fuzz coverage, and engine tests for membership, target validation, vote replacement and withdrawal, stale sequences, closure, delete, expiry and own-device delivery. This ADR precedes code and awaits the maintainer's approval.
+- Implementation needs wire round trips, malformed-input and fuzz coverage, and engine tests for membership, target validation, vote replacement and withdrawal, stale sequences, closure, delete, expiry and own-device delivery.
 
 ## Rejected
 
