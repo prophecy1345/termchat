@@ -1,6 +1,6 @@
 # ADR-003: duress password
 
-Status: accepted; section "Backups on this device" accepted 2026-10-17; amendment 1 accepted by the owner 2026-12-01; amendment 2 awaits owner approval. Date: 2026-10-15. Русская версия: [003-duress-password.ru.md](003-duress-password.ru.md).
+Status: accepted; section "Backups on this device" accepted 2026-10-17; amendment 1 accepted by the owner 2026-12-01; amendment 2 accepted by the owner 2026-12-01. Date: 2026-10-15. Русская версия: [003-duress-password.ru.md](003-duress-password.ru.md).
 
 ## Context
 
@@ -174,7 +174,7 @@ None of the variants helps if the backup or the disk was copied before the passw
 - A file that is not a termchat.app backup is still rejected before any write.
 - For the main, duress and wrong passwords alike, both Argon2id computations finish before the outcome is chosen.
 
-## Amendment 2 (2026-12-01, awaiting owner approval): duress password in a backup
+## Amendment 2 (2026-12-01, accepted by the owner): duress password in a backup
 
 Amendment 1 made the duress branch of restore depend on the backup's second slot, but the backup writer always generated that slot at random. As a result no backup written by the client could actually carry a duress password. This amendment gives a backup its own optional duress slot without changing the file format.
 
