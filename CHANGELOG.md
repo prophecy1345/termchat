@@ -3,7 +3,7 @@
 Shown inside termchat.app: Ctrl+P, n in the terminal, Settings → What's new in
 the desktop app.
 
-## Unreleased
+## 0.51.0
 
 - Private groups can create encrypted polls with up to ten options in the
   terminal, desktop app and Android. Choose one or several answers, see the

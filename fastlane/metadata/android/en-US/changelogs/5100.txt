@@ -1,0 +1,1 @@
+Groups can now hold encrypted polls with up to ten options: one or several answers, a live tally and a list of who voted for what.
