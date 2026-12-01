@@ -340,6 +340,8 @@ impl Engine {
                 let c = &self.data.contacts[i];
                 // Our own devices join by themselves (ADR-028), never by invite.
                 !c.own
+                    && !c.notes
+                    && !c.ai
                     && c.profile.is_none()
                     && !c.left
                     && !c.blocked
@@ -352,6 +354,9 @@ impl Engine {
     pub fn invite_to_group(&mut self, g: usize, i: usize) -> Result<(), String> {
         if self.data.contacts.get(i).is_some_and(|c| c.own) {
             return Err("your own devices join your groups by themselves".into());
+        }
+        if self.data.contacts.get(i).is_some_and(|c| c.notes || c.ai) {
+            return Err("not a person".into());
         }
         let c = self.writable(i)?;
         if c.profile.is_some() {

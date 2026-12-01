@@ -155,7 +155,8 @@ impl Engine {
         let endpoint = match crate::ai::parse_endpoint(&config.base_url) {
             Ok(endpoint) => endpoint,
             Err(e) => {
-                self.data.contacts[i].messages[row].status = Status::Failed(e);
+                self.data.contacts[i].messages[row].status =
+                    Status::Failed(format!("AI at {}: {e}", config.base_url));
                 self.persist();
                 return;
             }
@@ -245,7 +246,14 @@ impl Engine {
                 }
                 Err(e) => {
                     if let Some(row) = row {
-                        self.data.contacts[i].messages[row].status = Status::Failed(e);
+                        let where_to = self
+                            .data
+                            .ai
+                            .as_ref()
+                            .map(|c| c.base_url.as_str())
+                            .unwrap_or("the configured endpoint");
+                        self.data.contacts[i].messages[row].status =
+                            Status::Failed(format!("AI at {where_to}: {e}"));
                     }
                 }
             }

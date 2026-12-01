@@ -3135,7 +3135,7 @@ impl Engine {
     /// Sends `text` (shown to the user first) to the relay operator and blocks
     /// contact `i`. The relay learns only the text, not who wrote it (ADR-023).
     pub fn report(&mut self, i: usize, text: String) {
-        let Some(c) = self.data.contacts.get(i).filter(|c| !c.notes) else {
+        let Some(c) = self.data.contacts.get(i).filter(|c| !c.notes && !c.ai) else {
             return;
         };
         if let Some(q) = c.mine.clone() {
@@ -3155,7 +3155,7 @@ impl Engine {
     /// so they cannot put a byte in it; unblocking makes a new one and tells
     /// them its address (ADR-023).
     pub fn block(&mut self, i: usize, on: bool) {
-        let Some(c) = self.data.contacts.get_mut(i).filter(|c| !c.notes) else {
+        let Some(c) = self.data.contacts.get_mut(i).filter(|c| !c.notes && !c.ai) else {
             return;
         };
         c.blocked = on;
@@ -3183,6 +3183,10 @@ impl Engine {
         let Some(c) = self.data.contacts.get(i).filter(|c| !c.notes) else {
             return;
         };
+        if c.ai {
+            self.delete_ai();
+            return;
+        }
         let (key, profile, quiet) = (c.key, c.profile, c.blocked || c.left);
         let slot = self.slot_for(&key);
         if profile.is_some() && !quiet && self.has_session(&key) && !self.is_request(&key) {

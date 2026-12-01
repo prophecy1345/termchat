@@ -55,8 +55,8 @@ impl Engine {
     /// Contact `i` can take part: accepted, reachable, new enough.
     fn introducible(&self, i: usize) -> Result<(), String> {
         let c = self.writable(i)?;
-        if c.own {
-            return Err("not your own device".into());
+        if c.own || c.notes || c.ai {
+            return Err("not a person".into());
         }
         if c.understands < INTRO_LEVEL {
             return Err(format!(
