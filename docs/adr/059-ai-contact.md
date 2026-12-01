@@ -1,6 +1,6 @@
 # ADR-059: an AI contact without a server of your own
 
-Status **awaits owner approval**. [Русская версия](059-ai-contact.ru.md). Extends rule 9 and [ADR-004](004-tor.md), [ADR-011](011-android-client.md), [ADR-017](017-documents.md), [ADR-028](028-second-device.md), [ADR-048](048-markdown.md). Does not change the wire protocol, end-to-end encryption, relay behavior, or the meaning of a real termchat contact.
+Status **accepted** (owner, 2026-12-01). [Русская версия](059-ai-contact.ru.md). Extends rule 9 and [ADR-004](004-tor.md), [ADR-011](011-android-client.md), [ADR-017](017-documents.md), [ADR-028](028-second-device.md), [ADR-048](048-markdown.md). Does not change the wire protocol, end-to-end encryption, relay behavior, or the meaning of a real termchat contact.
 
 ## Context
 
@@ -128,7 +128,7 @@ The first version sends:
 3. at most the last **6 complete user/assistant exchanges** from this AI chat after the memory cutoff;
 4. only as many of those exchanges as fit in **24,000 bytes of plaintext message content**, walking backward from newest to oldest.
 
-The memory default is 6 exchanges, configurable from 0 to 20. At 0, every request contains only the system prompt and current input. The byte cap exists because termchat messages can be much larger than a model's useful or affordable context.
+Memory is fixed at 6 exchanges in the first version; there is no memory-length setting. The byte cap exists because termchat messages can be much larger than a model's useful or affordable context. A configurable memory length can be reconsidered later.
 
 Rules for local history:
 
@@ -180,9 +180,8 @@ Settings for the pseudo-contact:
 - enable/disable the AI contact (disabled means no requests; settings and local history remain only until explicit deletion);
 - provider preset: Custom, Ollama local, OpenRouter, Gemini;
 - base URL, with presets filling `http://127.0.0.1:11434/v1`, `https://openrouter.ai/api/v1`, or `https://generativelanguage.googleapis.com/v1beta/openai` respectively;
-- model;
+- model, always entered or chosen by the user; presets fill only the base URL and never hard-code a model;
 - API key field, empty/optional for local endpoints;
-- memory length from 0 to 20 exchanges;
 - Clear memory;
 - Delete AI contact.
 
@@ -217,7 +216,7 @@ A later ADR may synchronize non-secret preferences or local history. Key synchro
 
 ### 11. OpenRouter OAuth: designed, but not the first version
 
-Manual key paste remains necessary even with OAuth because custom endpoints and Gemini do not use OpenRouter authorization. The first version therefore ships manual key entry only. OpenRouter OAuth PKCE is the first follow-up, not a day-one requirement.
+Manual key paste remains necessary even with OAuth because custom endpoints and Gemini do not use OpenRouter authorization. The first version therefore ships manual key entry only. OpenRouter OAuth PKCE is the next step after the first version, not a day-one requirement.
 
 What OAuth adds over pasting a key:
 
