@@ -3,6 +3,12 @@
 Shown inside termchat.app: Ctrl+P, n in the terminal, Settings → What's new in
 the desktop app.
 
+## 0.52.1
+
+- Desktop: a poll shows its question again when formatting is on, and
+  each option is one clickable row with a square, the count and a thin
+  share line.
+
 ## 0.52.0
 
 - Desktop: a tray icon on macOS, Windows and Linux desktops with a

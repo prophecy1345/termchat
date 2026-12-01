@@ -1,0 +1,1 @@
+Desktop-only fix for how polls look. Nothing new on Android.
