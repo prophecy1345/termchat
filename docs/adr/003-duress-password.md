@@ -1,6 +1,6 @@
 # ADR-003: duress password
 
-Status: accepted; section "Backups on this device" accepted 2026-10-17; amendment 1 proposed 2026-12-01, awaiting the owner's approval. Date: 2026-10-15. Русская версия: [003-duress-password.ru.md](003-duress-password.ru.md).
+Status: accepted; section "Backups on this device" accepted 2026-10-17; amendment 1 accepted by the owner 2026-12-01. Date: 2026-10-15. Русская версия: [003-duress-password.ru.md](003-duress-password.ru.md).
 
 ## Context
 
@@ -144,7 +144,7 @@ What this does not do, honestly:
   after the duress password the main password no longer opens the file; a file
   without duress is structurally indistinguishable from one with it.
 
-## Amendment 1 (2026-12-01, proposed; awaiting the owner's approval): password on restore
+## Amendment 1 (2026-12-01, accepted by the owner): password on restore
 
 Finding 8 of the [2026-11-25 review](../security/review-2026-11-25.md): restore checked only the header and never asked for the backup's password. A backup whose password was forgotten or mistyped was installed silently, and the mistake appeared only at the next unlock, after the previous state had already been replaced. This amendment decides when the password is checked and what the duress password means in the restore form.
 
@@ -152,7 +152,7 @@ Finding 8 of the [2026-11-25 review](../security/review-2026-11-25.md): restore 
 
 1. **Ask before writing.** The restore form takes both the backup file and its password. The file is opened in memory before anything is written; the state on disk is replaced only after the password opens it and it parses as a termchat.app state. A restore that fails the format or password check writes nothing and adds nothing to `backups`.
 2. **The main password** installs the backup and opens it unlocked at once. There is no second password prompt: it would repeat the same proof with the same input and cost another two Argon2id computations, without testing anything new or adding a security boundary. The one check is the same full check as at unlock: Argon2id is computed for both slots and the body is decrypted once.
-3. **The duress password acts as at unlock (variant a).** Before anything is shown, the client wipes the state on this device (if any), the files this ADR wipes, every registered backup, and the selected backup itself, whether or not it was registered yet. On Android this covers the picked document's SAF URI and the temporary copy made for reading it. The wipe is best effort, as before: a read-only stick, a cloud copy the OS or provider does not really delete, or a copy made elsewhere survives. Then the first-run screen is shown, with no "wrong password" or "data erased" message. Nothing goes to the network.
+3. **The duress password acts as at unlock (variant a).** Before anything is shown, the client wipes the state on this device (if any), the files this ADR wipes, every registered backup, and the selected backup itself, whether or not it was registered yet. Before erasing that selected file, its header is read again and the salt of its first slot must match the file that was opened, as for entries in `backups`; on a mismatch the file is left untouched. On Android this covers the picked document's SAF URI and the temporary copy made for reading it. The wipe is best effort, as before: a read-only stick, a cloud copy the OS or provider does not really delete, or a copy made elsewhere survives. Then the first-run screen is shown, with no "wrong password" or "data erased" message. Nothing goes to the network.
 4. **A wrong password installs nothing and erases nothing.** Except for the duress password (point 3), every password that does not open the DEK gets the same text as at unlock, `wrong password`. There is no attempt counter: the file is in the user's hands, and a counter is bypassed by copying it. Argon2id and the password strength rules remain the real cost.
 5. **Time and memory.** Restore costs one unlock (two Argon2id computations), not two. The password is handled in `Zeroizing` memory where the platform permits, and never goes to logs, errors or panic messages (rule 6).
 6. **Compatibility.** The file format does not change, and the protocol and relay are untouched. Old backups open the same way. Clients older than this amendment still restore without checking the password first; the fix needs the update.
@@ -170,6 +170,6 @@ None of the variants helps if the backup or the disk was copied before the passw
 
 - The main password installs the backup and opens it without a second prompt.
 - A wrong password leaves the state file byte for byte as it was, writes no `backups` entry and answers exactly as a wrong password at unlock.
-- The duress password wipes the state, the selected backup and the registered backups before the first-run screen is shown.
+- The duress password wipes the state, the selected backup and the registered backups before the first-run screen is shown; the selected backup is erased only if its first-slot salt still matches after being read again.
 - A file that is not a termchat.app backup is still rejected before any write.
 - For the main, duress and wrong passwords alike, both Argon2id computations finish before the outcome is chosen.
