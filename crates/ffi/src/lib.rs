@@ -95,7 +95,7 @@ fn member_key(e: &Engine, g: usize, fingerprint: &str) -> std::result::Result<[u
 /// A chat or group that moved while a document waited to go.
 const MOVED: &str = "the chat changed meanwhile: send it again";
 
-fn hex(key: &[u8; 32]) -> String {
+fn hex<const N: usize>(key: &[u8; N]) -> String {
     key.iter().map(|b| format!("{b:02x}")).collect()
 }
 
@@ -291,6 +291,25 @@ pub struct MessageView {
     /// ADR-051: a question from `ask-secret` not answered yet: its code, for
     /// Send secret and a No that sends "no CODE". Empty otherwise.
     pub secret_code: String,
+    pub poll: Option<PollView>,
+}
+
+#[derive(uniffi::Record)]
+pub struct PollView {
+    /// The poll author's identity, to distinguish polls with the same ID.
+    pub author: String,
+    pub options: Vec<PollOption>,
+    pub voters: u32,
+    pub multi: bool,
+    pub closed: bool,
+    pub active: bool,
+}
+
+#[derive(uniffi::Record)]
+pub struct PollOption {
+    pub text: String,
+    pub voters: Vec<String>,
+    pub selected: bool,
 }
 
 #[derive(uniffi::Record)]
@@ -684,6 +703,42 @@ impl Account {
         Ok(f(&mut e, g))
     }
 
+    fn with_group_id<T>(
+        &self,
+        id: &str,
+        f: impl FnOnce(&mut Engine, usize) -> std::result::Result<T, String>,
+    ) -> Result<T> {
+        let _rt = runtime().enter();
+        let mut e = self.lock();
+        let g = e
+            .data
+            .groups
+            .iter()
+            .position(|g| hex(&g.id) == id)
+            .ok_or(MOVED.to_owned())?;
+        Ok(f(&mut e, g)?)
+    }
+
+    fn with_poll(
+        &self,
+        group: &str,
+        author: &str,
+        id: u64,
+        f: impl FnOnce(&mut Engine, usize, usize) -> std::result::Result<(), String>,
+    ) -> Result<()> {
+        self.with_group_id(group, |e, g| {
+            let own = e.identity_key();
+            let row = e.data.groups[g]
+                .messages
+                .iter()
+                .position(|m| {
+                    m.id == Some(id) && m.poll.is_some() && hex(&m.author.unwrap_or(own)) == author
+                })
+                .ok_or("this poll is gone")?;
+            f(e, g, row)
+        })
+    }
+
     /// Runs `f` on contact `index`, if it exists.
     fn with<T>(&self, index: u32, f: impl FnOnce(&mut Engine, usize) -> T) -> Result<T> {
         // Accepting, deleting, blocking or writing can start a relay link,
@@ -847,7 +902,8 @@ fn msg_view(
                 |q| engine::clean_text(&q.text),
             )
         }),
-        quote_markdown: quoted.is_some_and(|q| q.file.is_none() && q.status != Status::System),
+        quote_markdown: quoted
+            .is_some_and(|q| q.file.is_none() && q.poll.is_none() && q.status != Status::System),
         their_reaction: if group.is_some() {
             None
         } else {
@@ -867,6 +923,7 @@ fn msg_view(
             _ => None,
         },
         counts,
+        poll: None,
     }
 }
 
@@ -1140,7 +1197,7 @@ impl Account {
             .enumerate()
             .map(|(g, x)| GroupView {
                 index: g as u32,
-                id: x.id.iter().map(|b| format!("{b:02x}")).collect(),
+                id: hex(&x.id),
                 name: engine::clean(x.name()),
                 members: x.members().len() as u32,
                 unread: u32::try_from(x.unread).unwrap_or(u32::MAX),
@@ -1164,7 +1221,27 @@ impl Account {
             let reactions = x.reactions_by_message();
             x.messages
                 .iter()
-                .map(|m| msg_view(m, &x.messages, Some((x, &reactions)), me))
+                .enumerate()
+                .map(|(row, m)| {
+                    let mut view = msg_view(m, &x.messages, Some((x, &reactions)), me);
+                    view.poll = e.group_poll(g, row).map(|poll| PollView {
+                        author: hex(&m.author.unwrap_or_else(|| e.identity_key())),
+                        options: poll
+                            .options
+                            .into_iter()
+                            .map(|option| PollOption {
+                                text: option.text,
+                                voters: option.voters,
+                                selected: option.selected,
+                            })
+                            .collect(),
+                        voters: u32::try_from(poll.voters).unwrap_or(u32::MAX),
+                        multi: poll.multi,
+                        closed: poll.closed,
+                        active: poll.active,
+                    });
+                    view
+                })
                 .collect()
         })
     }
@@ -1242,6 +1319,34 @@ impl Account {
 
     pub fn send_group(&self, group: u32, text: String) -> Result<()> {
         Ok(self.with_group(group, |e, g| e.send_group(g, &text))??)
+    }
+
+    pub fn poll(
+        &self,
+        group: String,
+        question: String,
+        options: Vec<String>,
+        multi: bool,
+    ) -> Result<()> {
+        self.with_group_id(&group, |e, g| {
+            e.poll(g, &question, options, multi).map(|_| ())
+        })
+    }
+
+    pub fn toggle_poll_option(
+        &self,
+        group: String,
+        author: String,
+        id: u64,
+        choice: u8,
+    ) -> Result<()> {
+        self.with_poll(&group, &author, id, |e, g, m| {
+            e.toggle_poll_option(g, m, choice)
+        })
+    }
+
+    pub fn close_poll(&self, group: String, author: String, id: u64) -> Result<()> {
+        self.with_poll(&group, &author, id, Engine::close_poll)
     }
 
     /// Queues a document of at most 1 MiB into a group (ADR-027 amendment).
@@ -2064,6 +2169,23 @@ mod tests {
         assert!(a.groups()[0].admin || a.groups()[0].members == 0);
         assert!(a.group_messages(g).unwrap().is_empty());
         assert!(a.group_messages(9).is_err() && a.create_group(String::new()).is_err());
+        let group = a.groups()[0].id.clone();
+        let choices = vec!["Today".into(), "Tomorrow".into()];
+        assert!(
+            a.poll("missing".into(), "When?".into(), choices.clone(), false)
+                .is_err()
+        );
+        a.poll(group.clone(), "When?".into(), choices, true)
+            .unwrap();
+        let mut messages = a.group_messages(g).unwrap();
+        let message = messages.pop().unwrap();
+        let poll = message.poll.unwrap();
+        assert!(poll.multi && !poll.active);
+        assert_eq!(poll.options[1].text, "Tomorrow");
+        assert!(
+            a.toggle_poll_option(group, poll.author, message.id.unwrap(), 1)
+                .is_err()
+        );
         assert_eq!(
             a.push_instances().len(),
             2,
