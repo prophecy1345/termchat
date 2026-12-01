@@ -727,6 +727,15 @@ impl Chat {
                 {
                     self.dialog = Some(Dialog::add());
                 }
+                if ui.button("AI").on_hover_text("Add an AI contact").clicked() {
+                    self.dialog = Some(Dialog::AiConfig {
+                        index: None,
+                        base_url: String::new(),
+                        model: String::new(),
+                        key: Default::default(),
+                        error: String::new(),
+                    });
+                }
                 if ui
                     .button("Invite")
                     .on_hover_text("Your invite, to send to a friend")
@@ -1074,7 +1083,7 @@ impl Chat {
             Act::Forward(n) => {
                 self.dialog = msgs.get(n).map(|m| Dialog::Forward {
                     key: MsgKey::of(m),
-                    confirm_ai: false,
+                    confirm_ai: None,
                 });
             }
             Act::Remind(id, when) => {
@@ -1274,7 +1283,7 @@ impl Chat {
                             // end-to-end encryption, where the text goes.
                             let base = self
                                 .engine
-                                .ai_settings()
+                                .ai_settings_at(i)
                                 .map(|s| s.base_url)
                                 .unwrap_or_default();
                             let tip = ai_notice(&base).1;
@@ -2715,7 +2724,7 @@ mod tests {
             (
                 Dialog::Forward {
                     key: key(0),
-                    confirm_ai: false,
+                    confirm_ai: None,
                 },
                 "Forward to",
             ),
@@ -2809,7 +2818,7 @@ mod tests {
         chat.select([1; 32]);
         chat.dialog = Some(Dialog::Forward {
             key: forward_key,
-            confirm_ai: true,
+            confirm_ai: Some(ai),
         });
         frame(&mut chat, &mut settings);
         let shown = texts(&frame(&mut chat, &mut settings));

@@ -73,19 +73,21 @@ pub enum Dialog {
     DeleteMessage(data::MsgKey),
     Forward {
         key: data::MsgKey,
-        confirm_ai: bool,
+        confirm_ai: Option<usize>,
     },
     AiConfig {
+        index: Option<usize>,
         base_url: String,
         model: String,
         key: Zeroizing<String>,
         error: String,
     },
     AiKey {
+        index: usize,
         key: Zeroizing<String>,
         error: String,
     },
-    DeleteAi,
+    DeleteAi(usize),
     /// The open chat or group as a plain text file, after a warning.
     Export,
     /// The exact text that would be disclosed to the relay operator.
@@ -707,7 +709,7 @@ impl Chat {
                             };
                             if button.clicked() {
                                 if c.ai {
-                                    *confirm_ai = true;
+                                    *confirm_ai = Some(i);
                                 } else {
                                     to = Some(Ok(i));
                                 }
@@ -720,10 +722,10 @@ impl Chat {
                             }
                         }
                     });
-                if *confirm_ai {
+                if let Some(ai_index) = *confirm_ai {
                     let where_to = self
                         .engine
-                        .ai_settings()
+                        .ai_settings_at(ai_index)
                         .map(|s| s.base_url)
                         .unwrap_or_default();
                     let (first, second) = ai_notice(&where_to);
@@ -739,10 +741,10 @@ impl Chat {
                     ui.horizontal(|ui| {
                         if crate::synth::button(ui, p, "Forward", egui::vec2(110.0, 32.0)).clicked()
                         {
-                            to = self.engine.ai().map(Ok);
+                            to = Some(Ok(ai_index));
                         }
                         if ui.button("Back").clicked() {
-                            *confirm_ai = false;
+                            *confirm_ai = None;
                         }
                     });
                 }
@@ -760,12 +762,16 @@ impl Chat {
                 false
             }
             Dialog::AiConfig {
+                index,
                 base_url,
                 model,
                 key,
                 error,
             } => {
-                ui.heading("AI contact");
+                ui.heading(match index.is_some() {
+                    true => "Edit AI contact",
+                    false => "AI contact",
+                });
                 ui.label(
                     "AI is not a person. Everything sent there goes to the provider at the base URL, without termchat end-to-end encryption.",
                 );
@@ -781,18 +787,26 @@ impl Chat {
                     ui.label("Model");
                     ui.text_edit_singleline(model);
                     ui.end_row();
-                    ui.label("API key (optional)");
-                    ui.add(egui::TextEdit::singleline(&mut **key).password(true));
-                    ui.end_row();
+                    if index.is_none() {
+                        ui.label("API key (optional)");
+                        ui.add(egui::TextEdit::singleline(&mut **key).password(true));
+                        ui.end_row();
+                    }
                 });
                 error_line(ui, p, error);
                 let (go, stay) = buttons(ui, p, "Save");
                 if go {
-                    match self.engine.configure_ai(base_url, model) {
+                    let saved = match *index {
+                        Some(i) => self.engine.edit_ai(i, base_url, model).map(|()| i),
+                        None => self.engine.add_ai(base_url, model),
+                    };
+                    match saved {
                         Ok(i) => {
                             let mut failed = None;
-                            if !key.trim().is_empty()
-                                && let Err(e) = self.engine.replace_ai_key((**key).to_string())
+                            if index.is_none()
+                                && !key.trim().is_empty()
+                                && let Err(e) =
+                                    self.engine.replace_ai_key_at(i, (**key).to_string())
                             {
                                 failed = Some(e);
                             }
@@ -810,7 +824,7 @@ impl Chat {
                 }
                 stay
             }
-            Dialog::AiKey { key, error } => {
+            Dialog::AiKey { index, key, error } => {
                 ui.heading("AI API key");
                 ui.label(
                     "The key is stored only inside the encrypted state on this device. It is never shown whole again, never backed up and never synced.",
@@ -819,7 +833,7 @@ impl Chat {
                 error_line(ui, p, error);
                 let (go, stay) = buttons(ui, p, "Replace");
                 if go {
-                    match self.engine.replace_ai_key((**key).to_string()) {
+                    match self.engine.replace_ai_key_at(*index, (**key).to_string()) {
                         Ok(()) => {
                             self.status = "API key replaced".into();
                             return false;
@@ -829,7 +843,7 @@ impl Chat {
                 }
                 stay
             }
-            Dialog::DeleteAi => {
+            Dialog::DeleteAi(index) => {
                 ui.heading("Delete AI contact");
                 ui.label(
                     "Deletes the pseudo-contact, its local history, settings and the stored key from this device.",
@@ -841,10 +855,14 @@ impl Chat {
                 );
                 let (go, stay) = buttons(ui, p, "Delete");
                 if go {
-                    self.engine.delete_ai();
-                    self.open = None;
-                    self.status = "AI contact deleted".into();
-                    return false;
+                    match self.engine.delete_ai_at(*index) {
+                        Ok(()) => {
+                            self.open = None;
+                            self.status = "AI contact deleted".into();
+                            return false;
+                        }
+                        Err(e) => self.status = e,
+                    }
                 }
                 stay
             }
@@ -1704,35 +1722,21 @@ impl Chat {
                         );
                     }
                     _ => {
-                        let settings = self.engine.ai_settings();
-                        if let Some(settings) = &settings {
-                            let (first, second) = ai_notice(&settings.base_url);
-                            ui.label(RichText::new(first).color(p.warn));
-                            ui.label(RichText::new(second).color(p.warn));
-                            ui.add_space(6.0);
-                            ui.label(format!("Model: {}", settings.model));
-                            ui.label(match settings.key_stored {
-                                true => "API key: stored",
-                                false => "API key: not stored",
-                            });
-                            let mut enabled = settings.enabled;
-                            if ui.checkbox(&mut enabled, "AI contact enabled").changed()
-                                && let Err(e) = self.engine.set_ai_enabled(enabled)
-                            {
-                                self.status = e;
-                            }
-                            if self.engine.ai_in_flight() {
-                                ui.label(RichText::new("request running").color(p.warn));
-                            }
-                        } else {
-                            ui.label(
-                                RichText::new(
-                                    "AI is off. It is not a person and never uses end-to-end encryption.",
-                                )
-                                .color(p.warn),
-                            );
-                        }
-                        section(ui, p, "Endpoint");
+                        let contacts = self
+                            .engine
+                            .ai_contacts()
+                            .into_iter()
+                            .map(|(index, settings)| {
+                                let name = self.engine.name(&self.engine.data.contacts[index]);
+                                (index, name, settings)
+                            })
+                            .collect::<Vec<_>>();
+                        ui.label(
+                            RichText::new(
+                                "AI is not a person. Everything sent there goes to the provider, without termchat end-to-end encryption.",
+                            )
+                            .color(p.warn),
+                        );
                         hint(
                             ui,
                             p,
@@ -1740,64 +1744,89 @@ impl Chat {
                         );
                         ui.horizontal_wrapped(|ui| {
                             for (label, preset) in [
-                                ("Custom endpoint", termchat_engine::ai::Preset::Custom),
+                                ("Add AI contact", termchat_engine::ai::Preset::Custom),
                                 ("Ollama local", termchat_engine::ai::Preset::Ollama),
                                 ("OpenRouter", termchat_engine::ai::Preset::OpenRouter),
                                 ("Gemini", termchat_engine::ai::Preset::Gemini),
                             ] {
                                 if ui.button(label).clicked() {
-                                    let model = settings
-                                        .as_ref()
-                                        .map(|s| s.model.clone())
-                                        .unwrap_or_default();
                                     next = Some(Dialog::AiConfig {
+                                        index: None,
                                         base_url: preset.base_url().into(),
-                                        model,
+                                        model: String::new(),
                                         key: Zeroizing::default(),
                                         error: String::new(),
                                     });
                                 }
                             }
                         });
-                        if let Some(settings) = &settings {
-                            section(ui, p, "Key and memory");
-                            ui.horizontal_wrapped(|ui| {
-                                if ui.button("Replace API key").clicked() {
-                                    next = Some(Dialog::AiKey {
-                                        key: Zeroizing::default(),
-                                        error: String::new(),
-                                    });
-                                }
-                                if ui
-                                    .add_enabled(settings.key_stored, egui::Button::new("Remove API key"))
-                                    .clicked()
-                                    && let Err(e) = self.engine.remove_ai_key()
+                        if contacts.is_empty() {
+                            ui.label("No AI contacts yet.");
+                        }
+                        for (index, name, settings) in contacts {
+                            ui.push_id(index, |ui| {
+                                ui.add_space(8.0);
+                                section(ui, p, &name);
+                                let (_, second) = ai_notice(&settings.base_url);
+                                ui.label(RichText::new(second).color(p.warn));
+                                ui.label(format!("Model: {}", settings.model));
+                                ui.label(match settings.key_stored {
+                                    true => "API key: stored",
+                                    false => "API key: not stored",
+                                });
+                                let mut enabled = settings.enabled;
+                                if ui.checkbox(&mut enabled, "AI contact enabled").changed()
+                                    && let Err(e) = self.engine.set_ai_enabled_at(index, enabled)
                                 {
                                     self.status = e;
                                 }
-                                if ui.button("Clear memory").clicked() {
-                                    self.status = match self.engine.clear_ai_memory() {
-                                        Ok(()) => "AI memory cleared; the provider may keep what was already sent".into(),
-                                        Err(e) => e,
-                                    };
+                                if self.engine.ai_in_flight_at(index) {
+                                    ui.label(RichText::new("request running").color(p.warn));
                                 }
+                                ui.horizontal_wrapped(|ui| {
+                                    if ui.button("Edit").clicked() {
+                                        next = Some(Dialog::AiConfig {
+                                            index: Some(index),
+                                            base_url: settings.base_url.clone(),
+                                            model: settings.model.clone(),
+                                            key: Zeroizing::default(),
+                                            error: String::new(),
+                                        });
+                                    }
+                                    if ui.button("Replace API key").clicked() {
+                                        next = Some(Dialog::AiKey {
+                                            index,
+                                            key: Zeroizing::default(),
+                                            error: String::new(),
+                                        });
+                                    }
+                                    if ui
+                                        .add_enabled(
+                                            settings.key_stored,
+                                            egui::Button::new("Remove API key"),
+                                        )
+                                        .clicked()
+                                        && let Err(e) = self.engine.remove_ai_key_at(index)
+                                    {
+                                        self.status = e;
+                                    }
+                                    if ui.button("Clear memory").clicked() {
+                                        self.status = match self.engine.clear_ai_memory_at(index) {
+                                            Ok(()) => "AI memory cleared; the provider may keep what was already sent".into(),
+                                            Err(e) => e,
+                                        };
+                                    }
+                                    if ui.button(RichText::new("Delete AI contact").color(p.danger)).clicked() {
+                                        next = Some(Dialog::DeleteAi(index));
+                                    }
+                                });
                             });
-                            hint(
-                                ui,
-                                p,
-                                "The key is never shown whole again, never backed up and never synced to linked devices.",
-                            );
-                            section(ui, p, "Danger zone");
-                            let delete = egui::Button::new(
-                                RichText::new("Delete AI contact").color(p.danger),
-                            )
-                            .stroke(egui::Stroke::new(1.0, p.danger))
-                            .fill(p.surface)
-                            .corner_radius(4);
-                            if ui.add_sized([ui.available_width(), 36.0], delete).clicked() {
-                                next = Some(Dialog::DeleteAi);
-                            }
                         }
+                        hint(
+                            ui,
+                            p,
+                            "The key is never shown whole again, never backed up and never synced to linked devices.",
+                        );
                     }
                 }
                 ui.add_space(14.0);
