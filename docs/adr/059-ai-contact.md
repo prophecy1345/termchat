@@ -251,7 +251,7 @@ No relay operator should run models, inspect prompts, or offer a shared bot as a
 
 ## Amendment 1: several AI contacts and editing
 
-Status: **awaiting owner approval**. This amendment changes only the local data model and platform UI of the accepted design. It does not change the wire protocol, relay behavior, end-to-end encryption, provider request format, memory limits, or the rule that only explicitly entered or explicitly forwarded text leaves the device.
+Status: **accepted** (owner, 2026-12-01). This amendment changes only the local data model and platform UI of the accepted design. It does not change the wire protocol, relay behavior, end-to-end encryption, provider request format, memory limits, or the rule that only explicitly entered or explicitly forwarded text leaves the device.
 
 ### Why the first shape is insufficient
 
