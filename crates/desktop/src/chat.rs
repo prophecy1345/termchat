@@ -1872,7 +1872,10 @@ fn messages(ui: &mut egui::Ui, p: &Pal, v: View) -> Option<Act> {
         }
         let text = match &m.file {
             Some(f) => clean_text(&f.label()),
-            None if !formatted || m.status == Status::System => clean_text(&m.text),
+            // A poll's question is plain text, never Markdown (ADR-057).
+            None if !formatted || m.status == Status::System || m.poll.is_some() => {
+                clean_text(&m.text)
+            }
             None => String::new(),
         };
         if !query.is_empty() {
@@ -1994,33 +1997,13 @@ fn messages(ui: &mut egui::Ui, p: &Pal, v: View) -> Option<Act> {
                         _ => links.extend(markdown::show(ui, p, &m.text, false)),
                     }
                     if let Some(poll) = v.polls.and_then(|(engine, g)| engine.group_poll(g, n)) {
+                        let active = poll.active && v.picked.is_none();
+                        let w = ui.available_width().clamp(160.0, 320.0);
+                        let font = egui::TextStyle::Body.resolve(ui.style());
                         for (i, option) in poll.options.iter().enumerate() {
-                            let active = poll.active && v.picked.is_none();
-                            let share = option.voters.len() as f32 / poll.voters.max(1) as f32;
-                            if ui
-                                .add_enabled(
-                                    active,
-                                    egui::Button::selectable(
-                                        option.selected,
-                                        format!(
-                                            "{}{}",
-                                            option.text,
-                                            if option.selected { " (selected)" } else { "" }
-                                        ),
-                                    ),
-                                )
-                                .clicked()
-                            {
+                            if poll_option(ui, p, &font, w, option, poll.voters, active) {
                                 act = Some(Act::Vote(n, i as u8));
                             }
-                            ui.horizontal(|ui| {
-                                ui.add(
-                                    egui::ProgressBar::new(share)
-                                        .desired_width(85.0)
-                                        .fill(p.accent),
-                                );
-                                ui.label(option.voters.len().to_string());
-                            });
                         }
                         ui.horizontal_wrapped(|ui| {
                             ui.label(format!(
@@ -2332,6 +2315,81 @@ fn chat_state(c: &Contact) -> (&'static str, bool) {
         _ if c.verified => ("ENCRYPTED · VERIFIED", true),
         _ => ("ENCRYPTED · NOT VERIFIED", false),
     }
+}
+
+/// One poll option as a single clickable row `w` wide: a square that is
+/// filled when chosen, the text, the count, and a thin share line below.
+/// True when clicked.
+fn poll_option(
+    ui: &mut egui::Ui,
+    p: &Pal,
+    font: &egui::FontId,
+    w: f32,
+    option: &termchat_engine::data::PollOption,
+    voters: usize,
+    active: bool,
+) -> bool {
+    const BOX: f32 = 10.0;
+    const GAP: f32 = 8.0;
+    let count = option.voters.len();
+    let galley = ui.painter().layout(
+        option.text.clone(),
+        font.clone(),
+        p.text,
+        (w - BOX - 2.0 * GAP - 24.0).max(40.0),
+    );
+    let h = galley.size().y + 10.0;
+    let sense = if active {
+        egui::Sense::click()
+    } else {
+        egui::Sense::hover()
+    };
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(w, h), sense);
+    resp.widget_info(|| {
+        egui::WidgetInfo::selected(egui::Role::CheckBox, active, option.selected, &option.text)
+    });
+    let painter = ui.painter();
+    if active && resp.hovered() {
+        painter.rect_filled(rect, 2.0, p.accent.gamma_multiply(0.12));
+    }
+    let mid = rect.top() + galley.size().y / 2.0 + 2.0;
+    let square = egui::Rect::from_center_size(
+        egui::pos2(rect.left() + BOX / 2.0 + 1.0, mid),
+        egui::vec2(BOX, BOX),
+    );
+    painter.rect_stroke(
+        square,
+        0.0,
+        Stroke::new(1.0, p.accent),
+        egui::StrokeKind::Inside,
+    );
+    if option.selected {
+        painter.rect_filled(square.shrink(2.5), 0.0, p.accent);
+    }
+    painter.galley(
+        egui::pos2(square.right() + GAP, rect.top() + 2.0),
+        galley,
+        p.text,
+    );
+    painter.text(
+        egui::pos2(rect.right(), mid),
+        Align2::RIGHT_CENTER,
+        count.to_string(),
+        font.clone(),
+        p.dim,
+    );
+    let line = egui::Rect::from_min_size(
+        egui::pos2(rect.left(), rect.bottom() - 3.0),
+        egui::vec2(w, 2.0),
+    );
+    painter.rect_filled(line, 0.0, p.line);
+    let share = count as f32 / voters.max(1) as f32;
+    painter.rect_filled(
+        egui::Rect::from_min_size(line.min, egui::vec2(w * share, 2.0)),
+        0.0,
+        p.accent,
+    );
+    resp.clicked()
 }
 
 #[cfg(test)]
