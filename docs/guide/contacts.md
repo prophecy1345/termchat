@@ -70,7 +70,7 @@ Until a contact is verified, its name shows the start of its fingerprint, like `
 
 ## Icons
 
-Each contact, group and Notes shows its first letter. **Icon** in its menu (⋮ of the chat or the group header, a long press in the Android list; **Ctrl+P**, **c** in the terminal, which shows two characters such as `<>`) puts one of 15 drawings in its place: a person, code, a branch, a server, a heart, a key and others. **Letter** brings the letter back. The icon stays on this device: the contact never learns it, and your other devices keep their own.
+Each contact, group and Notes shows its first letter. **Icon** in its menu (⋮ in the chat or group header, a long press in the Android list; **Ctrl+P**, **c** in the terminal, which shows two characters such as `<>`) puts one of 15 drawings in its place: a person, code, a branch, a server, a heart, a key and others. **Letter** brings the letter back. The icon stays on this device: the contact never learns it, and your other devices keep their own.
 
 ## Rename, block, report, delete
 

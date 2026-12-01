@@ -3,6 +3,12 @@
 Shown inside termchat.app: Ctrl+P, n in the terminal, Settings → What's new in
 the desktop app.
 
+## Unreleased
+
+- Desktop: the group's actions moved into one ⋮ menu, like a chat's, and
+  both menus are grouped into sections (Chat, Contact or Group), with
+  what loses something (Clear history, Block, Delete, Leave) last, in red.
+
 ## 0.52.1
 
 - Desktop: a poll shows its question again when formatting is on, and

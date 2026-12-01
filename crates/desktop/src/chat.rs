@@ -938,43 +938,15 @@ impl Chat {
                         if self.engine.group_connecting(g) {
                             ui.label(caps("CONNECTING…", p.warn));
                         }
-                        if !group.left && ui.button("New poll").clicked() {
-                            next = Some(Dialog::NewPoll {
-                                group: group.id,
-                                question: String::new(),
-                                options: vec![String::new(); 2],
-                                multi: false,
-                                error: String::new(),
-                            });
-                        }
                     });
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        // Right to left: the last one stands first.
-                        if !group.left && ui.button("Leave").clicked() {
-                            next = Some(Dialog::LeaveGroup);
-                        }
-                        if admin && ui.button("Invite").clicked() {
-                            next = Some(Dialog::InviteToGroup(String::new()));
-                        }
-                        if ui.button("Members").clicked() {
-                            next = Some(Dialog::Members);
-                        }
-                        if ui.button("Icon").clicked() {
-                            next = Some(Dialog::Icon);
-                        }
-                        if ui.button("Clear history").clicked() {
-                            next = Some(Dialog::ClearHistory);
-                        }
-                        if ui.button("Search").clicked() {
-                            search = true;
-                        }
-                        if ui.button("Export").clicked() {
-                            next = Some(Dialog::Export);
-                        }
-                        let mute = termchat_engine::engine::mute_label(group.muted_until);
-                        if ui.button(format!("Mute: {mute}")).clicked() {
-                            mute_next = true;
-                        }
+                        let more = sprites::button(ui, p, Icon::Menu, "Group menu");
+                        egui::Popup::menu(&more).show(|ui| match group_menu(ui, p, group, admin) {
+                            Some(Menu::Open(d)) => next = Some(d),
+                            Some(Menu::Search) => search = true,
+                            Some(Menu::Mute) => mute_next = true,
+                            _ => {}
+                        });
                     });
                 });
             });
@@ -1306,7 +1278,7 @@ impl Chat {
                     });
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         let more = sprites::button(ui, p, Icon::Menu, "Chat menu");
-                        egui::Popup::menu(&more).show(|ui| next = chat_menu(ui, c, request));
+                        egui::Popup::menu(&more).show(|ui| next = chat_menu(ui, p, c, request));
                         if request {
                             accept = ui.button("Accept").clicked();
                             ui.label(RichText::new("contact request").color(p.warn));
@@ -1774,62 +1746,130 @@ enum Menu {
     Report,
 }
 
-/// The menu of the open chat.
-fn chat_menu(ui: &mut egui::Ui, c: &Contact, request: bool) -> Option<Menu> {
+/// A heading over a group of menu items.
+fn menu_heading(ui: &mut egui::Ui, p: &Pal, title: &str, first: bool) {
+    if !first {
+        ui.separator();
+    }
+    ui.label(caps(title, p.dim));
+}
+
+/// The menu of the open chat, in sections; what would lose something last, in red.
+fn chat_menu(ui: &mut egui::Ui, p: &Pal, c: &Contact, request: bool) -> Option<Menu> {
     let verified = if c.verified {
         "verified"
     } else {
         "not verified"
     };
-    let pick = |ui: &mut egui::Ui, label: &str| ui.button(label).clicked();
-    // ADR-046: Notes is no one to mute, name, pin, verify, block or delete.
-    let next = match () {
-        _ if c.notes && pick(ui, "Search") => Menu::Search,
-        _ if c.notes && pick(ui, "Export") => Menu::Open(Dialog::Export),
-        _ if c.notes && pick(ui, "Clear history") => Menu::Open(Dialog::ClearHistory),
-        _ if c.notes && pick(ui, "Icon") => Menu::Open(Dialog::Icon),
-        _ if c.notes => return None,
-        _ if pick(ui, "Search") => Menu::Search,
-        _ if pick(
-            ui,
-            &format!(
-                "Mute: {}",
-                termchat_engine::engine::mute_label(c.muted_until)
-            ),
-        ) =>
-        {
-            Menu::Mute
+    let red = |s: &str| RichText::new(s).color(p.danger);
+    ui.set_min_width(180.0);
+    let mut next = None;
+    let mut pick = |ui: &mut egui::Ui, label: RichText, m: Menu| {
+        if ui.button(label).clicked() {
+            next = Some(m);
         }
-        _ if pick(ui, "Export") => Menu::Open(Dialog::Export),
-        _ if pick(ui, "Clear history") => Menu::Open(Dialog::ClearHistory),
-        _ if !request && pick(ui, "Introduce") => Menu::Open(Dialog::Introduce),
-        _ if pick(ui, if c.pinned { "Unpin" } else { "Pin" }) => Menu::Pin,
-        _ if pick(ui, if c.archived { "Unarchive" } else { "Archive" }) => Menu::Archive,
-        _ if pick(ui, &format!("Safety number ({verified})")) => Menu::Open(Dialog::Verify),
-        _ if pick(ui, "Rename") => {
-            Menu::Open(Dialog::Rename(c.petname.clone().unwrap_or_default()))
-        }
-        _ if pick(ui, "Icon") => Menu::Open(Dialog::Icon),
-        _ if pick(
-            ui,
-            if c.no_history {
-                "Keep history"
-            } else {
-                "No history"
-            },
-        ) =>
-        {
-            Menu::NoHistory
-        }
-        _ if pick(ui, if c.blocked { "Unblock" } else { "Block" }) => Menu::Block,
-        _ if pick(ui, "Report") => Menu::Report,
-        _ if pick(ui, if request { "Reject request" } else { "Delete" }) => {
-            Menu::Open(Dialog::Delete)
-        }
-        _ => return None,
     };
-    ui.close();
-    Some(next)
+    menu_heading(ui, p, "CHAT", true);
+    pick(ui, RichText::new("Search"), Menu::Search);
+    pick(ui, RichText::new("Export"), Menu::Open(Dialog::Export));
+    // ADR-046: Notes is no one to mute, name, pin, verify, block or delete.
+    if c.notes {
+        pick(ui, RichText::new("Icon"), Menu::Open(Dialog::Icon));
+        pick(ui, red("Clear history"), Menu::Open(Dialog::ClearHistory));
+    } else {
+        let history = if c.no_history {
+            "Keep history"
+        } else {
+            "No history"
+        };
+        pick(ui, RichText::new(history), Menu::NoHistory);
+        menu_heading(ui, p, "CONTACT", false);
+        let mute = termchat_engine::engine::mute_label(c.muted_until);
+        pick(ui, RichText::new(format!("Mute: {mute}")), Menu::Mute);
+        pick(
+            ui,
+            RichText::new(if c.pinned { "Unpin" } else { "Pin" }),
+            Menu::Pin,
+        );
+        let archive = if c.archived { "Unarchive" } else { "Archive" };
+        pick(ui, RichText::new(archive), Menu::Archive);
+        let rename = Dialog::Rename(c.petname.clone().unwrap_or_default());
+        pick(ui, RichText::new("Rename"), Menu::Open(rename));
+        pick(ui, RichText::new("Icon"), Menu::Open(Dialog::Icon));
+        if !request {
+            pick(
+                ui,
+                RichText::new("Introduce"),
+                Menu::Open(Dialog::Introduce),
+            );
+        }
+        let safety = format!("Safety number ({verified})");
+        pick(ui, RichText::new(safety), Menu::Open(Dialog::Verify));
+        ui.separator();
+        pick(ui, red("Clear history"), Menu::Open(Dialog::ClearHistory));
+        let block = if c.blocked { "Unblock" } else { "Block" };
+        pick(ui, red(block), Menu::Block);
+        pick(ui, red("Report"), Menu::Report);
+        let delete = if request { "Reject request" } else { "Delete" };
+        pick(ui, red(delete), Menu::Open(Dialog::Delete));
+    }
+    if next.is_some() {
+        ui.close();
+    }
+    next
+}
+
+/// The menu of the open group, in the same sections as a chat's.
+fn group_menu(ui: &mut egui::Ui, p: &Pal, group: &Group, admin: bool) -> Option<Menu> {
+    ui.set_min_width(180.0);
+    let mut next = None;
+    let mut pick = |ui: &mut egui::Ui, label: RichText, m: Menu| {
+        if ui.button(label).clicked() {
+            next = Some(m);
+        }
+    };
+    menu_heading(ui, p, "CHAT", true);
+    if !group.left {
+        let poll = Dialog::NewPoll {
+            group: group.id,
+            question: String::new(),
+            options: vec![String::new(); 2],
+            multi: false,
+            error: String::new(),
+        };
+        pick(ui, RichText::new("New poll"), Menu::Open(poll));
+    }
+    pick(ui, RichText::new("Search"), Menu::Search);
+    pick(ui, RichText::new("Export"), Menu::Open(Dialog::Export));
+    menu_heading(ui, p, "GROUP", false);
+    pick(ui, RichText::new("Members"), Menu::Open(Dialog::Members));
+    if admin {
+        pick(
+            ui,
+            RichText::new("Invite"),
+            Menu::Open(Dialog::InviteToGroup(String::new())),
+        );
+    }
+    let mute = termchat_engine::engine::mute_label(group.muted_until);
+    pick(ui, RichText::new(format!("Mute: {mute}")), Menu::Mute);
+    pick(ui, RichText::new("Icon"), Menu::Open(Dialog::Icon));
+    ui.separator();
+    pick(
+        ui,
+        RichText::new("Clear history").color(p.danger),
+        Menu::Open(Dialog::ClearHistory),
+    );
+    if !group.left {
+        pick(
+            ui,
+            RichText::new("Leave").color(p.danger),
+            Menu::Open(Dialog::LeaveGroup),
+        );
+    }
+    if next.is_some() {
+        ui.close();
+    }
+    next
 }
 
 /// What the history draws: a chat's messages, or a group's (ADR-027).

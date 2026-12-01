@@ -59,7 +59,7 @@ A contact on 0.8 or older cannot read these. Until their app says it can, yours 
 Open **New poll** in a private group, enter a question and two to ten options, and turn on **Multiple answers** to allow more than one choice. The question and options are fixed once the poll is sent.
 
 - **Terminal:** **New poll** in the group header or **Ctrl+P**, **p**. **Tab** moves between fields, **Ctrl+A** adds an option, and **Ctrl+T** toggles multiple answers. Click **Open poll**, or pick the message with **Shift+↑** and press **v**. Click an option or press **1** to **9** or **0** for the tenth.
-- **Desktop:** choose **New poll** in the group header, then click an option in the poll to vote.
+- **Desktop:** choose **New poll** in the group menu (⋮ in the group header), then click an option in the poll to vote.
 - **Android:** open the group menu and tap **New poll**, then tap an option in the poll to vote.
 
 Choose a selected option again to withdraw it. Each bar shows the share of voters who chose that option. Group members can open **Voters** to see who chose each option. Only the author can **Close poll**. The group's disappearing timer removes the poll and its votes together. A member using an older client will miss the poll without an alert to the author.
