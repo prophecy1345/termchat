@@ -121,10 +121,14 @@ pub struct Data {
     /// for the invite that follows them: (from, group, chain).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub invite_admins: Vec<(Ed25519Key, GroupId, Vec<AdminList>)>,
-    /// ADR-059: the local AI pseudo-contact's provider settings. Its key
-    /// never leaves this device and is stripped from backups.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// ADR-059 before amendment 1: one local pseudo-contact's provider
+    /// settings. Read only for migration; new state writes `ai_contacts`.
+    #[serde(default, skip_serializing)]
     pub ai: Option<AiConfig>,
+    /// ADR-059, amendment 1: provider settings of each local pseudo-contact.
+    /// Provider keys never leave this device and are stripped from backups.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ai_contacts: Vec<AiConfig>,
 }
 
 /// ADR-059: an API key in the encrypted state. `Debug` never shows it.
@@ -154,6 +158,7 @@ impl Drop for AiKey {
 #[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AiConfig {
+    pub contact: Ed25519Key,
     pub enabled: bool,
     pub base_url: String,
     pub model: String,
@@ -587,7 +592,7 @@ pub struct Contact {
     /// ADR-046: the Notes chat, no one's; its key is `NOTES_KEY`.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub notes: bool,
-    /// ADR-059: the local AI pseudo-contact, no one's; its key is `AI_KEY`.
+    /// ADR-059: a local AI pseudo-contact, no one's; its key is random.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub ai: bool,
     /// Local name; never sent anywhere.
@@ -1062,10 +1067,43 @@ impl FileMsg {
     }
 }
 
+pub fn new_ai_key(keys: &[Ed25519Key]) -> Ed25519Key {
+    loop {
+        let mut key = [0; 32];
+        if getrandom::fill(&mut key).is_err() {
+            std::process::abort();
+        }
+        if key != crate::ai::AI_KEY && key != crate::engine::NOTES_KEY && !keys.contains(&key) {
+            return key;
+        }
+    }
+}
+
 /// ADR-017: received files waiting to be saved or discarded, in total.
 pub const MAX_UNSAVED: usize = 8 << 20;
 
 impl Data {
+    fn migrate_ai(&mut self) {
+        if let Some(mut legacy) = self.ai.take()
+            && let Some(n) = self.contacts.iter().position(|c| c.ai)
+        {
+            if self.contacts[n].key == crate::ai::AI_KEY {
+                let keys: Vec<_> = self.contacts.iter().map(|c| c.key).collect();
+                self.contacts[n].key = new_ai_key(&keys);
+            }
+            legacy.contact = self.contacts[n].key;
+            if !self.ai_contacts.iter().any(|a| a.contact == legacy.contact) {
+                self.ai_contacts.push(legacy);
+            }
+        }
+        for n in 0..self.contacts.len() {
+            if self.contacts[n].ai && self.contacts[n].key == crate::ai::AI_KEY {
+                let keys: Vec<_> = self.contacts.iter().map(|c| c.key).collect();
+                self.contacts[n].key = new_ai_key(&keys);
+            }
+        }
+    }
+
     /// For a backup (audit 2026-11-25, finding 1): no conversation at all,
     /// in chats and groups, a pending request's held texts, drafts and
     /// unsent edits included.
@@ -1090,6 +1128,9 @@ impl Data {
             g.outbox.clear();
         }
         if let Some(ai) = &mut self.ai {
+            ai.key = None;
+        }
+        for ai in &mut self.ai_contacts {
             ai.key = None;
         }
     }
@@ -1393,6 +1434,7 @@ impl Data {
     /// After a restart, sends that were in flight have no transport to confirm them.
     pub fn from_json(json: &str) -> Result<Self, serde_json::Error> {
         let mut data: Self = serde_json::from_str(json)?;
+        data.migrate_ai();
         let contacts = data.contacts.iter_mut().flat_map(|c| &mut c.messages);
         let groups = data.groups.iter_mut().flat_map(|g| &mut g.messages);
         for m in contacts.chain(groups) {
@@ -2116,7 +2158,9 @@ mod tests {
             draft: "group draft".into(),
             ..Default::default()
         });
-        d.ai = Some(AiConfig {
+        let ai_key = [0xfe; 32];
+        d.ai_contacts.push(AiConfig {
+            contact: ai_key,
             enabled: true,
             base_url: "https://example.com/v1".into(),
             model: "model".into(),
@@ -2131,6 +2175,40 @@ mod tests {
             "nor which documents came when"
         );
         assert_eq!(d.groups.len(), 1, "the group itself stays");
+    }
+
+    #[test]
+    fn an_old_single_ai_contact_migrates() {
+        let mut data = Data::default();
+        let mut secret = Msg::default();
+        secret.text = "remembered".into();
+        data.contacts.push(Contact {
+            key: crate::ai::AI_KEY,
+            ai: true,
+            petname: Some("AI".into()),
+            messages: vec![secret],
+            ..Default::default()
+        });
+        let mut json = serde_json::to_value(&data).unwrap();
+        json["ai"] = serde_json::json!({
+            "enabled": true,
+            "base_url": "https://example.com/v1",
+            "model": "model",
+            "key": "provider-secret"
+        });
+        let data = Data::from_json(&json.to_string()).unwrap();
+        assert!(data.ai.is_none());
+        assert_eq!(data.ai_contacts.len(), 1);
+        let migrated = &data.ai_contacts[0];
+        let contact = data.contacts.iter().find(|c| c.ai).unwrap();
+        assert_ne!(contact.key, crate::ai::AI_KEY);
+        assert_eq!(migrated.contact, contact.key);
+        assert_eq!(
+            migrated.key.as_ref().map(AiKey::as_str),
+            Some("provider-secret")
+        );
+        assert_eq!(contact.messages[0].text, "remembered");
+        assert_eq!(migrated.base_url, "https://example.com/v1");
     }
 
     #[test]

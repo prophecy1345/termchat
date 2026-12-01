@@ -364,10 +364,10 @@ pub struct Engine {
     reclaim: Option<Instant>,
     /// Single devices of contacts whose key we asked for (ADR-028): once each.
     pub(super) claiming: BTreeSet<Ed25519Key>,
-    ai_results: std::sync::mpsc::Receiver<(u64, Result<Vec<String>, String>)>,
-    ai_results_tx: std::sync::mpsc::Sender<(u64, Result<Vec<String>, String>)>,
-    ai_in_flight: Option<u64>,
-    ai_generation: u64,
+    ai_results: std::sync::mpsc::Receiver<(Ed25519Key, u64, Result<Vec<String>, String>)>,
+    ai_results_tx: std::sync::mpsc::Sender<(Ed25519Key, u64, Result<Vec<String>, String>)>,
+    ai_in_flight: BTreeMap<Ed25519Key, u64>,
+    ai_generations: BTreeMap<Ed25519Key, u64>,
 }
 
 /// One connection: whose it is (one of our identities, for its invite
@@ -943,8 +943,8 @@ impl Engine {
             claiming: BTreeSet::new(),
             ai_results,
             ai_results_tx,
-            ai_in_flight: None,
-            ai_generation: 0,
+            ai_in_flight: BTreeMap::new(),
+            ai_generations: BTreeMap::new(),
         });
         // ADR-030: states from before it held members like peers.
         let peers: BTreeSet<Ed25519Key> = engine.data.contacts.iter().map(|c| c.key).collect();
@@ -3184,7 +3184,7 @@ impl Engine {
             return;
         };
         if c.ai {
-            self.delete_ai();
+            let _ = self.delete_ai_at(i);
             return;
         }
         let (key, profile, quiet) = (c.key, c.profile, c.blocked || c.left);
@@ -4322,7 +4322,12 @@ impl Engine {
             return "Notes".into();
         }
         if c.ai {
-            return "AI".into();
+            return c
+                .petname
+                .as_deref()
+                .map(clean)
+                .filter(|n| !n.is_empty())
+                .unwrap_or_else(|| "AI".into());
         }
         let base = |c: &Contact| self.base_name(c);
         let fp = termchat_core::fingerprint(&c.key);

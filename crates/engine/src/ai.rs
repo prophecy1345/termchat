@@ -22,6 +22,7 @@ pub const MEMORY_EXCHANGES: usize = 6;
 pub const MEMORY_BYTES: usize = 24_000;
 pub const ANSWER_BYTES: usize = 12_000;
 pub const ANSWER_PART_BYTES: usize = 4_000;
+pub const MAX_CONTACTS: usize = 8;
 pub const RESPONSE_BYTES: usize = 1_048_576;
 pub const TIMEOUT: Duration = Duration::from_secs(180);
 
@@ -160,6 +161,34 @@ pub fn is_private_host(host: &str) -> bool {
         || lower.ends_with(".localhost")
         || lower.ends_with(".local")
         || !lower.contains('.')
+}
+
+pub fn default_name(base_url: &str, model: &str) -> String {
+    if base_url == Preset::Ollama.base_url() {
+        return "Ollama".into();
+    }
+    let model = model.trim();
+    let organization = model.split('/').next().unwrap_or("");
+    let lower = organization.to_ascii_lowercase();
+    if lower.contains("deepseek") {
+        return "DeepSeek".into();
+    }
+    if lower.contains("gemini") || base_url == Preset::Gemini.base_url() {
+        return "Gemini".into();
+    }
+    if lower.contains("openai") {
+        return "OpenAI".into();
+    }
+    if !organization.is_empty() && organization != model {
+        let mut chars = organization.chars();
+        if let Some(first) = chars.next() {
+            return first.to_uppercase().chain(chars).take(32).collect();
+        }
+    }
+    match base_url {
+        x if x == Preset::OpenRouter.base_url() => "OpenRouter".into(),
+        _ => "AI".into(),
+    }
 }
 
 #[derive(Clone)]
