@@ -7,15 +7,17 @@ description: "The optional AI contact in termchat.app: OpenAI-compatible endpoin
 
 Русская версия: [ai.ru.md](ai.ru.md).
 
-The AI contact is optional and off by default. It is a local pseudo-contact for a model endpoint you choose: a local Ollama server, OpenRouter, Gemini, or another OpenAI-compatible Chat Completions endpoint. It is **not a person**, has no termchat identity or safety number, and nothing sent to it is end-to-end encrypted by termchat.
+AI contacts are optional and none exists by default. Each one is a local pseudo-contact for a model endpoint you choose: a local Ollama server, OpenRouter, Gemini, or another OpenAI-compatible Chat Completions endpoint. You can keep up to eight, each with its own name, endpoint, model, key, memory boundary and history. An AI contact is **not a person**, has no termchat identity or safety number, and nothing sent to it is end-to-end encrypted by termchat.
 
 The boundary is strict: the AI never reads your other chats. Only text you type in its chat, or one text message you explicitly forward there, goes to the provider. There is no whole-chat export to AI, no automatic summary, and no document, image or audio input in this version.
 
 ## Turning it on
 
-- **Terminal:** **Ctrl+P**, then **q**. (`i` already means an incognito invite.) Fill in the base URL, model and optional API key.
-- **Desktop:** **Settings → AI**.
-- **Android:** ⋮ → **Settings → AI**.
+- **Terminal:** **Ctrl+P**, then **q** for the AI settings, or **d** in the same menu to add one directly. (`i` already means an incognito invite.)
+- **Desktop:** **Settings → AI**, or the **AI** button beside **Add**.
+- **Android:** ⋮ → **Settings → AI**, or **Add AI contact** on the **Add contact** screen.
+
+Fill in the base URL, model and optional API key. New contacts are named after the provider or model by default; the name can be changed like any local contact name. **Edit endpoint and model** opens the current values, so a model or address can be changed without retyping everything. The key is never shown and is replaced only through its separate action. Presets are for a new contact, not a hidden overwrite of an existing one.
 
 Presets fill only the base URL:
 
@@ -35,7 +37,7 @@ Paste an API key only if the endpoint needs one. Use the smallest spending limit
 
 Every request is stateless to the provider. termchat sends its fixed system prompt, your new input, and at most the last 6 complete question/answer exchanges, limited to 24,000 bytes of plaintext. Deleted, expired and redacted messages are not included.
 
-**Clear memory** stops future requests from using earlier local messages. **Delete AI contact** removes the pseudo-contact, its local history, settings and stored key from that device. Neither can take back what the provider already received; the provider keeps it under its own policy.
+**Clear memory** on one AI contact stops future requests to it from using earlier local messages. **Delete AI contact** removes that pseudo-contact, its local history, settings and stored key from that device, without touching another AI contact. Neither can take back what the provider already received; the provider keeps it under its own policy.
 
 ## Forwarding
 
@@ -58,6 +60,6 @@ Tor never makes the provider blind. The provider still sees the API key or accou
 
 ## Errors and answers
 
-Requests run one at a time. Failure is local to the AI chat: unauthorized, rate-limited, unreachable, timed out or malformed responses do not affect real contacts or the relay. Retries are manual. Raw provider error bodies are not copied into the chat.
+Each AI contact runs one request at a time; different AI contacts may answer concurrently. Failure is local to that AI chat: unauthorized, rate-limited, unreachable, timed out or malformed responses do not affect real contacts, another AI contact or the relay. Retries are manual. Raw provider error bodies are not copied into the chat.
 
 Answers are untrusted text. They are cleaned, capped at 12,000 bytes and split into at most three messages. termchat never executes commands, opens links, fetches images, changes settings or sends messages because a model asked.

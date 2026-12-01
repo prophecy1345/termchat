@@ -5,11 +5,12 @@ the desktop app.
 
 ## Unreleased
 
-- Optional AI contact: a local pseudo-contact can send explicitly typed or
-  explicitly forwarded text to an OpenAI-compatible endpoint you choose,
-  over HTTPS or Tor. It is never end-to-end encrypted, keeps at most six
-  exchanges of memory, and its API key stays out of backups and linked
-  devices.
+- Optional AI contacts: up to eight local pseudo-contacts can send explicitly
+  typed or explicitly forwarded text to OpenAI-compatible endpoints you
+  choose, over HTTPS or Tor. Each has its own endpoint, model, key, memory
+  boundary and history; endpoints and models can be edited. They are never
+  end-to-end encrypted, keep at most six exchanges of memory, and their API
+  keys stay out of backups and linked devices.
 
 ## 0.53.0
 
