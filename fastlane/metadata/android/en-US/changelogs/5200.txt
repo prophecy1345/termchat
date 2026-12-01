@@ -1,0 +1,1 @@
+Desktop-only release: a tray icon for the desktop app. Nothing new on Android.

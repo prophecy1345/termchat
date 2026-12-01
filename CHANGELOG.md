@@ -3,7 +3,7 @@
 Shown inside termchat.app: Ctrl+P, n in the terminal, Settings → What's new in
 the desktop app.
 
-## Unreleased
+## 0.52.0
 
 - Desktop: a tray icon on macOS, Windows and Linux desktops with a
   StatusNotifier tray. A dot marks unread messages. The icon opens the app
