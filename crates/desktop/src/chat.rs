@@ -2794,6 +2794,8 @@ mod tests {
         }
         assert!(!shown.contains("ENCRYPTED · VERIFIED"), "{shown}");
         chat.dialog = Some(Dialog::Settings(4));
+        // The AI list scrolls: its size settles over a few frames.
+        frame(&mut chat, &mut settings);
         frame(&mut chat, &mut settings);
         let shown = texts(&frame(&mut chat, &mut settings));
         for want in [

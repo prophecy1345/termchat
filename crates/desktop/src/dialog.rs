@@ -1771,68 +1771,81 @@ impl Chat {
                         if ui.button("Add AI contact").clicked() {
                             next = Some(Dialog::new_ai());
                         }
-                        if contacts.is_empty() {
-                            ui.label("No AI contacts yet.");
-                        }
-                        for (index, name, settings) in contacts {
-                            ui.push_id(index, |ui| {
-                                ui.add_space(8.0);
-                                section(ui, p, &name);
-                                let (_, second) = ai_notice(&settings.base_url);
-                                ui.label(RichText::new(second).color(p.warn));
-                                ui.label(format!("Model: {}", settings.model));
-                                ui.label(match settings.key_stored {
-                                    true => "API key: stored",
-                                    false => "API key: not stored",
-                                });
-                                let mut enabled = settings.enabled;
-                                if ui.checkbox(&mut enabled, "AI contact enabled").changed()
-                                    && let Err(e) = self.engine.set_ai_enabled_at(index, enabled)
-                                {
-                                    self.status = e;
+                        section(ui, p, "AI contacts");
+                        egui::Frame::new()
+                            .stroke(egui::Stroke::new(1.0, p.line))
+                            .corner_radius(6)
+                            .inner_margin(8)
+                            .show(ui, |ui| {
+                                egui::ScrollArea::vertical()
+                                    // A fixed height: more AI contacts scroll, the window stays put.
+                                    .max_height(300.0)
+                                    .auto_shrink([false, true])
+                                    .show(ui, |ui| {
+                                if contacts.is_empty() {
+                                    ui.label("No AI contacts yet.");
                                 }
-                                if self.engine.ai_in_flight_at(index) {
-                                    ui.label(RichText::new("request running").color(p.warn));
+                                for (index, name, settings) in contacts {
+                                    ui.push_id(index, |ui| {
+                                        ui.add_space(8.0);
+                                        section(ui, p, &name);
+                                        let (_, second) = ai_notice(&settings.base_url);
+                                        ui.label(RichText::new(second).color(p.warn));
+                                        ui.label(format!("Model: {}", settings.model));
+                                        ui.label(match settings.key_stored {
+                                            true => "API key: stored",
+                                            false => "API key: not stored",
+                                        });
+                                        let mut enabled = settings.enabled;
+                                        if ui.checkbox(&mut enabled, "AI contact enabled").changed()
+                                            && let Err(e) = self.engine.set_ai_enabled_at(index, enabled)
+                                        {
+                                            self.status = e;
+                                        }
+                                        if self.engine.ai_in_flight_at(index) {
+                                            ui.label(RichText::new("request running").color(p.warn));
+                                        }
+                                        ui.horizontal_wrapped(|ui| {
+                                            if ui.button("Edit").clicked() {
+                                                next = Some(Dialog::AiConfig {
+                                                    index: Some(index),
+                                                    base_url: settings.base_url.clone(),
+                                                    model: settings.model.clone(),
+                                                    key: Zeroizing::default(),
+                                                    error: String::new(),
+                                                });
+                                            }
+                                            if ui.button("Replace API key").clicked() {
+                                                next = Some(Dialog::AiKey {
+                                                    index,
+                                                    key: Zeroizing::default(),
+                                                    error: String::new(),
+                                                });
+                                            }
+                                            if ui
+                                                .add_enabled(
+                                                    settings.key_stored,
+                                                    egui::Button::new("Remove API key"),
+                                                )
+                                                .clicked()
+                                                && let Err(e) = self.engine.remove_ai_key_at(index)
+                                            {
+                                                self.status = e;
+                                            }
+                                            if ui.button("Clear memory").clicked() {
+                                                self.status = match self.engine.clear_ai_memory_at(index) {
+                                                    Ok(()) => "AI memory cleared; the provider may keep what was already sent".into(),
+                                                    Err(e) => e,
+                                                };
+                                            }
+                                            if ui.button(RichText::new("Delete AI contact").color(p.danger)).clicked() {
+                                                next = Some(Dialog::DeleteAi(index));
+                                            }
+                                        });
+                                    });
                                 }
-                                ui.horizontal_wrapped(|ui| {
-                                    if ui.button("Edit").clicked() {
-                                        next = Some(Dialog::AiConfig {
-                                            index: Some(index),
-                                            base_url: settings.base_url.clone(),
-                                            model: settings.model.clone(),
-                                            key: Zeroizing::default(),
-                                            error: String::new(),
-                                        });
-                                    }
-                                    if ui.button("Replace API key").clicked() {
-                                        next = Some(Dialog::AiKey {
-                                            index,
-                                            key: Zeroizing::default(),
-                                            error: String::new(),
-                                        });
-                                    }
-                                    if ui
-                                        .add_enabled(
-                                            settings.key_stored,
-                                            egui::Button::new("Remove API key"),
-                                        )
-                                        .clicked()
-                                        && let Err(e) = self.engine.remove_ai_key_at(index)
-                                    {
-                                        self.status = e;
-                                    }
-                                    if ui.button("Clear memory").clicked() {
-                                        self.status = match self.engine.clear_ai_memory_at(index) {
-                                            Ok(()) => "AI memory cleared; the provider may keep what was already sent".into(),
-                                            Err(e) => e,
-                                        };
-                                    }
-                                    if ui.button(RichText::new("Delete AI contact").color(p.danger)).clicked() {
-                                        next = Some(Dialog::DeleteAi(index));
-                                    }
                                 });
                             });
-                        }
                         hint(
                             ui,
                             p,
