@@ -163,6 +163,7 @@ pub enum Popup {
     Forward {
         at: MsgKey,
         to: usize,
+        confirm_ai: bool,
     },
     /// Remove this member from the open group?
     RemoveMember(Ed25519Key),
@@ -251,7 +252,7 @@ pub enum Doc {
 }
 
 /// Tabs of the settings window.
-pub const TABS: [&str; 4] = ["theme", "notifications", "interface", "security"];
+pub const TABS: [&str; 5] = ["theme", "notifications", "interface", "security", "ai"];
 /// Mouse-only keys: a click on settings row `i` is `F(ROW_KEY + i)`, on tab
 /// `i` it is `F(TAB_KEY + i)`. No keyboard has these.
 pub const ROW_KEY: u8 = 100;
@@ -985,7 +986,13 @@ impl Main {
                 }
                 Err(e) => self.status = e,
             },
-            (true, KeyCode::Char('f')) if key.is_some() => self.popup = Some(Popup::Verify),
+            (true, KeyCode::Char('f')) if key.is_some() => {
+                if self.current().is_some_and(|c| c.ai) {
+                    self.status = "AI is local software: there is no safety number".into();
+                } else {
+                    self.popup = Some(Popup::Verify);
+                }
+            }
             (true, KeyCode::Char('s')) if key.is_some() => {
                 self.popup = Some(Popup::Search(Input::default()))
             }
@@ -1020,19 +1027,26 @@ impl Main {
                 self.engine.cycle_chat_timer(i);
             }
             (true, KeyCode::Char('x')) => {
-                if let Some(text) = self.engine.report_text(i) {
+                if self.current().is_some_and(|c| c.ai) {
+                    self.status = "AI is local software: there is no one to report".into();
+                } else if let Some(text) = self.engine.report_text(i) {
                     self.popup = Some(Popup::Report(text));
                 }
             }
             (true, KeyCode::Char('b')) => {
-                let on = self.current().is_some_and(|c| !c.blocked);
-                self.engine.block(i, on);
-                if let Some(c) = self.current() {
-                    self.status = match c.blocked {
-                        true => "blocked: their queue is deleted, nothing of theirs arrives",
-                        false => "unblocked",
+                if self.current().is_some_and(|c| c.ai) {
+                    self.status =
+                        "AI is local software: disable or delete it in AI settings".into();
+                } else {
+                    let on = self.current().is_some_and(|c| !c.blocked);
+                    self.engine.block(i, on);
+                    if let Some(c) = self.current() {
+                        self.status = match c.blocked {
+                            true => "blocked: their queue is deleted, nothing of theirs arrives",
+                            false => "unblocked",
+                        }
+                        .into();
                     }
-                    .into();
                 }
             }
             (true, KeyCode::Char('e')) => self.engine.edit(i, |c| c.set_no_history(!c.no_history)),
@@ -1211,7 +1225,11 @@ impl Main {
             KeyCode::Char('f') => match self.messages().get(at).and_then(|m| m.forwardable()) {
                 Some(_) => {
                     let at = MsgKey::of(msg);
-                    self.popup = Some(Popup::Forward { at, to: 0 });
+                    self.popup = Some(Popup::Forward {
+                        at,
+                        to: 0,
+                        confirm_ai: false,
+                    });
                 }
                 None => {
                     self.status = "nothing here to forward: a saved document goes from disk".into()
@@ -1325,6 +1343,7 @@ impl Main {
         };
         let mut rows = vec![
             ('s', "settings".into()),
+            ('q', "AI settings".into()),
             ('k', "keys".into()),
             ('m', "manual".into()),
             (
@@ -1420,7 +1439,7 @@ impl Main {
     /// Pin and archive for the open chat, in both menus.
     fn place_rows(&self) -> Vec<(char, String)> {
         // ADR-046: Notes has its own row, never pinned or archived.
-        let Some(c) = self.current().filter(|c| !c.notes) else {
+        let Some(c) = self.current().filter(|c| !c.notes && !c.ai) else {
             return Vec::new();
         };
         vec![
@@ -1473,7 +1492,7 @@ impl Main {
                 row("mouse (off: the terminal selects text)", s.mouse),
                 row("show formatting", s.show_formatting),
             ],
-            _ => vec![
+            3 => vec![
                 row(
                     &format!(
                         "back up your identity{}",
@@ -1509,6 +1528,32 @@ impl Main {
                 ),
                 row("wipe everything from this device", false),
             ],
+            _ => {
+                let settings = self.engine.ai_settings();
+                let mut rows = Vec::new();
+                rows.push(row(
+                    "AI contact enabled",
+                    settings.as_ref().is_some_and(|s| s.enabled),
+                ));
+                rows.extend([
+                    row("custom endpoint", false),
+                    row("Ollama local: fills only the base URL", false),
+                    row("OpenRouter: fills only the base URL", false),
+                    row("Gemini: fills only the base URL", false),
+                ]);
+                if let Some(settings) = settings {
+                    rows.extend([
+                        row("replace API key", false),
+                        row("remove API key", settings.key_stored),
+                        row("clear memory", false),
+                        row("delete AI contact", false),
+                    ]);
+                    if self.engine.ai_in_flight() {
+                        rows.push(row("request running", true));
+                    }
+                }
+                rows
+            }
         }
     }
 
@@ -1546,6 +1591,49 @@ impl Main {
     }
 
     fn settings_act(&mut self, tab: usize, at: usize, s: &mut Settings) -> Option<Popup> {
+        if tab == 4 {
+            let configured = self.engine.ai_settings();
+            let base = match at {
+                1 => "",
+                2 => termchat_engine::ai::Preset::Ollama.base_url(),
+                3 => termchat_engine::ai::Preset::OpenRouter.base_url(),
+                4 => termchat_engine::ai::Preset::Gemini.base_url(),
+                _ => "",
+            };
+            match (at, configured) {
+                (0, Some(settings)) => {
+                    if let Err(e) = self.engine.set_ai_enabled(!settings.enabled) {
+                        self.status = e;
+                    }
+                }
+                (0, None) => return Some(Popup::Form(Form::ai("", ""))),
+                (1..=4, settings) => {
+                    let model = settings.map(|s| s.model).unwrap_or_default();
+                    return Some(Popup::Form(Form::ai(base, &model)));
+                }
+                (5, Some(_)) => return Some(Popup::Form(Form::new(Kind::AiKey))),
+                (6, Some(_)) => {
+                    if let Err(e) = self.engine.remove_ai_key() {
+                        self.status = e;
+                    }
+                }
+                (7, Some(_)) => {
+                    if let Err(e) = self.engine.clear_ai_memory() {
+                        self.status = e;
+                    } else {
+                        self.status =
+                            "AI memory cleared; the provider may keep what was already sent".into();
+                    }
+                }
+                (8, Some(_)) => {
+                    self.engine.delete_ai();
+                    self.selected = 0;
+                    self.status = "AI contact deleted".into();
+                }
+                _ => {}
+            }
+            return Some(Popup::Settings { tab, at });
+        }
         match (tab, at) {
             (3, 0) => return Some(Popup::Form(Form::new(Kind::Backup))),
             (3, 1) => return Some(Popup::Form(Form::new(Kind::Password))),
@@ -1637,6 +1725,14 @@ impl Main {
                 ('n', format!("ignore {nickname}")),
             ]),
             None => {}
+        }
+        if c.ai {
+            items.extend([
+                ('t', format!("disappearing: {}", timer_step(c.expires_in))),
+                ('v', format!("mute: {}", engine::mute_label(c.muted_until))),
+            ]);
+            items.extend(self.place_rows());
+            return items;
         }
         // ADR-046: Notes is no one to verify, introduce, block, report or delete.
         if c.notes {
@@ -1924,6 +2020,7 @@ impl Main {
                     let at = theme::index(&settings.theme);
                     Some(Popup::Settings { tab: 0, at })
                 }
+                Ok(Some('q')) => Some(Popup::Settings { tab: 4, at: 0 }),
                 Ok(Some('k')) => Some(pager(Doc::Keys)),
                 Ok(Some('p')) => Some(Popup::NewPoll(PollForm::default())),
                 Ok(Some('m')) => Some(pager(Doc::Manual)),
@@ -2197,35 +2294,49 @@ impl Main {
                     _ => Some(Popup::Introduce(to)),
                 }
             }
-            Popup::Forward { at, to } => {
+            Popup::Forward { at, to, confirm_ai } => {
                 let n = self.engine.data.people();
                 let last = (n + self.engine.data.groups.len()).saturating_sub(1);
                 match k.code {
                     KeyCode::Up => Some(Popup::Forward {
                         at,
                         to: to.saturating_sub(1),
+                        confirm_ai: false,
                     }),
                     KeyCode::Down => Some(Popup::Forward {
                         at,
                         to: (to + 1).min(last),
+                        confirm_ai: false,
                     }),
                     KeyCode::Enter => {
+                        let ai = to < n && self.engine.data.contacts[to].ai;
                         let msgs = self.messages();
                         let what = at.row(msgs).and_then(|n| msgs[n].forwardable());
-                        let sent = match (what, to.checked_sub(n)) {
-                            (None, _) => Err("the message is gone".to_string()),
-                            (Some(w), Some(g)) => self.engine.forward_group(g, w),
-                            (Some(w), None) => self.engine.forward(to, w),
-                        };
-                        self.status = match sent {
-                            Ok(()) => "forwarded".into(),
-                            Err(e) => e,
-                        };
-                        self.picked = None;
-                        None
+                        if ai && matches!(what, Some(data::Forward::File(..))) {
+                            self.status = "only text can go to the AI contact".into();
+                            None
+                        } else if ai && !confirm_ai {
+                            Some(Popup::Forward {
+                                at,
+                                to,
+                                confirm_ai: true,
+                            })
+                        } else {
+                            let sent = match (what, to.checked_sub(n)) {
+                                (None, _) => Err("the message is gone".to_string()),
+                                (Some(w), Some(g)) => self.engine.forward_group(g, w),
+                                (Some(w), None) => self.engine.forward(to, w),
+                            };
+                            self.status = match sent {
+                                Ok(()) => "forwarded".into(),
+                                Err(e) => e,
+                            };
+                            self.picked = None;
+                            None
+                        }
                     }
                     KeyCode::Esc => None,
-                    _ => Some(Popup::Forward { at, to }),
+                    _ => Some(Popup::Forward { at, to, confirm_ai }),
                 }
             }
             Popup::InviteToGroup(at) => {
@@ -2554,6 +2665,18 @@ impl Main {
                 }
                 let path = self.engine.save_file(i, m, &form::expand(&f.fields[0]))?;
                 Ok(format!("Saved to {}.", path.display()))
+            }
+            Kind::Ai => {
+                let index = self.engine.configure_ai(&f.fields[0], &f.fields[1])?;
+                if !f.fields[2].trim().is_empty() {
+                    self.engine.replace_ai_key(f.fields[2].to_string())?;
+                }
+                self.selected = index;
+                Ok("AI contact saved. It is not a person; text goes to the provider without end-to-end encryption.".into())
+            }
+            Kind::AiKey => {
+                self.engine.replace_ai_key(f.fields[0].to_string())?;
+                Ok("API key replaced.".into())
             }
             Kind::Setup | Kind::Restore | Kind::Wipe => Ok(String::new()),
         }

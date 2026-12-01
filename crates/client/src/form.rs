@@ -17,6 +17,8 @@ pub enum Kind {
     SendFile,
     SaveFile,
     Export,
+    Ai,
+    AiKey,
 }
 
 pub use termchat_engine::engine::{DEFAULT_ONION, DEFAULT_RELAY};
@@ -48,6 +50,8 @@ impl Kind {
             Self::SendFile => " send a file ",
             Self::SaveFile => " save a file ",
             Self::Export => " export this chat ",
+            Self::Ai => " AI contact ",
+            Self::AiKey => " AI API key ",
         }
     }
 
@@ -84,6 +88,12 @@ impl Kind {
             Self::SendFile => &[("File", false)],
             Self::SaveFile => &[("Save into folder, or type DISCARD", false)],
             Self::Export => &[("Save into folder", false)],
+            Self::Ai => &[
+                ("Base URL", false),
+                ("Model", false),
+                ("API key (optional)", true),
+            ],
+            Self::AiKey => &[("API key", true)],
         }
     }
 
@@ -116,6 +126,12 @@ impl Kind {
             Self::Wipe => {
                 "Erases keys, contacts and history from this device. No undo.\nWIPE deletes the account: contacts are told you left and the\nrelay deletes your queues. MOVED (restored on another device):\nerases only this device and tells nobody."
             }
+            Self::Ai => {
+                "AI is not a person. Everything you send here goes to the provider\nat the base URL, without termchat end-to-end encryption.\nHTTPS is required except on this device's localhost. Use a key\nwith the smallest spending limit the provider offers."
+            }
+            Self::AiKey => {
+                "The key is stored only inside the encrypted state on this device.\nIt is never shown whole again, never backed up and never synced."
+            }
         }
     }
 
@@ -125,7 +141,13 @@ impl Kind {
             Self::Setup => Some(4),
             Self::Backup if at >= 3 => Some(3),
             Self::Backup | Self::Duress | Self::Password => Some(1),
-            Self::Restore | Self::Wipe | Self::SendFile | Self::SaveFile | Self::Export => None,
+            Self::Restore
+            | Self::Wipe
+            | Self::SendFile
+            | Self::SaveFile
+            | Self::Export
+            | Self::Ai
+            | Self::AiKey => None,
         }
     }
 }
@@ -148,6 +170,13 @@ impl Form {
             error: String::new(),
             generated: None,
         }
+    }
+
+    pub fn ai(base_url: &str, model: &str) -> Self {
+        let mut form = Self::new(Kind::Ai);
+        form.fields[0] = base_url.into();
+        form.fields[1] = model.into();
+        form
     }
 
     pub fn on_key(&mut self, k: KeyEvent) -> Action {

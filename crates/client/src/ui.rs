@@ -54,7 +54,7 @@ Shift+Up     pick a message (or Ctrl+N): Enter answer, e edit, d delete,
              Space mark, x delete marked here;
              Esc back to typing
 Ctrl+P       menu: backup, password, duress, Tor, theme, mouse, wipe,
-             g new group
+             q AI settings, g new group
 In a group   Ctrl+R members (admin: a invite, x remove), Ctrl+T timer
              (admin), Ctrl+V mute, Ctrl+D leave; join from the admin's
              chat: Ctrl+Y
@@ -87,6 +87,27 @@ pub fn name(m: &Main, c: &Contact) -> String {
 }
 
 pub(crate) use crate::engine::{age, span};
+
+fn ai_notice(base_url: &str) -> (String, String) {
+    let first = "AI, not a person. No end-to-end encryption to the AI.".to_string();
+    let local = termchat_engine::Engine::validate_ai_endpoint(base_url)
+        .map(|e| e.loopback)
+        .unwrap_or(false);
+    let second = if local {
+        format!(
+            "Text sent here goes to the model server on this device at {base_url}. Check that the address really is local."
+        )
+    } else {
+        let provider = match base_url {
+            x if x == termchat_engine::ai::Preset::OpenRouter.base_url() => "OpenRouter",
+            x if x == termchat_engine::ai::Preset::Gemini.base_url() => "Gemini",
+            x if x == termchat_engine::ai::Preset::Ollama.base_url() => "Ollama",
+            _ => "the chosen provider",
+        };
+        format!("Text sent here goes to {provider} at {base_url}.")
+    };
+    (first, second)
+}
 
 /// Cuts `s` to `w` columns, with "…" if anything was cut.
 fn fit(s: &str, w: usize) -> String {
@@ -485,6 +506,7 @@ fn sidebar(f: &mut Frame, t: &Palette, h: &mut Hits, m: &Main, area: Rect) {
                 _ if c.left => ("-", t.overlay0),
                 _ if request => ("?", t.yellow),
                 _ if m.engine.needs_invite(c) => ("↻", t.peach),
+                _ if c.ai => ("AI", t.peach),
                 _ if c.unread > 0 => ("●", t.accent),
                 _ if c.notes => ("✎", t.teal),
                 _ if !c.verified => ("!", t.peach),
@@ -649,8 +671,9 @@ fn chat_pane(
         m.input.cursor_chars(),
     );
     let shown = typed.0.len().min(INPUT_ROWS);
+    let ai_head = m.current().is_some_and(|c| c.ai);
     let [head, history, input] = Layout::vertical([
-        Constraint::Length(1),
+        Constraint::Length(if ai_head { 3 } else { 1 }),
         Constraint::Min(1),
         Constraint::Length(u16::try_from(shown).unwrap_or(1) + 2),
     ])
@@ -774,6 +797,22 @@ fn chat_pane(
     };
     title.insert(0, Span::styled(head_name, bold));
     f.render_widget(Paragraph::new(Line::from(title)).style(bar), head);
+    if ai_head && head.height > 2 {
+        let where_to = m
+            .engine
+            .ai_settings()
+            .map(|s| s.base_url)
+            .unwrap_or_default();
+        let (first, second) = ai_notice(&where_to);
+        let style = Style::new().fg(t.peach);
+        for (n, text) in [first, second].into_iter().enumerate() {
+            let line = Rect::new(head.x, head.y + 1 + n as u16, head.width, 1);
+            f.render_widget(
+                Paragraph::new(Line::styled(format!(" {text}"), style)).style(bar),
+                line,
+            );
+        }
+    }
     if group.is_some_and(|g| !g.left) && head.width >= 24 {
         let button = Rect::new(head.right() - 10, head.y, 10, 1);
         f.render_widget(
@@ -1502,7 +1541,7 @@ fn settings_pane(
     tab: usize,
     at: usize,
 ) {
-    const W: usize = 58;
+    const W: usize = 72;
     let mut tabs = Vec::new();
     for (i, name) in TABS.iter().enumerate() {
         let style = match i == tab {
@@ -1516,6 +1555,25 @@ fn settings_pane(
         tabs.push(Span::raw(" "));
     }
     let mut lines = vec![Line::from(tabs), Line::from("")];
+    if tab == 4 {
+        if let Some(settings) = m.engine.ai_settings() {
+            let (first, second) = ai_notice(&settings.base_url);
+            lines.push(Line::styled(first, Style::new().fg(t.peach)));
+            lines.push(Line::styled(second, Style::new().fg(t.peach)));
+            lines.push(Line::from(format!("model: {}", settings.model)));
+            lines.push(Line::from(match settings.key_stored {
+                true => "API key: stored",
+                false => "API key: not stored",
+            }));
+        } else {
+            lines.push(Line::styled(
+                "AI is off. It is not a person and never uses end-to-end encryption.",
+                Style::new().fg(t.peach),
+            ));
+        }
+        lines.push(Line::from(""));
+    }
+    let row_base = lines.len();
     let rows = m.settings_rows(s, tab);
     for (i, (label, on)) in rows.iter().enumerate() {
         let here = i == at;
@@ -1538,7 +1596,7 @@ fn settings_pane(
         ("tab next", false, key(KeyCode::Tab)),
         ("esc close", false, key(KeyCode::Esc)),
     ];
-    let body = window(f, t, h, "settings", lines, &buttons, 62, false);
+    let body = window(f, t, h, "settings", lines, &buttons, 78, false);
     let mut x = body.x;
     for (i, name) in (0u8..).zip(TABS) {
         let w = u16::try_from(name.len() + 2).unwrap_or(0);
@@ -1547,7 +1605,7 @@ fn settings_pane(
         x += w + 1;
     }
     for (i, n) in (0u8..).zip(0..rows.len()) {
-        click_row(h, body, n + 2, key(KeyCode::F(ROW_KEY + i)));
+        click_row(h, body, row_base + n, key(KeyCode::F(ROW_KEY + i)));
     }
 }
 
@@ -2030,12 +2088,37 @@ fn popup_pane(
             let buttons = [("↵ introduce", true, key(KeyCode::Enter)), cancel];
             window(f, t, h, "introduce to", lines, &buttons, 56, false);
         }
-        Popup::Forward { to, .. } => {
-            let mut rows: Vec<(char, String)> = (0..m.engine.data.people())
-                .map(|i| ('·', name(m, &m.engine.data.contacts[i])))
+        Popup::Forward { to, confirm_ai, .. } => {
+            let people = m.engine.data.people();
+            let mut rows: Vec<(char, String)> = (0..people)
+                .map(|i| {
+                    let c = &m.engine.data.contacts[i];
+                    let mut label = name(m, c);
+                    if c.ai {
+                        label.push_str(" — sent to the model provider");
+                    }
+                    ('·', label)
+                })
                 .collect();
             rows.extend(m.engine.data.groups.iter().map(|g| ('#', clean(g.name()))));
-            let lines = menu_rows(t, &rows, *to, 52);
+            let mut lines = menu_rows(t, &rows, *to, 52);
+            if *confirm_ai {
+                let where_to = m
+                    .engine
+                    .ai_settings()
+                    .map(|s| s.base_url)
+                    .unwrap_or_default();
+                let (first, second) = ai_notice(&where_to);
+                lines.push(Line::from(""));
+                for text in [
+                    first,
+                    second,
+                    "A disappearing local copy is still plain text at the provider.".to_string(),
+                    "Press Enter again to send.".to_string(),
+                ] {
+                    lines.push(Line::from(Span::styled(text, Style::new().fg(t.peach))));
+                }
+            }
             let buttons = [("↵ forward", true, key(KeyCode::Enter)), cancel];
             window(f, t, h, "forward to", lines, &buttons, 56, false);
         }
@@ -2342,7 +2425,11 @@ fn popup_pane(
             window(f, t, h, "delete message", lines, &buttons, 64, true);
         }
         Popup::Delete => {
-            let lines = plain("Delete this contact and the chat?");
+            let ai = m.current().is_some_and(|c| c.ai);
+            let lines = plain(match ai {
+                true => "Delete the AI contact, its local history, settings and stored key?",
+                false => "Delete this contact and the chat?",
+            });
             let buttons = [
                 ("y delete", true, key(KeyCode::Char('y'))),
                 ("esc keep", false, esc),
