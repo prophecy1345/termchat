@@ -605,9 +605,10 @@ internal fun Bubble(msg: MessageView, rich: Boolean, act: (String) -> Unit, grou
                         PixelIcon("document", Tc.lime, 14.dp)
                         Text(msg.text, style = Tc.mono)
                     }
-                    formatted -> MarkdownText(msg.text, links = !picking)
+                    formatted && msg.poll == null -> MarkdownText(msg.text, links = !picking)
                     else -> Text(msg.text, style = Tc.mono)
                 }
+                msg.poll?.let { PollChoices(it, msg.mine, picking, act) }
             }
             DropdownMenu(menu, { menu = false }, containerColor = Tc.surface) {
                 val item = @Composable { label: String, what: String ->
@@ -635,7 +636,7 @@ internal fun Bubble(msg: MessageView, rich: Boolean, act: (String) -> Unit, grou
                 if (msg.forwardable) item("Forward", "forward")
                 if (msg.remindable && msg.id != null) item("Remind me", "remind")
                 if (rich && msg.pointable && msg.mine) {
-                    item("Edit", "edit")
+                    if (msg.poll == null) item("Edit", "edit")
                     item(if (group) "Delete for everyone" else if (star != null) "Delete" else "Delete for both", "delete")
                 }
                 if (msg.id != null) item("Select", "pick")

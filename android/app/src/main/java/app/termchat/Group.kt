@@ -48,6 +48,7 @@ fun Group(m: Model, index: UInt) {
     var unsend by remember(index) { mutableStateOf<MessageKey?>(null) }
     var forwarding by remember(index) { mutableStateOf<MessageKey?>(null) }
     var reminding by remember(index) { mutableStateOf<ULong?>(null) }
+    var voters by remember(g.id) { mutableStateOf<Pair<String, ULong>?>(null) }
     // Messages picked to delete on this device; `null`: not picking.
     var picked by remember(index) { mutableStateOf<Set<Picked>?>(null) }
     DisposableEffect(index) {
@@ -112,6 +113,19 @@ fun Group(m: Model, index: UInt) {
                         "copy" -> copySensitive(context, msg.text)
                         "forward" -> forwarding = key
                         "remind" -> reminding = msg.id
+                        "voters" -> {
+                            val poll = msg.poll
+                            val id = msg.id
+                            if (poll != null && id != null) voters = poll.author to id
+                        }
+                        "close-poll" -> {
+                            val poll = msg.poll
+                            val id = msg.id
+                            if (poll != null && id != null) {
+                                runCatching { a.closePoll(g.id, poll.author, id) }.onFailure(fail)
+                                m.changed()
+                            }
+                        }
                         "pick" -> msg.id?.let { id ->
                             val p = Picked(id, msg.mine)
                             val now = picked.orEmpty()
@@ -119,8 +133,14 @@ fun Group(m: Model, index: UInt) {
                             picked = (if (p in now) now - p else now + p).ifEmpty { null }
                         }
                         else -> {
-                            val r = what.toUByte()
-                            runCatching { a.reactGroup(index, at, if (msg.myReaction == r) null else r) }.onFailure(fail)
+                            val choice = what.removePrefix("vote:").toUByteOrNull()
+                            val poll = msg.poll
+                            val id = msg.id
+                            if (choice != null && what.startsWith("vote:") && poll != null && id != null) {
+                                runCatching { a.togglePollOption(g.id, poll.author, id, choice) }.onFailure(fail)
+                            } else if (choice != null && !what.startsWith("vote:")) {
+                                runCatching { a.reactGroup(index, at, if (msg.myReaction == choice) null else choice) }.onFailure(fail)
+                            }
                             m.changed()
                         }
                     }
@@ -191,6 +211,9 @@ fun Group(m: Model, index: UInt) {
     }
     when (val d = dialog) {
         null -> {}
+        "new-poll" -> NewPoll({ dialog = null }) { question, options, multi ->
+            runCatching { a.poll(g.id, question, options, multi) }.onSuccess { m.changed() }
+        }
         "members" -> Members(m, g, { dialog = it }) { dialog = null }
         "invite" -> InviteToGroup(m, g) { dialog = null }
         "export" -> ExportChat(m, app.termchat.engine.Place.Group(index)) { dialog = null }
@@ -230,6 +253,10 @@ fun Group(m: Model, index: UInt) {
             }
         }
     }
+    voters?.let { (author, id) ->
+        val poll = messages.firstOrNull { it.id == id && it.poll?.author == author }?.poll
+        PollVoters(poll) { voters = null }
+    }
     forwarding?.let { at -> ForwardTo(m, app.termchat.engine.Place.Group(index), at) { forwarding = null } }
     reminding?.let { id -> RemindIn(m, app.termchat.engine.Place.Group(index), id) { reminding = null } }
     unsend?.let { at ->
@@ -268,6 +295,7 @@ private fun GroupHeader(m: Model, g: GroupView, ask: (String) -> Unit) {
                     DropdownMenuItem({ Text(label, style = Tc.mono) }, { menu = false; go() })
                 }
                 item("Members") { ask("members") }
+                if (!g.left) item("New poll") { ask("new-poll") }
                 item("Export") { ask("export") }
                 item("Clear history") { ask("clear") }
                 if (g.admin) item("Invite") { ask("invite") }
