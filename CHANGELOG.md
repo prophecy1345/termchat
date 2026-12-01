@@ -3,6 +3,12 @@
 Shown inside termchat.app: Ctrl+P, n in the terminal, Settings → What's new in
 the desktop app.
 
+## Unreleased
+
+- Private groups can create encrypted polls with up to ten options in the
+  terminal, desktop app and Android. Choose one or several answers, see the
+  tally and open **Voters** to see who chose each option (ADR-057).
+
 ## 0.50.0
 
 - Tor: one person can no longer stop everyone else over Tor from making

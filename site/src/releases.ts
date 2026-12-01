@@ -36,6 +36,7 @@ export function releases(): Promise<Release[]> {
       const m = part.match(/^<h2[^>]*>([^<]+)<\/h2>/);
       if (!m) return [];
       const version = m[1].trim();
+      if (!/^\d+\.\d+\.\d+$/.test(version)) return [];
       return [{ version, html: part.slice(m[0].length).trim(), date: when[version] }];
     });
   })();

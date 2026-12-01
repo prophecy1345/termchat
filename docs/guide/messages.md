@@ -54,6 +54,16 @@ How:
 
 A contact on 0.8 or older cannot read these. Until their app says it can, yours sends them plain messages and offers no answers or reactions in that chat ("their app is older"). When you first update, contacts still on 0.8 see one "could not be decrypted" line and one "1 message lost": nothing is lost in fact.
 
+## Group polls
+
+Open **New poll** in a private group, enter a question and two to ten options, and turn on **Multiple answers** to allow more than one choice. The question and options are fixed once the poll is sent.
+
+- **Terminal:** **New poll** in the group header or **Ctrl+P**, **p**. **Tab** moves between fields, **Ctrl+A** adds an option, and **Ctrl+T** toggles multiple answers. Click **Open poll**, or pick the message with **Shift+↑** and press **v**. Click an option or press **1** to **9** or **0** for the tenth.
+- **Desktop:** choose **New poll** in the group header, then click an option in the poll to vote.
+- **Android:** open the group menu and tap **New poll**, then tap an option in the poll to vote.
+
+Choose a selected option again to withdraw it. Each bar shows the share of voters who chose that option. Group members can open **Voters** to see who chose each option. Only the author can **Close poll**. The group's disappearing timer removes the poll and its votes together. A member using an older client will miss the poll without an alert to the author.
+
 ## Send later
 
 Write a message now and let it go later: in 10 minutes, 1, 3 or 8 hours, or a day. On Android long-press **Send**; in the desktop app right-click **SEND**; in the terminal type the message, then **Ctrl+P**, **u** and a number. What waits is listed over the field (on Android and the desktop) or in the same **Ctrl+P**, **u** window (terminal), where you can cancel it.
