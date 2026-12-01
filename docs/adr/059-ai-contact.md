@@ -249,6 +249,45 @@ If option C is revisited, reuse `deploy/ai-bot/termchat-ai-bot` rather than movi
 
 No relay operator should run models, inspect prompts, or offer a shared bot as a termchat feature.
 
+## Amendment 1: several AI contacts and editing
+
+Status: **awaiting owner approval**. This amendment changes only the local data model and platform UI of the accepted design. It does not change the wire protocol, relay behavior, end-to-end encryption, provider request format, memory limits, or the rule that only explicitly entered or explicitly forwarded text leaves the device.
+
+### Why the first shape is insufficient
+
+Live use showed two problems. First, the settings form is a creation form, not an editing form: choosing a preset opens that preset's address rather than the current one, and “Custom endpoint” opens an empty address. A user cannot correct only the model or only the address. Second, one global `data.ai` and one constant pseudo-key allow only one AI contact, while a user may reasonably want a remote provider and a local server at the same time.
+
+### Proposed local model
+
+- At most **8 AI contacts** per device. The limit keeps the contact list understandable and bounds local/provider state; it is not a protocol limit.
+- Each AI contact has its own display name, base URL, model, optional provider key, memory cutoff, enabled state, local history, and request queue. The default name comes from the chosen endpoint or preset, such as “Ollama” or a user-meaningful provider/model label; the user can rename it like other local contacts.
+- Each AI contact receives its own persistent random pseudo-key and keeps `ai=true`. The current single constant pseudo-key is not reused for new contacts. A pseudo-key is still never a valid person identity, never receives a safety number, never joins a group, never has a relay queue, and never goes on the wire. Every existing `c.ai` branch must apply to each entry, not merely to the first or to one constant key.
+- The existing single `data.ai` migrates into the first list entry with its contact, local history, endpoint, model, memory cutoff, enabled state, and stored provider key intact. If that contact still uses the legacy constant pseudo-key, migration replaces only that local pseudo-key with a persistent random one; the provider key and history stay untouched. Old state files must open through serde defaults. A migration test must prove that neither the provider key nor the history is lost.
+- AI settings list the contacts and act per contact: enable/disable, edit, replace/remove key, clear memory, and delete. There is no global enable switch that silently affects several providers.
+
+### Editing and creation
+
+- **Edit** opens a form filled with that contact's current base URL and model. Saving edits those fields without touching the stored provider key. The key is still never shown; the form says only whether one is stored, and replacement/removal stays a separate explicit action.
+- Validation of an edited endpoint is unchanged. If validation fails, the previous working configuration remains intact.
+- Presets are creation aids only. They fill only a new contact's base URL and never overwrite an existing contact. They still never choose a model.
+- **Add AI contact** is available in AI settings and beside ordinary contact creation where the platform already has an Add menu. Buttons and menu items remain action labels without ellipses.
+
+### Deletion, backup, forwarding, and warnings
+
+- Deletion, memory clearing, and enable/disable are per contact. Deleting one removes only that pseudo-contact, its local history, settings, stored key, and pending local requests; every other AI contact is untouched.
+- Backup behavior is unchanged but repeated per contact: every provider key is stripped, while non-secret endpoint/model settings may remain. AI histories are conversation contents and are not backed up.
+- Forwarding remains text-only and requires a destination-specific confirmation. The confirmation names the exact AI contact and host. A disappearing local copy is still plaintext at that contact's provider.
+- The persistent warning remains one line in the places adopted after live review: `AI · NOT END-TO-END ENCRYPTED · <host>`. It names the host of the open contact and is not duplicated above the composer. No separate `AI` mark returns to the chat list.
+
+### Required tests if approved
+
+- migration of an old state file with exactly one AI contact;
+- two contacts use their own endpoints, keys, memory cutoffs, histories, and queues, and neither reads the other's history;
+- editing changes base URL/model without changing or exposing the stored key;
+- deleting one contact leaves the other contact, key, settings, and history intact;
+- the eighth contact is accepted and the ninth refused;
+- every UI action forbidden for AI contacts remains forbidden for each pseudo-key, not only for the original constant.
+
 ## Honest limits
 
 - A remote AI contact is not private against the model provider. The provider receives plaintext content and enough metadata to operate billing and abuse prevention.
