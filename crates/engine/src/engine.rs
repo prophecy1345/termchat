@@ -1546,6 +1546,7 @@ impl Engine {
             expires_at: None,
             status: Status::System,
             file: None,
+            poll: None,
             unfetched: false,
             ..Default::default()
         });
@@ -1905,6 +1906,9 @@ impl Engine {
                 live.subscribing.clear();
                 if who == self.me() {
                     self.connected = false;
+                }
+                if let Some(g) = self.group_of_link(&link) {
+                    self.data.groups[g].poll_outbox_id = None;
                 }
             }
             Event::Frame(frame) => self.on_frame(&link, frame, observe),
@@ -2531,6 +2535,7 @@ impl Engine {
                         expires_at: None,
                         status: Status::Received,
                         file: None,
+                        poll: None,
                         unfetched: true,
                         ..Default::default()
                     }),
@@ -2549,6 +2554,7 @@ impl Engine {
                     expires_at: expires_in.map(|s| at + u64::from(s)),
                     status: Status::Received,
                     file: None,
+                    poll: None,
                     unfetched: true,
                     ..Default::default()
                 });
@@ -2793,6 +2799,7 @@ impl Engine {
                     expires_at: expires_in.map(|s| at + u64::from(s)),
                     status: Status::Received,
                     file: None,
+                    poll: None,
                     unfetched: true,
                     id: Some(id),
                     // Seen from us: their `theirs` is ours.
@@ -2965,6 +2972,7 @@ impl Engine {
             c.messages.retain(|m| m.expires_at.is_none_or(|e| e > t));
             changed |= c.messages.len() != before;
         }
+        let own = self.identity_key();
         for g in &mut self.data.groups {
             let before = g.messages.len();
             g.messages.retain(|m| m.expires_at.is_none_or(|e| e > t));
@@ -2972,6 +2980,7 @@ impl Engine {
             if g.messages.len() != before {
                 let ids: BTreeSet<u64> = g.messages.iter().filter_map(|m| m.id).collect();
                 g.reactions.retain(|(id, _, _)| ids.contains(id));
+                g.prune_poll_outbox(own, t);
                 changed = true;
             }
         }
@@ -3003,6 +3012,7 @@ impl Engine {
             expires_at: None,
             status: Status::System,
             file: None,
+            poll: None,
             unfetched: false,
             ..Default::default()
         });
@@ -3284,6 +3294,7 @@ impl Engine {
             expires_at: expires_in.map(|s| at + u64::from(s)),
             status: Status::Queued,
             file: None,
+            poll: None,
             id: Some(id),
             reply_to,
             ..Default::default()
@@ -3531,20 +3542,24 @@ impl Engine {
 
     /// As `delete_here`, for group `g`, with their reactions.
     pub fn delete_group_here(&mut self, g: usize, rows: &[usize]) -> Result<usize, String> {
+        let own = self.identity_key();
         let group = self.data.groups.get_mut(g).ok_or("no such group")?;
         let n = drop_rows(&mut group.messages, rows);
         let kept: Vec<u64> = group.messages.iter().filter_map(|m| m.id).collect();
         group.reactions.retain(|(id, _, _)| kept.contains(id));
+        group.prune_poll_outbox(own, now());
         self.persist();
         Ok(n)
     }
 
     /// As `clear_chat`, for group `g`, with its reactions.
     pub fn clear_group_history(&mut self, g: usize) -> Result<(), String> {
+        let own = self.identity_key();
         let group = self.data.groups.get_mut(g).ok_or("no such group")?;
         group.messages.retain(on_its_way);
         let kept: Vec<u64> = group.messages.iter().filter_map(|m| m.id).collect();
         group.reactions.retain(|(id, _, _)| kept.contains(id));
+        group.prune_poll_outbox(own, now());
         group.unread = 0;
         self.persist();
         Ok(())
@@ -4339,6 +4354,7 @@ pub(crate) fn show_missed_in(messages: &mut Vec<Msg>, shown: &mut u64, missed: u
             expires_at: None,
             status: Status::System,
             file: None,
+            poll: None,
             unfetched: false,
             ..Default::default()
         });
@@ -4716,6 +4732,108 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn group_polls_keep_only_authenticated_valid_votes_and_wipe_with_the_message() {
+        use proto::{Ref, Roster, RosterMember};
+
+        let (mut e, dir) = offline("group-polls");
+        let g = e.create_group("trip").unwrap();
+        let (author, voter, stranger) = ([7; 32], [8; 32], [9; 32]);
+        let group = &mut e.data.groups[g];
+        group.roster = Some(Roster {
+            group: group.id,
+            admin: author,
+            no: 1,
+            name: "trip".into(),
+            members: [author, voter]
+                .into_iter()
+                .map(|who| RosterMember {
+                    ed25519: who,
+                    curve25519: [0; 32],
+                    nickname: "member".into(),
+                    reader: [0; 16],
+                })
+                .collect(),
+            expires_in: None,
+            signature: [0; 64],
+        });
+        let candidate = |id, expires_in| Body::Poll {
+            id,
+            sent_at: 0,
+            expires_in,
+            question: "Which day?".into(),
+            options: vec!["Today".into(), "Tomorrow".into()],
+            multi: false,
+        };
+        let vote_for = |id, seq, choices| Body::Vote {
+            target: Ref { id, theirs: true },
+            author,
+            choices,
+            seq,
+        };
+        let vote = |seq, choices| vote_for(1, seq, choices);
+        e.group_body(g, voter, vote(50, vec![0]));
+        e.group_body(g, voter, Body::PollClose { id: 1 });
+        e.group_body(g, author, candidate(1, None));
+        assert_eq!(e.group_poll(g, 0).unwrap().voters, 0);
+        e.group_body(g, stranger, vote(50, vec![0]));
+        e.group_body(g, voter, vote(50, vec![2]));
+        e.group_body(g, voter, vote(50, vec![0, 1]));
+        assert_eq!(e.group_poll(g, 0).unwrap().voters, 0);
+        e.group_body(g, voter, vote(1, vec![0]));
+        assert_eq!(e.group_poll(g, 0).unwrap().options[0].voters.len(), 1);
+        e.group_body(g, voter, vote(2, vec![1]));
+        e.group_body(g, voter, vote(1, vec![0]));
+        assert_eq!(e.group_poll(g, 0).unwrap().options[1].voters.len(), 1);
+        e.group_body(g, voter, vote(3, vec![]));
+        e.group_body(g, voter, vote(2, vec![1]));
+        assert_eq!(e.group_poll(g, 0).unwrap().voters, 0);
+        e.group_body(g, voter, Body::PollClose { id: 1 });
+        assert!(!e.group_poll(g, 0).unwrap().closed);
+        e.group_body(g, voter, vote(4, vec![0]));
+        e.group_body(g, author, Body::PollClose { id: 1 });
+        e.group_body(g, voter, vote(5, vec![]));
+        let closed = e.group_poll(g, 0).unwrap();
+        assert!(closed.closed);
+        assert_eq!(closed.voters, 1);
+        e.group_body(
+            g,
+            author,
+            Body::Edit {
+                id: 1,
+                text: "replacement".into(),
+            },
+        );
+        assert_eq!(e.data.groups[g].messages[0].text, "Which day?");
+
+        // The serialized history includes the closed poll and winning ballot.
+        let saved = serde_json::to_string(&e.data.groups[g]).unwrap();
+        let restored: data::Group = serde_json::from_str(&saved).unwrap();
+        assert_eq!(
+            restored.messages[0].poll.as_ref().unwrap().ballots[0].seq,
+            4
+        );
+        let older: Msg = serde_json::from_str(
+            r#"{"mine":false,"text":"x","at":1,"expires_at":null,"status":"Received"}"#,
+        )
+        .unwrap();
+        assert!(older.poll.is_none());
+
+        e.group_body(g, author, Body::Delete { id: 1 });
+        assert!(e.group_poll(g, 0).is_none());
+        assert!(e.data.groups[g].messages[0].deleted);
+        assert!(e.data.groups[g].messages[0].text.is_empty());
+        e.group_body(g, author, candidate(2, Some(60)));
+        e.group_body(g, voter, vote_for(2, 1, vec![1]));
+        assert_eq!(e.group_poll(g, 1).unwrap().voters, 1);
+        let expiring = &mut e.data.groups[g].messages[1];
+        assert_eq!(expiring.expires_at, Some(expiring.at + 60));
+        expiring.expires_at = Some(now());
+        e.expire();
+        assert_eq!(e.data.groups[g].messages.len(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
     async fn group_script_requires_the_exact_ack_and_saves_before_handoff() {
         use data::Msg;
 
@@ -4798,6 +4916,7 @@ mod tests {
             id: Some(1),
             status: Status::Received,
             file: None,
+            poll: None,
             group_unfetched: true,
             ..Msg::default()
         };
@@ -5233,6 +5352,7 @@ mod tests {
             expires_at: None,
             status: Status::Received,
             file: None,
+            poll: None,
             unfetched,
             ..Default::default()
         };

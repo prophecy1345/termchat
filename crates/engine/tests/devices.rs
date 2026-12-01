@@ -597,6 +597,53 @@ async fn every_device_of_a_member_reads_and_writes_in_the_group() {
             && in_group(&e[1], "and from her phone", true, None)
     })
     .await;
+
+    let id = e[1]
+        .poll(
+            0,
+            "Which day?",
+            vec!["Today".into(), "Tomorrow".into()],
+            false,
+        )
+        .unwrap();
+    let row = |e: &Engine| {
+        e.data.groups[0]
+            .messages
+            .iter()
+            .position(|m| m.id == Some(id))
+    };
+    pump(&mut e, |e| {
+        e.iter().all(|e| {
+            row(e)
+                .and_then(|n| e.group_poll(0, n))
+                .is_some_and(|p| p.active)
+        })
+    })
+    .await;
+    let (phone, laptop, bob) = (
+        row(&e[0]).unwrap(),
+        row(&e[1]).unwrap(),
+        row(&e[2]).unwrap(),
+    );
+    assert!(e[0].data.groups[0].messages[phone].mine);
+    assert!(e[2].close_poll(g, bob).is_err());
+    e[0].vote(0, phone, vec![1]).unwrap();
+    pump(&mut e, |e| {
+        e[1].group_poll(0, laptop).unwrap().options[1].selected
+            && e[2].group_poll(g, bob).unwrap().options[1].voters.len() == 1
+    })
+    .await;
+    e[0].close_poll(0, phone).unwrap();
+    pump(&mut e, |e| {
+        e[1].group_poll(0, laptop).unwrap().closed && e[2].group_poll(g, bob).unwrap().closed
+    })
+    .await;
+    e[1].delete_group_message(0, laptop).unwrap();
+    pump(&mut e, |e| {
+        e[0].data.groups[0].messages[phone].deleted && e[2].data.groups[g].messages[bob].deleted
+    })
+    .await;
+    assert!(e[0].group_poll(0, phone).is_none() && e[2].group_poll(g, bob).is_none());
     std::fs::remove_dir_all(&dir).unwrap();
 }
 

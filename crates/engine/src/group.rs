@@ -3,7 +3,9 @@
 //! A child of `engine`, for its private state.
 
 use super::*;
-use crate::data::{FileMsg, Group, GroupInvite, GroupMoving, Unconfirmed};
+use crate::data::{
+    Ballot, FileMsg, Group, GroupInvite, GroupMoving, Poll, PollOption, PollView, Unconfirmed,
+};
 use std::sync::atomic::Ordering;
 use termchat_core::check_admin_change;
 use termchat_core::proto::{
@@ -31,6 +33,12 @@ const FULL: &str = "a group holds at most 32 devices, linked ones included";
 const CUT_OFF: &str = "the relay no longer knows your place in this group: an admin may have cut you off; ask the main admin";
 const GROUP_SAVE_FAILED: &str = "could not save the group message before sending";
 const GROUP_ENCRYPT_FAILED: &str = "could not encrypt the group message";
+
+fn poll_open(msg: &Msg, at: u64) -> bool {
+    msg.poll.as_ref().is_some_and(|poll| !poll.closed)
+        && matches!(msg.status, Status::Sent | Status::Received)
+        && msg.expires_at.is_none_or(|expiry| at < expiry)
+}
 
 #[derive(Debug)]
 pub enum GroupScriptError {
@@ -91,6 +99,7 @@ impl Engine {
 
     pub(super) fn stop_group_writes(&mut self, g: usize, leaving: bool) {
         let group = &mut self.data.groups[g];
+        group.poll_outbox_id = None;
         if let Some(session) = self.group_writes.remove(&group.id) {
             session.store(false, Ordering::Release);
         }
@@ -607,10 +616,32 @@ impl Engine {
         text: &str,
         reply_to: Option<Ref>,
     ) -> Result<u64, GroupScriptError> {
-        use GroupScriptError::{Refused, State};
         if text.len() > proto::MAX_TEXT_BYTES {
-            return Err(Refused("message too long".into()));
+            return Err(GroupScriptError::Refused("message too long".into()));
         }
+        self.queue_group_message(g, text, reply_to, None)
+    }
+
+    pub fn poll(
+        &mut self,
+        g: usize,
+        question: &str,
+        options: Vec<String>,
+        multi: bool,
+    ) -> Result<u64, String> {
+        proto::check_poll(question, &options).map_err(|e| e.to_string())?;
+        self.queue_group_message(g, question, None, Some(Poll::new(options, multi, None)))
+            .map_err(GroupScriptError::message)
+    }
+
+    fn queue_group_message(
+        &mut self,
+        g: usize,
+        text: &str,
+        reply_to: Option<Ref>,
+        mut poll: Option<Poll>,
+    ) -> Result<u64, GroupScriptError> {
+        use GroupScriptError::{Refused, State};
         let group = self
             .data
             .groups
@@ -625,6 +656,10 @@ impl Engine {
         }
         let at = now();
         let expires_in = group.timer();
+        if let Some(poll) = &mut poll {
+            poll.expires_in = expires_in;
+        }
+        let group_local = poll.is_none();
         self.data.groups[g].messages.push(Msg {
             mine: true,
             text: text.to_string(),
@@ -632,9 +667,10 @@ impl Engine {
             expires_at: expires_in.map(|s| at + u64::from(s)),
             status: Status::Queued,
             file: None,
+            poll,
             id: Some(id),
             reply_to,
-            group_local: true,
+            group_local,
             ..Default::default()
         });
         if !self.persist() {
@@ -644,6 +680,138 @@ impl Engine {
         }
         self.flush_group(g);
         Ok(id)
+    }
+
+    pub fn group_poll(&self, g: usize, m: usize) -> Option<PollView> {
+        let group = self.data.groups.get(g)?;
+        let msg = group.messages.get(m)?;
+        let poll = msg.poll.as_ref()?;
+        let own = self.identity_key();
+        let mut options: Vec<_> = poll
+            .options
+            .iter()
+            .map(|text| PollOption {
+                text: clean_text(text),
+                voters: Vec::new(),
+                selected: false,
+            })
+            .collect();
+        let mut voters = 0;
+        for ballot in &poll.ballots {
+            if ballot.choices.is_empty() {
+                continue;
+            }
+            voters += 1;
+            let name = clean(group.name_of(&ballot.member).unwrap_or("someone"));
+            for choice in &ballot.choices {
+                if let Some(option) = options.get_mut(usize::from(*choice)) {
+                    option.voters.push(name.clone());
+                    option.selected |= ballot.member == own;
+                }
+            }
+        }
+        Some(PollView {
+            options,
+            voters,
+            multi: poll.multi,
+            closed: poll.closed,
+            active: self.group_locally_joined(g) && poll_open(msg, now()),
+        })
+    }
+
+    pub fn toggle_poll_option(&mut self, g: usize, m: usize, choice: u8) -> Result<(), String> {
+        let group = self.data.groups.get(g).ok_or("no such group")?;
+        let poll = group
+            .messages
+            .get(m)
+            .and_then(|msg| msg.poll.as_ref())
+            .ok_or("no such poll")?;
+        let own = self.identity_key();
+        let mut choices = poll
+            .ballots
+            .iter()
+            .find(|b| b.member == own)
+            .map_or_else(Vec::new, |b| b.choices.clone());
+        if let Some(i) = choices.iter().position(|&x| x == choice) {
+            choices.remove(i);
+        } else {
+            if !poll.multi {
+                choices.clear();
+            }
+            choices.push(choice);
+        }
+        self.vote(g, m, choices)
+    }
+
+    pub fn vote(&mut self, g: usize, m: usize, choices: Vec<u8>) -> Result<(), String> {
+        let target = self.group_target(g, m)?;
+        let own = self.identity_key();
+        let msg = &self.data.groups[g].messages[m];
+        if !self.group_locally_joined(g) || !poll_open(msg, now()) {
+            return Err("this poll is closed or not yet sent".into());
+        }
+        let mut poll = msg.poll.clone().ok_or("no such poll")?;
+        let seq = poll
+            .ballots
+            .iter()
+            .find(|b| b.member == own)
+            .map_or(0, |b| b.seq)
+            .checked_add(1)
+            .ok_or("vote number exhausted")?;
+        poll.set_ballot(Ballot {
+            member: own,
+            device: self.me(),
+            seq,
+            choices: choices.clone(),
+        })
+        .map_err(|e| e.to_string())?;
+        let author = msg.author.unwrap_or(own);
+        self.queue_poll_update(
+            g,
+            m,
+            poll,
+            Body::Vote {
+                target,
+                author,
+                choices,
+                seq,
+            },
+        )
+    }
+
+    pub fn close_poll(&mut self, g: usize, m: usize) -> Result<(), String> {
+        let target = self.group_target(g, m)?;
+        let msg = &self.data.groups[g].messages[m];
+        if !msg.mine {
+            return Err("only the author can close this poll".into());
+        }
+        if !self.group_locally_joined(g) || !poll_open(msg, now()) {
+            return Err("this poll is closed or not yet sent".into());
+        }
+        let mut poll = msg.poll.clone().ok_or("no such poll")?;
+        poll.closed = true;
+        self.queue_poll_update(g, m, poll, Body::PollClose { id: target.id })
+    }
+
+    fn queue_poll_update(
+        &mut self,
+        g: usize,
+        m: usize,
+        poll: Poll,
+        update: Body,
+    ) -> Result<(), String> {
+        let group = &mut self.data.groups[g];
+        let previous = group.messages[m].poll.replace(poll);
+        group.outbox.push(update);
+        if !self.persist() {
+            let group = &mut self.data.groups[g];
+            group.messages[m].poll = previous;
+            group.outbox.pop();
+            self.persist();
+            return Err(GROUP_SAVE_FAILED.into());
+        }
+        self.flush_group(g);
+        Ok(())
     }
 
     /// A document of up to 1 MiB into group `g` (ADR-027 amendment): sent in
@@ -821,6 +989,9 @@ impl Engine {
         }
         let target = self.group_target(g, m)?;
         let msg = &mut self.data.groups[g].messages[m];
+        if msg.poll.is_some() {
+            return Err("a poll cannot be edited".into());
+        }
         if !msg.mine {
             return Err("only your own messages can be changed".into());
         }
@@ -841,6 +1012,7 @@ impl Engine {
     /// Deletes our message `m` of group `g` for everyone.
     pub fn delete_group_message(&mut self, g: usize, m: usize) -> Result<(), String> {
         let target = self.group_target(g, m)?;
+        let own = self.identity_key();
         let messages = &mut self.data.groups[g].messages;
         if !messages[m].mine {
             return Err("only your own messages can be changed".into());
@@ -854,6 +1026,7 @@ impl Engine {
                 group.outbox.push(Body::Delete { id: target.id });
             }
         }
+        self.data.groups[g].prune_poll_outbox(own, now());
         self.persist();
         self.flush_group(g);
         Ok(())
@@ -1072,10 +1245,18 @@ impl Engine {
                 self.data.groups[g].messages[m].status = Status::Queued;
             }
         }
-        // Edits, deletes and reactions, in the order they were made.
+        let own = self.identity_key();
+        self.data.groups[g].prune_poll_outbox(own, now());
+        // Edits, deletes, reactions and poll updates, in the order they were made.
         while self.group_link_up(g)
             && let Some(body) = self.data.groups[g].outbox.first().cloned()
         {
+            if matches!(body, Body::Vote { .. } | Body::PollClose { .. }) {
+                if self.data.groups[g].poll_outbox_id.is_none() {
+                    self.data.groups[g].poll_outbox_id = self.send_group_body(g, body);
+                }
+                break;
+            }
             self.send_group_body(g, body);
             self.data.groups[g].outbox.remove(0);
         }
@@ -1463,24 +1644,43 @@ impl Engine {
             }
             ServerFrame::Accepted { client_id } => {
                 let at = Instant::now();
-                for m in &mut self.data.groups[g].messages {
+                let group = &mut self.data.groups[g];
+                let poll_sent = group.poll_outbox_id == Some(client_id);
+                if poll_sent {
+                    group.poll_outbox_id = None;
+                    group.outbox.remove(0);
+                }
+                for m in &mut group.messages {
                     if m.status == Status::Sending(client_id) {
                         m.status = Status::Sent;
                         m.group_accepted_at = Some(at);
                     }
                 }
-                self.persist();
+                if self.persist() && poll_sent {
+                    self.flush_group(g);
+                }
             }
             ServerFrame::Error {
                 client_id: Some(client_id),
                 code,
             } => {
-                for m in &mut self.data.groups[g].messages {
+                let group = &mut self.data.groups[g];
+                let poll_refused = group.poll_outbox_id == Some(client_id);
+                if poll_refused {
+                    group.poll_outbox_id = None;
+                    group.outbox.remove(0);
+                }
+                for m in &mut group.messages {
                     if m.status == Status::Sending(client_id) {
                         m.status = Status::Failed(why(code));
                     }
                 }
-                self.persist();
+                if poll_refused {
+                    self.note(format!("could not send poll update: {}", why(code)));
+                }
+                if self.persist() && poll_refused {
+                    self.flush_group(g);
+                }
             }
             ServerFrame::Error {
                 client_id: None,
@@ -1635,7 +1835,7 @@ impl Engine {
     }
 
     /// What a member wrote in group `g`.
-    fn group_body(&mut self, g: usize, device: Ed25519Key, body: Body) {
+    pub(super) fn group_body(&mut self, g: usize, device: Ed25519Key, body: Body) {
         if device == self.me() {
             if let Body::GroupRoster { roster } = &body {
                 self.roster_echo(g, roster);
@@ -1650,11 +1850,12 @@ impl Engine {
             return;
         };
         self.seen_on_new_queue(g, &device);
-        let mine = sender == self.identity_key();
+        let own = self.identity_key();
+        let mine = sender == own;
         // The admin's roster and device lists still count from our primary.
         let change = matches!(
             body,
-            Body::Edit { .. } | Body::Delete { .. } | Body::React { .. } | Body::GroupLeave { .. }
+            Body::Edit { .. } | Body::React { .. } | Body::GroupLeave { .. }
         );
         if mine && change {
             // shortcut: edits, deletes and reactions from our other devices
@@ -1685,6 +1886,7 @@ impl Engine {
                     expires_at: expires_in.map(|s| at + u64::from(s)),
                     status: if mine { Status::Sent } else { Status::Received },
                     file: None,
+                    poll: None,
                     author: (!mine).then_some(sender),
                     id: Some(id),
                     reply_to,
@@ -1700,6 +1902,81 @@ impl Engine {
                 }
                 let id = group.id;
                 self.happened.push(Happened::GroupAlert { group: id });
+            }
+            Body::Poll {
+                id,
+                expires_in,
+                question,
+                options,
+                multi,
+                ..
+            } => {
+                let at = now();
+                let group = &mut self.data.groups[g];
+                if group
+                    .messages
+                    .iter()
+                    .any(|m| m.id == Some(id) && (m.author == Some(sender) || (m.mine && mine)))
+                {
+                    return;
+                }
+                group.messages.push(Msg {
+                    mine,
+                    text: question,
+                    at,
+                    expires_at: expires_in.map(|s| at + u64::from(s)),
+                    status: if mine { Status::Sent } else { Status::Received },
+                    file: None,
+                    author: (!mine).then_some(sender),
+                    id: Some(id),
+                    poll: Some(Poll::new(options, multi, expires_in)),
+                    ..Default::default()
+                });
+                if !mine {
+                    if self.open_group != Some(group.id) {
+                        group.unread += 1;
+                    }
+                    if !muted(group.muted_until) {
+                        self.happened.push(Happened::GroupAlert { group: group.id });
+                    }
+                }
+            }
+            Body::Vote {
+                target,
+                author,
+                choices,
+                seq,
+            } => {
+                if target.theirs != (author != sender) {
+                    return;
+                }
+                let group = &mut self.data.groups[g];
+                let Some(row) = group.poll_row(author, target.id, own, now()) else {
+                    return;
+                };
+                let Some(poll) = group.messages[row].poll.as_mut() else {
+                    return;
+                };
+                let notify =
+                    author == own && !mine && !choices.is_empty() && !muted(group.muted_until);
+                if poll.set_ballot(Ballot {
+                    member: sender,
+                    device,
+                    seq,
+                    choices,
+                }) == Ok(true)
+                    && notify
+                {
+                    self.happened.push(Happened::GroupAlert { group: group.id });
+                }
+            }
+            Body::PollClose { id } => {
+                let group = &mut self.data.groups[g];
+                if let Some(row) = group.poll_row(sender, id, own, now())
+                    && let Some(poll) = &mut group.messages[row].poll
+                {
+                    poll.closed = true;
+                }
             }
             // shortcut: a document sent from another device of ours does not
             // show here; mirror it as chats do (`own_copy`) if people miss it.
@@ -1735,23 +2012,22 @@ impl Engine {
             } if device == sender => self.take_member_devices(g, sender, member, list, readers),
             // Edits and deletes reach only the sender's own messages.
             Body::Edit { id, text } => {
-                if let Some(m) = self.data.groups[g]
-                    .messages
-                    .iter_mut()
-                    .find(|m| m.id == Some(id) && m.author == Some(sender) && !m.deleted)
-                {
+                if let Some(m) = self.data.groups[g].messages.iter_mut().find(|m| {
+                    m.id == Some(id) && m.author == Some(sender) && !m.deleted && m.poll.is_none()
+                }) {
                     m.replace_text(text);
                     m.edited = true;
                 }
             }
             Body::Delete { id } => {
-                if let Some(m) = self.data.groups[g]
-                    .messages
-                    .iter_mut()
-                    .find(|m| m.id == Some(id) && m.author == Some(sender) && !m.deleted)
-                {
+                if let Some(m) = self.data.groups[g].messages.iter_mut().find(|m| {
+                    m.id == Some(id)
+                        && !m.deleted
+                        && (m.author == Some(sender) || (mine && m.mine && m.poll.is_some()))
+                }) {
                     m.wipe();
                     self.data.groups[g].reactions.retain(|(x, _, _)| *x != id);
+                    self.data.groups[g].prune_poll_outbox(own, now());
                 }
             }
             Body::React { target, reaction } => {
@@ -2573,6 +2849,7 @@ impl Engine {
             expires_at: None,
             status: Status::System,
             file: None,
+            poll: None,
             ..Default::default()
         });
     }
@@ -2954,7 +3231,7 @@ impl Engine {
         self.persist();
     }
 
-    fn send_group_body(&mut self, g: usize, body: Body) {
+    fn send_group_body(&mut self, g: usize, body: Body) -> Option<u64> {
         // What leaving queues goes out after it too (ADR-042): the main
         // admin's resign, a helper's last list and roster.
         let goodbye = matches!(
@@ -2965,21 +3242,21 @@ impl Engine {
                 | Body::GroupRoster { .. }
         ) && (self.data.groups[g].left || matches!(body, Body::GroupLeave { .. }));
         if !goodbye && (self.removed() || self.data.groups[g].left) {
-            return;
+            return None;
         }
         if !self.group_link_up(g) || (!goodbye && self.group_moving(g)) {
             self.data.groups[g].outbox.push(body);
             self.persist();
-            return;
+            return None;
         }
         let gid = self.data.groups[g].id;
         let Ok(bytes) = self.core().group_encrypt(gid, body) else {
-            return;
+            return None;
         };
         let client_id = self.data.groups[g].next_client_id;
         self.data.groups[g].next_client_id += 1;
         if !self.persist() {
-            return;
+            return None;
         }
         self.group_send_ciphertext(
             g,
@@ -2992,7 +3269,8 @@ impl Engine {
                     body: bytes,
                 },
             },
-        );
+        )
+        .then_some(client_id)
     }
 
     /// Group bodies that come over a chat with contact `i`.

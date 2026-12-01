@@ -2298,6 +2298,7 @@ mod tests {
             status,
             file: None,
             unfetched: false,
+            poll: None,
             ..Default::default()
         };
         engine.data.push_person(Contact {

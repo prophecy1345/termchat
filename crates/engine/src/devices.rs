@@ -1115,6 +1115,7 @@ impl Engine {
                     unfetched: false,
                     id: Some(id),
                     reply_to,
+                    poll: None,
                     ..Default::default()
                 });
             }
@@ -1130,6 +1131,7 @@ impl Engine {
                     status: Status::Sent,
                     file: None,
                     unfetched: false,
+                    poll: None,
                     ..Default::default()
                 });
             }
@@ -1163,6 +1165,7 @@ impl Engine {
                         large: None,
                     }),
                     unfetched: false,
+                    poll: None,
                     ..Default::default()
                 });
             }

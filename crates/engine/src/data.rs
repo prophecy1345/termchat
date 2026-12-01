@@ -14,8 +14,8 @@ use serde::{Deserialize, Serialize};
 use subtle::ConstantTimeEq;
 use termchat_core::store::file_id;
 use termchat_proto::{
-    AdminGrant, AdminList, Body, DeviceList, Ed25519Key, GroupId, Identity, InviteCode, QueueId,
-    QueueToken, ReaderGrant, Ref, Resign, Roster, RosterMember, SecretBytes,
+    self as proto, AdminGrant, AdminList, Body, DeviceList, Ed25519Key, GroupId, Identity,
+    InviteCode, QueueId, QueueToken, ReaderGrant, Ref, Resign, Roster, RosterMember, SecretBytes,
 };
 use zeroize::{Zeroize, Zeroizing};
 
@@ -176,6 +176,9 @@ pub struct Group {
     pub former: Vec<(Ed25519Key, String)>,
     /// Our edits, deletes and reactions, waiting for the link.
     pub outbox: Vec<Body>,
+    /// The poll update at the head of the outbox, awaiting relay acceptance.
+    #[serde(skip)]
+    pub(crate) poll_outbox_id: Option<u64>,
     /// Each member's reaction to a message: (message id, member, reaction).
     pub reactions: Vec<(u64, Ed25519Key, u8)>,
     /// Admin: each member's reader of the current queue, to move the group.
@@ -325,6 +328,7 @@ impl Group {
                         expires_at: None,
                         status: Status::System,
                         file: None,
+                        poll: None,
                         ..Default::default()
                     });
                 }
@@ -350,6 +354,38 @@ impl Group {
                 .find(|(k, _)| k == who)
                 .map(|(_, n)| n.as_str())
         })
+    }
+
+    pub(crate) fn poll_row(
+        &self,
+        author: Ed25519Key,
+        id: u64,
+        own: Ed25519Key,
+        now: u64,
+    ) -> Option<usize> {
+        self.messages.iter().position(|m| {
+            m.id == Some(id)
+                && m.author.or(m.mine.then_some(own)) == Some(author)
+                && m.poll.is_some()
+                && m.expires_at.is_none_or(|t| now < t)
+        })
+    }
+
+    pub(crate) fn prune_poll_outbox(&mut self, own: Ed25519Key, now: u64) {
+        let mut outbox = std::mem::take(&mut self.outbox);
+        let keep = |body: &Body| match body {
+            Body::Vote { target, author, .. } => {
+                self.poll_row(*author, target.id, own, now).is_some()
+            }
+            Body::PollClose { id } => self.poll_row(own, *id, own, now).is_some(),
+            _ => true,
+        };
+        let removed_first = outbox.first().is_some_and(|body| !keep(body));
+        outbox.retain(keep);
+        if removed_first {
+            self.poll_outbox_id = None;
+        }
+        self.outbox = outbox;
     }
 
     /// The disappearing timer the admin set, seconds.
@@ -655,6 +691,9 @@ pub struct Msg {
     /// A document instead of a text; `text` holds its name (ADR-017).
     #[serde(default)]
     pub file: Option<FileMsg>,
+    /// A group poll. The message text holds the question.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub poll: Option<Poll>,
     /// From the contact and not yet taken by `termchat recv` (ADR-024).
     /// Absent in older files: everything there counts as taken.
     #[serde(default)]
@@ -696,6 +735,75 @@ pub struct Msg {
     /// Ours: the contact saw it; theirs: we said we did (ADR-041).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub read: bool,
+}
+
+#[derive(Clone, Default, Serialize, Deserialize)]
+pub struct Poll {
+    pub(crate) options: Vec<String>,
+    pub(crate) multi: bool,
+    pub(crate) expires_in: Option<u32>,
+    pub(crate) closed: bool,
+    pub(crate) ballots: Vec<Ballot>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub(crate) struct Ballot {
+    pub member: Ed25519Key,
+    pub device: Ed25519Key,
+    pub seq: u64,
+    pub choices: Vec<u8>,
+}
+
+impl Poll {
+    pub(crate) fn new(options: Vec<String>, multi: bool, expires_in: Option<u32>) -> Self {
+        Self {
+            options,
+            multi,
+            expires_in,
+            closed: false,
+            ballots: Vec::new(),
+        }
+    }
+
+    pub(crate) fn set_ballot(&mut self, ballot: Ballot) -> Result<bool, proto::Error> {
+        proto::check_choices(&ballot.choices, self.options.len(), self.multi)?;
+        if self.closed {
+            return Ok(false);
+        }
+        if let Some(old) = self.ballots.iter_mut().find(|b| b.member == ballot.member) {
+            if (ballot.seq, ballot.device) <= (old.seq, old.device) {
+                return Ok(false);
+            }
+            old.choices.zeroize();
+            *old = ballot;
+        } else {
+            self.ballots.push(ballot);
+        }
+        Ok(true)
+    }
+}
+
+impl Drop for Poll {
+    fn drop(&mut self) {
+        self.options.zeroize();
+        for ballot in &mut self.ballots {
+            ballot.choices.zeroize();
+        }
+    }
+}
+
+pub struct PollView {
+    pub options: Vec<PollOption>,
+    pub voters: usize,
+    pub multi: bool,
+    pub closed: bool,
+    pub active: bool,
+}
+
+pub struct PollOption {
+    pub text: String,
+    pub voters: Vec<String>,
+    pub selected: bool,
 }
 
 /// ADR-045: one introduction, from where this device stands in it. Alice
@@ -1029,6 +1137,7 @@ fn take_into(
         expires_at: None,
         status: Status::System,
         file: None,
+        poll: None,
         unfetched: false,
         ..Default::default()
     };
@@ -1078,6 +1187,7 @@ fn take_into(
         expires_at: expires_in.map(|s| at + u64::from(s)),
         status: Status::Received,
         file: Some(file),
+        poll: None,
         author,
         unfetched: true,
         ..Default::default()
@@ -1525,6 +1635,7 @@ impl Msg {
             expires_at: expires_in.map(|s| at + u64::from(s)),
             status: Status::Queued,
             file: Some(file),
+            poll: None,
             ..Default::default()
         }
     }
@@ -1532,6 +1643,16 @@ impl Msg {
     /// This message of ours on the wire, under message id `id` and the
     /// timer the caller chose (as written, or what is left of it).
     pub fn message_body(&self, id: u64, expires_in: Option<u32>) -> Body {
+        if let Some(poll) = &self.poll {
+            return Body::Poll {
+                id,
+                sent_at: self.at,
+                expires_in: poll.expires_in,
+                question: self.text.clone(),
+                options: poll.options.clone(),
+                multi: poll.multi,
+            };
+        }
         Body::Message {
             id,
             sent_at: self.at,
@@ -1544,7 +1665,7 @@ impl Msg {
     /// Its text, or a received document whose bytes are still here; nothing
     /// for notices, deleted messages and documents already saved or sent.
     pub fn forwardable(&self) -> Option<Forward> {
-        if self.deleted || self.status == Status::System {
+        if self.deleted || self.status == Status::System || self.poll.is_some() {
             return None;
         }
         match &self.file {
@@ -1562,6 +1683,7 @@ impl Msg {
     pub fn wipe(&mut self) {
         self.text.zeroize();
         self.text.clear();
+        self.poll = None;
         self.deleted = true;
         self.edited = false;
         self.reply_to = None;
@@ -2310,6 +2432,7 @@ mod tests {
             expires_at: None,
             status: Status::Received,
             file: None,
+            poll: None,
             unfetched: false,
             ..Default::default()
         };
@@ -2407,6 +2530,7 @@ mod tests {
             expires_at: None,
             status,
             file: None,
+            poll: None,
             unfetched: false,
             ..Default::default()
         };
@@ -2453,6 +2577,7 @@ mod tests {
                 text: "said".into(),
                 status: Status::Received,
                 file: None,
+                poll: None,
                 id: Some(id),
                 ..Default::default()
             });
