@@ -211,6 +211,24 @@ fun Flat(label: String, enabled: Boolean = true, color: Color = Tc.lime, modifie
 @Composable
 fun Line() = HorizontalDivider(color = Tc.line, thickness = 1.dp)
 
+
+internal fun aiNotice(baseUrl: String): Pair<String, String> {
+    val first = "AI, not a person. No end-to-end encryption to the AI."
+    val local = baseUrl.startsWith("http://127.0.0.1") || baseUrl.startsWith("http://localhost") || baseUrl.startsWith("http://[::1]")
+    val second = if (local) {
+        "Text sent here goes to the model server on this device at $baseUrl. Check that the address really is local."
+    } else {
+        val provider = when (baseUrl) {
+            "https://openrouter.ai/api/v1" -> "OpenRouter"
+            "https://generativelanguage.googleapis.com/v1beta/openai" -> "Gemini"
+            "http://127.0.0.1:11434/v1" -> "Ollama"
+            else -> "the chosen provider"
+        }
+        "Text sent here goes to $provider at $baseUrl."
+    }
+    return first to second
+}
+
 /** A row in a menu or the settings list. */
 @Composable
 fun MenuRow(label: String, detail: String = "", color: Color = Tc.text, dot: Boolean = false, onClick: () -> Unit) {

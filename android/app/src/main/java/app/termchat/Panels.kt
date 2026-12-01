@@ -29,6 +29,7 @@ import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import app.termchat.engine.AiPreset
 import app.termchat.engine.changelog
 import com.google.zxing.BarcodeFormat
 import com.google.zxing.qrcode.QRCodeWriter
@@ -222,7 +223,7 @@ fun News(m: Model) = Panel(m, "What's new") {
 }
 
 @Composable
-fun Settings(m: Model) = Panel(m, "Settings") {
+fun Settings(m: Model, firstTab: Int = 0) = Panel(m, "Settings") {
     val a = m.account ?: return@Panel
     // Rows that read the engine (Connect the open chat at once) redraw on a change.
     @Suppress("UNUSED_EXPRESSION") m.version
@@ -235,6 +236,7 @@ fun Settings(m: Model) = Panel(m, "Settings") {
     var f5 by remember { mutableStateOf("") }
     var result by remember { mutableStateOf("") }
     fun open(which: String) { form = which; f1 = ""; f2 = ""; f3 = ""; f4 = ""; f5 = ""; result = "" }
+    fun openAi(base: String) { open("ai"); f1 = base }
 
     // Backup: written to a private temporary file, copied to where the user picked, then erased.
     val save = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { uri ->
@@ -272,9 +274,9 @@ fun Settings(m: Model) = Panel(m, "Settings") {
         if (ok) startPush() else m.note = "Without notifications a wake-up cannot show anything."
     }
     // Tabs: the page grew too long to scroll (owner, 2026-11-28).
-    var tab by rememberSaveable { mutableIntStateOf(0) }
+    var tab by rememberSaveable(firstTab) { mutableIntStateOf(firstTab) }
     // Two rows of two: four tabs in a row do not fit a phone in monospace.
-    listOf("Appearance", "Notifications", "Security", "About").withIndex().chunked(2).forEach { pair ->
+    listOf("Appearance", "Notifications", "Security", "About", "AI").withIndex().chunked(2).forEach { pair ->
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             pair.forEach { (i, name) ->
                 val on = i == tab
@@ -391,6 +393,47 @@ fun Settings(m: Model) = Panel(m, "Settings") {
     MenuRow("What's new") { m.screen = Screen.News }
     MenuRow("termchat.app ${app.termchat.engine.version()}", "Your fingerprint ${a.fingerprint()}") {}
     }
+    if (tab == 4) {
+    val ai = a.aiSettings()
+    if (ai == null) {
+        Text("AI is off. It is not a person and never uses end-to-end encryption.", style = Tc.small.copy(color = Tc.warn))
+        MenuRow("Enable AI contact", "Choose an endpoint and type the model yourself") { openAi("") }
+    } else {
+        val (first, second) = aiNotice(ai.baseUrl)
+        Text(first, style = Tc.small.copy(color = Tc.warn))
+        Text(second, style = Tc.small.copy(color = Tc.warn))
+        Text("Model: ${ai.model}", style = Tc.small)
+        Text("API key: ${if (ai.keyStored) "stored" else "not stored"}", style = Tc.small)
+        if (ai.inFlight) Text("request running", style = Tc.small.copy(color = Tc.warn))
+        MenuRow("AI contact enabled: ${if (ai.enabled) "on" else "off"}", "Off: no requests; settings and local history stay until deletion") {
+            runCatching { a.setAiEnabled(!ai.enabled) }.onFailure { result = it.message ?: "$it" }
+            m.changed()
+        }
+    }
+    Text("A preset fills only the base URL; type the model yourself. HTTPS is required except on localhost.", style = Tc.small)
+    for ((label, preset) in listOf(
+        "Custom endpoint" to AiPreset.CUSTOM,
+        "Ollama local" to AiPreset.OLLAMA,
+        "OpenRouter" to AiPreset.OPEN_ROUTER,
+        "Gemini" to AiPreset.GEMINI,
+    )) {
+        MenuRow(label) { openAi(a.aiPresetUrl(preset)) }
+    }
+    if (ai != null) {
+        MenuRow("Replace API key", "The saved key is never shown whole again") { open("ai-key") }
+        if (ai.keyStored) MenuRow("Remove API key") {
+            runCatching { a.removeAiKey() }.onFailure { result = it.message ?: "$it" }
+            m.changed()
+        }
+        MenuRow("Clear memory", "Future requests include nothing before now; the provider may keep what was already sent") {
+            runCatching { a.clearAiMemory() }
+                .onSuccess { result = "AI memory cleared; the provider may keep what was already sent" }
+                .onFailure { result = it.message ?: "$it" }
+            m.changed()
+        }
+        MenuRow("Delete AI contact", "Deletes local history, settings and the stored key", color = Tc.danger) { open("delete-ai") }
+    }
+    }
 
     if (result.isNotEmpty() && form == null) Text(result, style = Tc.small.copy(color = Tc.lime))
     val which = form ?: return@Panel
@@ -404,6 +447,9 @@ fun Settings(m: Model) = Panel(m, "Settings") {
                     "backup" -> "Back up your identity"
                     "password" -> "Change password"
                     "duress" -> "Duress password"
+                    "ai" -> "AI contact"
+                    "ai-key" -> "AI API key"
+                    "delete-ai" -> "Delete AI contact"
                     else -> "Wipe everything"
                 },
                 style = Tc.name,
@@ -420,6 +466,45 @@ fun Settings(m: Model) = Panel(m, "Settings") {
                         Field(f5, { f5 = it }, "Repeat duress password", Modifier.fillMaxWidth(), secret = true)
                         Flat("Choose where to save", enabled = !m.busy) {
                             if (f2 != f3 || f4 != f5) result = "passwords do not match" else save.launch("termchat-backup")
+                        }
+                    }
+                    "ai" -> {
+                        Text("AI is not a person. Everything sent there goes to the provider at the base URL, without termchat end-to-end encryption.", style = Tc.small.copy(color = Tc.warn))
+                        Text("Use a key with the smallest spending limit the provider offers. A localhost Ollama endpoint will normally fail on a phone unless you run and tunnel it yourself.", style = Tc.small)
+                        Field(f1, { f1 = it }, "Base URL", Modifier.fillMaxWidth())
+                        Field(f2, { f2 = it }, "Model", Modifier.fillMaxWidth())
+                        Field(f3, { f3 = it }, "API key (optional)", Modifier.fillMaxWidth(), secret = true)
+                        Flat("Save") {
+                            runCatching {
+                                val index = a.configureAi(f1, f2)
+                                if (f3.isNotBlank()) a.replaceAiKey(f3)
+                                index
+                            }.onSuccess {
+                                f1 = ""; f2 = ""; f3 = ""
+                                form = null
+                                m.screen = Screen.Chat(it)
+                            }.onFailure { result = it.message ?: "$it" }
+                            m.changed()
+                        }
+                    }
+                    "ai-key" -> {
+                        Text("The key is stored only inside the encrypted state on this phone. It is never shown whole again, never backed up and never synced.", style = Tc.small)
+                        Field(f1, { f1 = it }, "API key", Modifier.fillMaxWidth(), secret = true)
+                        Flat("Replace") {
+                            runCatching { a.replaceAiKey(f1) }
+                                .onSuccess { f1 = ""; result = "API key replaced"; form = null }
+                                .onFailure { result = it.message ?: "$it" }
+                            m.changed()
+                        }
+                    }
+                    "delete-ai" -> {
+                        Text("Deletes the pseudo-contact, its local history, settings and the stored key from this phone. The provider may keep what was already sent according to its own policy.", style = Tc.small.copy(color = Tc.warn))
+                        Flat("Delete", color = Tc.danger) {
+                            a.deleteAi()
+                            form = null
+                            result = "AI contact deleted"
+                            m.screen = Screen.Chats
+                            m.changed()
                         }
                     }
                     "password", "duress" -> {

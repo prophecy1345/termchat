@@ -30,7 +30,7 @@ sealed interface Screen {
     data class Group(val index: UInt) : Screen
     data object Invite : Screen
     data object Add : Screen
-    data object Settings : Screen
+    data class Settings(val tab: Int = 0) : Screen
     data object News : Screen
     data object Bridges : Screen
     /** ADR-028: our devices, on the main one. */

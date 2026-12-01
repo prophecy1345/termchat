@@ -367,12 +367,12 @@ fun Chat(m: Model, index: UInt, ask: String? = null) {
             }
             Box(
                 Modifier.size(48.dp).border(1.dp, Tc.line, corner)
-                    .clickable(enabled = !closed && !c.request) {
+                    .clickable(enabled = !closed && !c.request && !c.ai) {
                         attachmentRecipient = c.fingerprint
                         attach.launch(arrayOf("*/*"))
                     },
                 contentAlignment = Alignment.Center,
-            ) { Paperclip(if (closed || c.request) Tc.line else Tc.dim) }
+            ) { Paperclip(if (closed || c.request || c.ai) Tc.line else Tc.dim) }
             Field(
                 text, updateText,
                 when {
@@ -380,6 +380,7 @@ fun Chat(m: Model, index: UInt, ask: String? = null) {
                     c.blocked -> "Blocked"
                     // ADR-023: from before anonymous queues.
                     c.needsInvite -> "Ask them for a new invite, or send yours"
+                    c.ai -> "Message to the AI provider"
                     else -> "Encrypted message"
                 },
                 Modifier.weight(1f).heightIn(min = 48.dp).focusRequester(focus), singleLine = false, maxLines = 6,
@@ -507,6 +508,21 @@ internal fun NotesMenu(m: Model, c: ContactView, item: @Composable (String, () -
     item("Icon") { m.picking = Place.Chat(c.index) }
 }
 
+
+@Composable
+internal fun AiMenu(m: Model, c: ContactView, item: @Composable (String, () -> Unit) -> Unit, ask: (String) -> Unit) {
+    val a = m.account ?: return
+    item("Search") { ask("search") }
+    item("Export") { ask("export") }
+    item("Rename") { ask("rename") }
+    item("Disappearing: ${span(c.expiresIn)}") { runCatching { a.nextTimer(c.index) }; m.changed() }
+    KeepOpen("Mute: ${c.mute}") { runCatching { a.nextMute(c.index) }; m.changed() }
+    item("Icon") { m.picking = Place.Chat(c.index) }
+    item("AI settings") { m.screen = Screen.Settings(4) }
+    item("Clear history") { ask("clear") }
+    item("Delete") { ask("delete") }
+}
+
 @Composable
 private fun Header(m: Model, c: ContactView, ask: (String) -> Unit) {
     val a = m.account ?: return
@@ -518,6 +534,7 @@ private fun Header(m: Model, c: ContactView, ask: (String) -> Unit) {
             Text(c.name, style = Tc.name)
             val (state, ok) = when {
                 c.notes -> "ONLY ON YOUR DEVICES" to true
+                c.ai -> "AI · NOT END-TO-END ENCRYPTED" to false
                 c.left -> "LEFT" to false
                 c.blocked -> "BLOCKED" to false
                 c.needsInvite -> "NEEDS A NEW INVITE" to false
@@ -528,6 +545,12 @@ private fun Header(m: Model, c: ContactView, ask: (String) -> Unit) {
             // ADR-038: why its messages are not here yet.
             if (c.connecting) Text("CONNECTING…", style = Tc.caps.copy(color = Tc.warn))
             c.incognito?.let { Text("INCOGNITO AS ${it.uppercase()}", style = Tc.caps.copy(color = Tc.dim)) }
+            if (c.ai) {
+                val whereTo = runCatching { a.aiSettings()?.baseUrl ?: "" }.getOrDefault("")
+                val (first, second) = aiNotice(whereTo)
+                Text(first, style = Tc.small.copy(color = Tc.warn))
+                Text(second, style = Tc.small.copy(color = Tc.warn))
+            }
         }
         Box {
             IconTap("menu", "Chat menu") { menu = true }
@@ -535,7 +558,7 @@ private fun Header(m: Model, c: ContactView, ask: (String) -> Unit) {
                 val item = @Composable { label: String, go: () -> Unit ->
                     DropdownMenuItem({ Text(label, style = Tc.mono) }, { menu = false; go() })
                 }
-                if (c.notes) NotesMenu(m, c, item, ask) else {
+                if (c.notes) NotesMenu(m, c, item, ask) else if (c.ai) AiMenu(m, c, item, ask) else {
                     item("Search") { ask("search") }
                     item("Export") { ask("export") }
                     item("Clear history") { ask("clear") }
@@ -780,7 +803,11 @@ internal fun ContactDialog(m: Model, c: ContactView, which: String, close: () ->
             } ?: "Nothing from them to report.",
             "Report and block",
         )
-        else -> Triple("Delete ${c.name}?", "The chat and the contact are removed from this phone.", "Delete")
+        else -> Triple(
+            if (c.ai) "Delete the AI contact?" else "Delete ${c.name}?",
+            if (c.ai) "The chat, settings and stored key are removed from this phone. The provider may keep what was already sent." else "The chat and the contact are removed from this phone.",
+            "Delete",
+        )
     }
     AlertDialog(
         onDismissRequest = close,
@@ -839,6 +866,35 @@ internal fun ForwardTo(m: Model, from: Place, at: MessageKey, done: () -> Unit) 
         m.changed()
         done()
     }
+    val source = remember(from, at) {
+        val messages = when (from) {
+            is Place.Chat -> runCatching { a.messages(from.index) }.getOrDefault(emptyList())
+            is Place.Group -> runCatching { a.groupMessages(from.index) }.getOrDefault(emptyList())
+        }
+        messages.firstOrNull { it.id == at.id && it.mine == at.mine && it.at == at.at }
+    }
+    val file = source?.fileName != null
+    var confirmAi by remember { mutableStateOf<ContactView?>(null) }
+    confirmAi?.let { ai ->
+        val whereTo = runCatching { a.aiSettings()?.baseUrl ?: "" }.getOrDefault("")
+        val (first, second) = aiNotice(whereTo)
+        AlertDialog(
+            onDismissRequest = { confirmAi = null },
+            containerColor = Tc.surface,
+            shape = corner,
+            title = { Text("Forward to AI", style = Tc.name) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(first, style = Tc.mono.copy(color = Tc.warn))
+                    Text(second, style = Tc.mono.copy(color = Tc.warn))
+                    Text("A disappearing local copy is still plain text at the provider.", style = Tc.small.copy(color = Tc.warn))
+                }
+            },
+            confirmButton = { Flat("Forward") { send(Place.Chat(ai.index)) } },
+            dismissButton = { Flat("Back", color = Tc.dim) { confirmAi = null } },
+        )
+        return
+    }
     AlertDialog(
         onDismissRequest = done,
         containerColor = Tc.surface,
@@ -847,7 +903,15 @@ internal fun ForwardTo(m: Model, from: Place, at: MessageKey, done: () -> Unit) 
         text = {
             LazyColumn(Modifier.heightIn(max = 360.dp)) {
                 items(a.contacts().filter { !it.request }) { c ->
-                    Text(c.name, style = Tc.mono, modifier = Modifier.fillMaxWidth().clickable { send(Place.Chat(c.index)) }.padding(vertical = 10.dp))
+                    val label = if (c.ai) "${c.name} — sent to the model provider" else c.name
+                    val color = if (c.ai && file) Tc.dim else Tc.text
+                    Text(label, style = Tc.mono.copy(color = color), modifier = Modifier.fillMaxWidth().clickable {
+                        if (c.ai) {
+                            if (file) m.note = "only text can go to the AI contact" else confirmAi = c
+                        } else {
+                            send(Place.Chat(c.index))
+                        }
+                    }.padding(vertical = 10.dp))
                 }
                 items(a.groups().filter { !it.left }) { g ->
                     Text("# ${g.name}", style = Tc.mono, modifier = Modifier.fillMaxWidth().clickable { send(Place.Group(g.index)) }.padding(vertical = 10.dp))

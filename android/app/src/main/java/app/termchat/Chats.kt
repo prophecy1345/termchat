@@ -69,7 +69,7 @@ fun Chats(m: Model) {
                     if (a.isPrimary()) item("New group") { newGroup = true }
                     if (a.canLink()) item("Link to my main device") { m.screen = Screen.LinkCode }
                     if (a.isPrimary() || a.devices().size > 1) item("Devices") { m.screen = Screen.Devices }
-                    MenuItem("Settings", dot = !a.backedUp()) { menu = false; m.screen = Screen.Settings }
+                    MenuItem("Settings", dot = !a.backedUp()) { menu = false; m.screen = Screen.Settings() }
                     MenuItem("What's new", dot = update != null) { menu = false; m.screen = Screen.News }
                     item("Lock") { m.lock() }
                 }
@@ -77,7 +77,7 @@ fun Chats(m: Model) {
         }
         if (a.removed()) Banner("This device was removed from your account: it reads and sends nothing more.") {}
         if (update != null) Banner("termchat.app $update is out: tap for how to update") { m.screen = Screen.News }
-        if (!a.backedUp()) Banner("No backup yet: a lost phone means a lost identity") { m.screen = Screen.Settings }
+        if (!a.backedUp()) Banner("No backup yet: a lost phone means a lost identity") { m.screen = Screen.Settings() }
         if (m.note.isNotEmpty()) Text(m.note, style = Tc.small.copy(color = Tc.warn), modifier = Modifier.padding(horizontal = 16.dp))
         Line()
         if (contacts.isEmpty() && archived.isEmpty()) {
@@ -93,6 +93,7 @@ fun Chats(m: Model) {
                     Box(Modifier.align(Alignment.BottomEnd).padding(end = 16.dp)) {
                         DropdownMenu(held == c.fingerprint, { held = null }) {
                             if (c.notes) NotesMenu(m, c, item) { m.screen = Screen.Chat(c.index, it) }
+                            else if (c.ai) AiMenu(m, c, item) { m.screen = Screen.Chat(c.index, it) }
                             else {
                                 item("Rename") { dialog = c to "rename" }
                                 ContactToggles(m, c, item)
@@ -111,10 +112,12 @@ fun Chats(m: Model) {
                             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                 if (c.pinned) PixelIcon("pin", Tc.lime)
                                 Text(c.name, style = Tc.mono.copy(color = if (c.blocked || c.archived) Tc.dim else Tc.text))
+                                if (c.ai) Text("AI", style = Tc.caps.copy(color = Tc.warn))
                                 if (c.mute != "off") PixelIcon("muted", Tc.dim)
                             }
                             val state = when {
                                 c.notes -> "ONLY ON YOUR DEVICES"
+                                c.ai -> "AI · NOT ENCRYPTED"
                                 c.request -> "CONTACT REQUEST"
                                 c.left -> "LEFT"
                                 c.blocked -> "BLOCKED"

@@ -104,7 +104,7 @@ private fun Root(m: Model) {
             is Screen.Group -> Group(m, s.index)
             Screen.Invite -> Invite(m)
             Screen.Add -> Add(m)
-            Screen.Settings -> Settings(m)
+            is Screen.Settings -> Settings(m, s.tab)
             Screen.News -> News(m)
             Screen.Bridges -> Bridges(m)
             Screen.Devices -> Devices(m)
