@@ -62,7 +62,7 @@ impl Kind {
                 ("Password", true),
                 ("Repeat password", true),
             ],
-            Self::Restore => &[("Backup file", false)],
+            Self::Restore => &[("Backup file", false), ("Backup password", true)],
             Self::Backup => &[
                 ("Save to", false),
                 ("Backup password", true),
@@ -91,7 +91,7 @@ impl Kind {
                 "No names, phones or emails: just a nickname. The relay below is the\nproject's public one; keep it or type your own.\nCtrl+G: generate a passphrase   Ctrl+B: restore from a backup\nCtrl+L: link to my main device instead (no nickname needed)"
             }
             Self::Restore => {
-                "Afterwards unlock with the backup's password. Chats start fresh;\ncontacts see that you restarted the conversation.   Esc: back"
+                "The backup opens at once. Chats start fresh; contacts see that\nyou restarted the conversation.   Esc: back"
             }
             Self::Backup => {
                 "Your identity and contacts, no messages. Keep it OFF this device\n(USB stick, another computer). Ctrl+G: generate a password"

@@ -471,14 +471,17 @@ impl App {
                     self.screen = Screen::Setup(Form::new(Kind::Setup))
                 }
                 Action::Submit if f.kind == Kind::Restore => {
-                    match engine::restore(&self.path, &form::expand(&f.fields[0])) {
-                        Ok(()) => {
-                            let hint = "restored: enter the backup's password".to_string();
-                            self.screen = Screen::Unlock(Unlock {
-                                error: hint,
-                                ..Unlock::default()
-                            });
+                    let password = f.fields[1].take();
+                    let result = engine::restore(
+                        &self.path,
+                        &form::expand(&f.fields[0]),
+                        password.as_bytes(),
+                    );
+                    match result {
+                        Ok(Unlocked::Open(engine)) => {
+                            self.screen = Screen::Main(Main::new(engine, &self.path))
                         }
+                        Ok(Unlocked::Wiped) => self.wiped(String::new()),
                         Err(e) => f.error = e,
                     }
                 }

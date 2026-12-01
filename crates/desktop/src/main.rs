@@ -84,6 +84,12 @@ enum Screen {
     Main(Box<Chat>),
 }
 
+enum FirstRun {
+    New(Box<Engine>, bool),
+    Restored(Box<Engine>),
+    Wiped,
+}
+
 #[derive(Default)]
 struct Unlock {
     password: Zeroizing<String>,
@@ -99,6 +105,7 @@ struct SetupForm {
     onion: String,
     /// The path of a backup to restore instead.
     backup: String,
+    backup_password: Zeroizing<String>,
     error: String,
 }
 
@@ -112,6 +119,7 @@ impl Default for SetupForm {
             relay: DEFAULT_RELAY.into(),
             onion: DEFAULT_ONION.into(),
             backup: String::new(),
+            backup_password: Zeroizing::default(),
             error: String::new(),
         }
     }
@@ -241,14 +249,10 @@ impl eframe::App for App {
                     });
                 }
                 Screen::Setup(form) => match first_run(ui, pal, form, path) {
-                    Some(Ok((engine, false))) => self.screen = open(engine),
-                    Some(Ok((engine, true))) => self.screen = open_to_link(engine),
-                    Some(Err(())) => {
-                        self.screen = Screen::Unlock(Unlock {
-                            error: "restored: enter the backup's password".into(),
-                            ..Unlock::default()
-                        })
-                    }
+                    Some(FirstRun::New(engine, false)) => self.screen = open(engine),
+                    Some(FirstRun::New(engine, true)) => self.screen = open_to_link(engine),
+                    Some(FirstRun::Restored(engine)) => self.screen = open(engine),
+                    Some(FirstRun::Wiped) => wiped = true,
                     None => {}
                 },
                 Screen::Unlock(unlock) => match unlock_screen(ui, pal, unlock, path) {
@@ -321,13 +325,13 @@ fn unlock_screen(
 }
 
 /// The first-run screen: a centred card with the setup form and, below it,
-/// restoring a backup. `Ok`: a new identity; `Err`: a backup is in place.
+/// restoring a backup.
 fn first_run(
     ui: &mut egui::Ui,
     pal: &Pal,
     f: &mut SetupForm,
     path: &std::path::Path,
-) -> Option<Result<(Box<Engine>, bool), ()>> {
+) -> Option<FirstRun> {
     const WIDTH: f32 = 440.0;
     let mut done = None;
     egui::ScrollArea::vertical().show(ui, |ui| {
@@ -349,10 +353,10 @@ fn first_run(
                 .show(ui, |ui| {
                     ui.set_width(WIDTH);
                     ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
-                        if let Some(made) = setup(ui, pal, f, path, WIDTH) {
-                            done = Some(Ok(made));
-                        } else if restore(ui, f, path) {
-                            done = Some(Err(()));
+                        if let Some((engine, link)) = setup(ui, pal, f, path, WIDTH) {
+                            done = Some(FirstRun::New(engine, link));
+                        } else if let Some(restored) = restore(ui, f, path) {
+                            done = Some(restored);
                         }
                     });
                 });
@@ -362,16 +366,15 @@ fn first_run(
     done
 }
 
-/// A backup instead of a new identity. True once the file is in place.
-fn restore(ui: &mut egui::Ui, f: &mut SetupForm, path: &std::path::Path) -> bool {
+/// A backup instead of a new identity, opened once its password proves it.
+fn restore(ui: &mut egui::Ui, f: &mut SetupForm, path: &std::path::Path) -> Option<FirstRun> {
     ui.add_space(16.0);
-    let mut done = false;
+    let mut done = None;
     egui::CollapsingHeader::new("Restore from a backup")
         .icon(sprites::fold_icon)
         .show(ui, |ui| {
             ui.label(
-                "Afterwards unlock with the backup's password. Chats start fresh; contacts \
-             see that you restarted the conversation.",
+                "The backup opens at once. Chats start fresh; contacts see that you restarted the conversation.",
             );
             ui.horizontal(|ui| {
                 ui.label("Backup file");
@@ -379,9 +382,23 @@ fn restore(ui: &mut egui::Ui, f: &mut SetupForm, path: &std::path::Path) -> bool
                     egui::TextEdit::singleline(&mut f.backup)
                         .hint_text("/Volumes/USB/termchat-backup"),
                 );
+            });
+            ui.horizontal(|ui| {
+                ui.label("Password");
+                ui.add(
+                    egui::TextEdit::singleline(&mut *f.backup_password)
+                        .password(true),
+                );
                 if ui.button("Restore").clicked() {
-                    match termchat_engine::engine::restore(path, &data::expand(&f.backup)) {
-                        Ok(()) => done = true,
+                    let result = termchat_engine::engine::restore(
+                        path,
+                        &data::expand(&f.backup),
+                        f.backup_password.as_bytes(),
+                    );
+                    f.backup_password = Zeroizing::default();
+                    match result {
+                        Ok(Unlocked::Open(engine)) => done = Some(FirstRun::Restored(engine)),
+                        Ok(Unlocked::Wiped) => done = Some(FirstRun::Wiped),
                         Err(e) => f.error = e,
                     }
                 }
