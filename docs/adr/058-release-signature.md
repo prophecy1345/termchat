@@ -1,6 +1,6 @@
 # ADR-058: an offline signature on SHA256SUMS
 
-Status: **waiting for the owner's approval**. Русская версия: [058-release-signature.ru.md](058-release-signature.ru.md). Answers the open item in [review-2026-11-29b](../security/review-2026-11-29b.md): `SHA256SUMS` and the archives come from the same GitHub release. No code before approval.
+Status: **postponed** by the owner (2026-12-01), see "Why postponed". Русская версия: [058-release-signature.ru.md](058-release-signature.ru.md). Answers the open item in [review-2026-11-29b](../security/review-2026-11-29b.md): `SHA256SUMS` and the archives come from the same GitHub release. No code until it is taken up again.
 
 ## Context
 
@@ -153,6 +153,17 @@ After approval, implementation updates:
 - the release checklist used by the owner.
 
 Tests use only a test key generated into a temporary directory or a clearly marked test fixture. They cover at least: the key embedded in the installer matches `docs/release-key.pub`, a valid signature passes, a changed archive is rejected despite a validly signed checksum file, a checksum file signed by the wrong key is rejected, an invalid signature is never bypassed, a missing signature stops when a verifier exists, the default no-verifier path warns and continues by checksum, and both `TERMCHAT_REQUIRE_SIGNATURE=1` and the legacy unsigned path behave as decided here.
+
+## Why postponed
+
+The design above stands, but the owner postponed it on 2026-12-01: today it protects little and costs something on every release.
+
+- **Release-only access hardly exists.** On GitHub the right to change releases is the same `contents: write` that changes code, for a personal token and for the CI token alike. Whoever can swap an archive can also swap `install.sh` and the key in it.
+- **No mirrors or caches yet.** `TERMCHAT_BASE_URL` is almost unused, and few people would check a fingerprint outside GitHub.
+- **Other checks already exist.** A hand-swapped archive fails `gh attestation verify`, since only our workflow issues attestations (the check is opt-in). Android is signed with its own key (ADR-016), F-Droid compares a reproducible build, and Homebrew takes its hashes from the tap, which this signature would not cover anyway.
+- **The cost is real.** The owner would act on every release, sometimes several a day, and keep, back up and one day rotate one more key, and `install.sh` would gain several paths.
+
+Take it up again when any of these happens: mirrors or third-party packagers ship our files; an independent audit before 1.0 asks for it; or the user base grows enough to be worth attacking. Then decide where the key lives and who signs (the owner by hand, or through ssh-agent for a few minutes per release) before writing code.
 
 ## Consequences
 
