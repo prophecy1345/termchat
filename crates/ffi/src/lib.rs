@@ -6,6 +6,7 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::Duration;
 
 use termchat_core::proto::{Ed25519Key, Invite};
+use termchat_engine::ai::Preset as EngineAiPreset;
 use termchat_engine::data::{Contact, Group, Msg, MsgKey, Status};
 use termchat_engine::engine::{self, Setup};
 use termchat_engine::{Engine, Happened, Unlocked};
@@ -134,6 +135,34 @@ fn picture(bytes: &[u8]) -> std::result::Result<Picture, String> {
     })
 }
 
+#[derive(uniffi::Enum)]
+pub enum AiPreset {
+    Custom,
+    Ollama,
+    OpenRouter,
+    Gemini,
+}
+
+impl From<AiPreset> for EngineAiPreset {
+    fn from(preset: AiPreset) -> Self {
+        match preset {
+            AiPreset::Custom => Self::Custom,
+            AiPreset::Ollama => Self::Ollama,
+            AiPreset::OpenRouter => Self::OpenRouter,
+            AiPreset::Gemini => Self::Gemini,
+        }
+    }
+}
+
+#[derive(uniffi::Record)]
+pub struct AiSettingsView {
+    pub enabled: bool,
+    pub base_url: String,
+    pub model: String,
+    pub key_stored: bool,
+    pub in_flight: bool,
+}
+
 #[derive(uniffi::Record)]
 pub struct ContactView {
     pub index: u32,
@@ -143,6 +172,8 @@ pub struct ContactView {
     pub verified: bool,
     /// ADR-046: the Notes chat, kept on your own devices.
     pub notes: bool,
+    /// ADR-059: the local AI pseudo-contact.
+    pub ai: bool,
     pub blocked: bool,
     pub left: bool,
     /// They asked; Accept or delete.
@@ -989,6 +1020,7 @@ fn view(e: &Engine, i: usize, c: &Contact) -> ContactView {
         unread: u32::try_from(c.unread).unwrap_or(u32::MAX),
         verified: c.verified,
         notes: c.notes,
+        ai: c.ai,
         blocked: c.blocked,
         left: c.left,
         request: e.is_request(&c.key),
@@ -1107,6 +1139,46 @@ impl Account {
             .enumerate()
             .map(|(i, c)| view(&e, i, c))
             .collect()
+    }
+
+    /// ADR-059: the local AI provider settings; the key itself never leaves the engine.
+    pub fn ai_settings(&self) -> Option<AiSettingsView> {
+        let e = self.lock();
+        e.ai_settings().map(|s| AiSettingsView {
+            enabled: s.enabled,
+            base_url: s.base_url,
+            model: s.model,
+            key_stored: s.key_stored,
+            in_flight: e.ai_in_flight(),
+        })
+    }
+
+    pub fn ai_preset_url(&self, preset: AiPreset) -> String {
+        EngineAiPreset::from(preset).base_url().into()
+    }
+
+    pub fn configure_ai(&self, base_url: String, model: String) -> Result<u32> {
+        Ok(self.lock().configure_ai(&base_url, &model)? as u32)
+    }
+
+    pub fn set_ai_enabled(&self, enabled: bool) -> Result<()> {
+        Ok(self.lock().set_ai_enabled(enabled)?)
+    }
+
+    pub fn replace_ai_key(&self, key: String) -> Result<()> {
+        Ok(self.lock().replace_ai_key(key)?)
+    }
+
+    pub fn remove_ai_key(&self) -> Result<()> {
+        Ok(self.lock().remove_ai_key()?)
+    }
+
+    pub fn clear_ai_memory(&self) -> Result<()> {
+        Ok(self.lock().clear_ai_memory()?)
+    }
+
+    pub fn delete_ai(&self) {
+        self.lock().delete_ai();
     }
 
     /// ADR-028: this device links others (it is the main one, or alone).
