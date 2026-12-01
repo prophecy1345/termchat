@@ -5,12 +5,15 @@ the desktop app.
 
 ## Unreleased
 
+- Backups can carry their own optional duress password. It cannot be
+  the backup's password; typing it while restoring erases the state and the
+  selected backup. Older backups, and backups written with the field empty,
+  have no such password.
 - Restore asks for the backup's password before anything is replaced. The right
   password installs and opens the backup at once; a wrong one leaves the
   previous state untouched. For a backup written with its own duress
   password, that password wipes as at unlock, including the selected backup
-  after its salt is checked again. Backups written without one have no such
-  password.
+  after its salt is checked again.
 
 ## 0.52.0
 
