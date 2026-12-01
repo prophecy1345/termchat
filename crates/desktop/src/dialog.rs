@@ -71,8 +71,21 @@ pub enum Dialog {
     /// Delete our message of the open chat for both sides (ADR-025)?
     /// By key: rows move while the dialog is open.
     DeleteMessage(data::MsgKey),
-    /// A message of the open chat or group, to another chat or group.
-    Forward(data::MsgKey),
+    Forward {
+        key: data::MsgKey,
+        confirm_ai: bool,
+    },
+    AiConfig {
+        base_url: String,
+        model: String,
+        key: Zeroizing<String>,
+        error: String,
+    },
+    AiKey {
+        key: Zeroizing<String>,
+        error: String,
+    },
+    DeleteAi,
     /// The open chat or group as a plain text file, after a warning.
     Export,
     /// The exact text that would be disclosed to the relay operator.
@@ -661,7 +674,7 @@ impl Chat {
                 }
                 false
             }
-            Dialog::Forward(m) => {
+            Dialog::Forward { key, confirm_ai } => {
                 let from = match self.open_group() {
                     Some(g) => &self.engine.data.groups[g].messages,
                     None => match open {
@@ -669,23 +682,35 @@ impl Chat {
                         None => return false,
                     },
                 };
-                let found = m.row(from).and_then(|n| from.get(n));
+                let found = key.row(from).and_then(|n| from.get(n));
                 let Some(what) = found.and_then(|x| x.forwardable()) else {
                     return false;
                 };
+                let file = matches!(what, data::Forward::File(..));
                 ui.heading("Forward to");
                 ui.label("It goes as a new message of yours, with no mark of where it came from.");
-                // Ok: a chat, Err: a group.
                 let mut to: Option<Result<usize, usize>> = None;
                 egui::ScrollArea::vertical()
                     .max_height(320.0)
                     .show(ui, |ui| {
                         for i in 0..self.engine.data.people() {
-                            if ui
-                                .button(self.engine.name(&self.engine.data.contacts[i]))
-                                .clicked()
-                            {
-                                to = Some(Ok(i));
+                            let c = &self.engine.data.contacts[i];
+                            let mut label = self.engine.name(c);
+                            if c.ai {
+                                label.push_str(" — sent to the model provider");
+                            }
+                            let button = ui.add_enabled(!c.ai || !file, egui::Button::new(label));
+                            let button = if c.ai && file {
+                                button.on_hover_text("Only text can go to the AI contact")
+                            } else {
+                                button
+                            };
+                            if button.clicked() {
+                                if c.ai {
+                                    *confirm_ai = true;
+                                } else {
+                                    to = Some(Ok(i));
+                                }
                             }
                         }
                         for (g, group) in self.engine.data.groups.iter().enumerate() {
@@ -695,6 +720,32 @@ impl Chat {
                             }
                         }
                     });
+                if *confirm_ai {
+                    let where_to = self
+                        .engine
+                        .ai_settings()
+                        .map(|s| s.base_url)
+                        .unwrap_or_default();
+                    let (first, second) = ai_notice(&where_to);
+                    ui.add_space(8.0);
+                    ui.label(RichText::new(first).color(p.warn));
+                    ui.label(RichText::new(second).color(p.warn));
+                    ui.label(
+                        RichText::new(
+                            "A disappearing local copy is still plain text at the provider.",
+                        )
+                        .color(p.warn),
+                    );
+                    ui.horizontal(|ui| {
+                        if crate::synth::button(ui, p, "Forward", egui::vec2(110.0, 32.0)).clicked()
+                        {
+                            to = self.engine.ai().map(Ok);
+                        }
+                        if ui.button("Back").clicked() {
+                            *confirm_ai = false;
+                        }
+                    });
+                }
                 ui.add_space(10.0);
                 let stay = !ui.button("Cancel").clicked();
                 let sent = match to {
@@ -707,6 +758,95 @@ impl Chat {
                     Err(e) => e,
                 };
                 false
+            }
+            Dialog::AiConfig {
+                base_url,
+                model,
+                key,
+                error,
+            } => {
+                ui.heading("AI contact");
+                ui.label(
+                    "AI is not a person. Everything sent there goes to the provider at the base URL, without termchat end-to-end encryption.",
+                );
+                hint(
+                    ui,
+                    p,
+                    "HTTPS is required except on this device's localhost. Use a key with the smallest spending limit the provider offers.",
+                );
+                egui::Grid::new("ai-config").num_columns(2).show(ui, |ui| {
+                    ui.label("Base URL");
+                    ui.text_edit_singleline(base_url);
+                    ui.end_row();
+                    ui.label("Model");
+                    ui.text_edit_singleline(model);
+                    ui.end_row();
+                    ui.label("API key (optional)");
+                    ui.add(egui::TextEdit::singleline(&mut **key).password(true));
+                    ui.end_row();
+                });
+                error_line(ui, p, error);
+                let (go, stay) = buttons(ui, p, "Save");
+                if go {
+                    match self.engine.configure_ai(base_url, model) {
+                        Ok(i) => {
+                            let mut failed = None;
+                            if !key.trim().is_empty()
+                                && let Err(e) = self.engine.replace_ai_key((**key).to_string())
+                            {
+                                failed = Some(e);
+                            }
+                            if let Some(e) = failed {
+                                *error = e;
+                            } else {
+                                self.select(self.engine.data.contacts[i].key);
+                                self.status =
+                                    "AI contact saved; it is not end-to-end encrypted".into();
+                                return false;
+                            }
+                        }
+                        Err(e) => *error = e,
+                    }
+                }
+                stay
+            }
+            Dialog::AiKey { key, error } => {
+                ui.heading("AI API key");
+                ui.label(
+                    "The key is stored only inside the encrypted state on this device. It is never shown whole again, never backed up and never synced.",
+                );
+                ui.add(egui::TextEdit::singleline(&mut **key).password(true));
+                error_line(ui, p, error);
+                let (go, stay) = buttons(ui, p, "Replace");
+                if go {
+                    match self.engine.replace_ai_key((**key).to_string()) {
+                        Ok(()) => {
+                            self.status = "API key replaced".into();
+                            return false;
+                        }
+                        Err(e) => *error = e,
+                    }
+                }
+                stay
+            }
+            Dialog::DeleteAi => {
+                ui.heading("Delete AI contact");
+                ui.label(
+                    "Deletes the pseudo-contact, its local history, settings and the stored key from this device.",
+                );
+                hint(
+                    ui,
+                    p,
+                    "The provider may keep what was already sent according to its own policy.",
+                );
+                let (go, stay) = buttons(ui, p, "Delete");
+                if go {
+                    self.engine.delete_ai();
+                    self.open = None;
+                    self.status = "AI contact deleted".into();
+                    return false;
+                }
+                stay
             }
             Dialog::DeleteMessage(m) if self.open_group().is_some() => {
                 let Some(g) = self.open_group() else {
@@ -1309,13 +1449,18 @@ impl Chat {
                 let Some(i) = open else { return false };
                 let c = &self.engine.data.contacts[i];
                 let name = self.engine.name(c);
-                let (title, what, verb) = match self.engine.is_request(&c.key) {
-                    true => (
+                let (title, what, verb) = match (c.ai, self.engine.is_request(&c.key)) {
+                    (true, _) => (
+                        "Delete the AI contact",
+                        "Delete the AI contact, its local history, settings and stored key? This cannot be undone.".to_string(),
+                        "Delete",
+                    ),
+                    (false, true) => (
                         "Reject the request",
                         format!("Reject {name}? They cannot simply ask again."),
                         "Reject",
                     ),
-                    false => (
+                    (false, false) => (
                         "Delete the contact",
                         format!("Delete {name} and the whole chat? This cannot be undone."),
                         "Delete",
@@ -1484,7 +1629,7 @@ impl Chat {
                             );
                         }
                     }
-                    _ => {
+                    3 => {
                         egui::Grid::new("settings-lock")
                             .num_columns(2)
                             .spacing([24.0, 10.0])
@@ -1557,6 +1702,102 @@ impl Chat {
                             p,
                             "Erases keys, contacts and history from this device. No undo.",
                         );
+                    }
+                    _ => {
+                        let settings = self.engine.ai_settings();
+                        if let Some(settings) = &settings {
+                            let (first, second) = ai_notice(&settings.base_url);
+                            ui.label(RichText::new(first).color(p.warn));
+                            ui.label(RichText::new(second).color(p.warn));
+                            ui.add_space(6.0);
+                            ui.label(format!("Model: {}", settings.model));
+                            ui.label(match settings.key_stored {
+                                true => "API key: stored",
+                                false => "API key: not stored",
+                            });
+                            let mut enabled = settings.enabled;
+                            if ui.checkbox(&mut enabled, "AI contact enabled").changed()
+                                && let Err(e) = self.engine.set_ai_enabled(enabled)
+                            {
+                                self.status = e;
+                            }
+                            if self.engine.ai_in_flight() {
+                                ui.label(RichText::new("request running").color(p.warn));
+                            }
+                        } else {
+                            ui.label(
+                                RichText::new(
+                                    "AI is off. It is not a person and never uses end-to-end encryption.",
+                                )
+                                .color(p.warn),
+                            );
+                        }
+                        section(ui, p, "Endpoint");
+                        hint(
+                            ui,
+                            p,
+                            "A preset fills only the base URL; type the model yourself. HTTPS is required except on localhost.",
+                        );
+                        ui.horizontal_wrapped(|ui| {
+                            for (label, preset) in [
+                                ("Custom endpoint", termchat_engine::ai::Preset::Custom),
+                                ("Ollama local", termchat_engine::ai::Preset::Ollama),
+                                ("OpenRouter", termchat_engine::ai::Preset::OpenRouter),
+                                ("Gemini", termchat_engine::ai::Preset::Gemini),
+                            ] {
+                                if ui.button(label).clicked() {
+                                    let model = settings
+                                        .as_ref()
+                                        .map(|s| s.model.clone())
+                                        .unwrap_or_default();
+                                    next = Some(Dialog::AiConfig {
+                                        base_url: preset.base_url().into(),
+                                        model,
+                                        key: Zeroizing::default(),
+                                        error: String::new(),
+                                    });
+                                }
+                            }
+                        });
+                        if let Some(settings) = &settings {
+                            section(ui, p, "Key and memory");
+                            ui.horizontal_wrapped(|ui| {
+                                if ui.button("Replace API key").clicked() {
+                                    next = Some(Dialog::AiKey {
+                                        key: Zeroizing::default(),
+                                        error: String::new(),
+                                    });
+                                }
+                                if ui
+                                    .add_enabled(settings.key_stored, egui::Button::new("Remove API key"))
+                                    .clicked()
+                                    && let Err(e) = self.engine.remove_ai_key()
+                                {
+                                    self.status = e;
+                                }
+                                if ui.button("Clear memory").clicked() {
+                                    self.status = match self.engine.clear_ai_memory() {
+                                        Ok(()) => "AI memory cleared; the provider may keep what was already sent".into(),
+                                        Err(e) => e,
+                                    };
+                                }
+                            });
+                            hint(
+                                ui,
+                                p,
+                                "The key is never shown whole again, never backed up and never synced to linked devices.",
+                            );
+                            section(ui, p, "Danger zone");
+                            let delete = egui::Button::new(
+                                RichText::new("Delete AI contact").color(p.danger),
+                            )
+                            .stroke(egui::Stroke::new(1.0, p.danger))
+                            .fill(p.surface)
+                            .corner_radius(4);
+                            if ui.add_sized([ui.available_width(), 36.0], delete).clicked() {
+                                next = Some(Dialog::DeleteAi);
+                            }
+                        }
                     }
                 }
                 ui.add_space(14.0);
@@ -1965,11 +2206,12 @@ fn password_fields(ui: &mut egui::Ui, p: &Pal, pw: &mut Passwords, new: &str) ->
 }
 
 /// The tabs of the settings, in order.
-const SETTINGS_TABS: [&str; 4] = [
+const SETTINGS_TABS: [&str; 5] = [
     "Appearance",
     "Notifications",
     "Contacts and devices",
     "Security",
+    "AI",
 ];
 
 /// A section title in small capitals, like the Android app, and a rule.
@@ -2085,6 +2327,27 @@ fn avatar_letter(ui: &mut egui::Ui, p: &Pal, name: &str, icon: Option<&str>) {
         p.text,
     );
     ui.add_space(4.0);
+}
+
+pub(crate) fn ai_notice(base_url: &str) -> (String, String) {
+    let first = "AI, not a person. No end-to-end encryption to the AI.".to_string();
+    let local = termchat_engine::Engine::validate_ai_endpoint(base_url)
+        .map(|e| e.loopback)
+        .unwrap_or(false);
+    let second = if local {
+        format!(
+            "Text sent here goes to the model server on this device at {base_url}. Check that the address really is local."
+        )
+    } else {
+        let provider = match base_url {
+            x if x == termchat_engine::ai::Preset::OpenRouter.base_url() => "OpenRouter",
+            x if x == termchat_engine::ai::Preset::Gemini.base_url() => "Gemini",
+            x if x == termchat_engine::ai::Preset::Ollama.base_url() => "Ollama",
+            _ => "the chosen provider",
+        };
+        format!("Text sent here goes to {provider} at {base_url}.")
+    };
+    (first, second)
 }
 
 fn error_line(ui: &mut egui::Ui, p: &Pal, error: &str) {

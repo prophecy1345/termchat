@@ -15,7 +15,7 @@ use termchat_engine::notify::{self, SOUND_GAP};
 use termchat_engine::settings::Settings;
 use termchat_engine::{Engine, Happened, reactions, themes};
 
-use crate::dialog::{Dialog, LINK_CONFIRMED};
+use crate::dialog::{Dialog, LINK_CONFIRMED, ai_notice};
 use crate::{markdown, sprites};
 
 type Key = [u8; 32];
@@ -783,6 +783,15 @@ impl Chat {
                                 sprites::icon(ui, Icon::Pin, 1.0, p.accent).on_hover_text("pinned");
                             }
                             ui.label(RichText::new(name).monospace().color(colour));
+                            if c.ai {
+                                ui.label(
+                                    RichText::new("AI")
+                                        .monospace()
+                                        .small()
+                                        .strong()
+                                        .color(p.warn),
+                                );
+                            }
                             if termchat_engine::engine::muted(c.muted_until) {
                                 sprites::icon(ui, Icon::Muted, 1.0, p.dim).on_hover_text("muted");
                             }
@@ -1072,7 +1081,10 @@ impl Chat {
                 }
             }
             Act::Forward(n) => {
-                self.dialog = msgs.get(n).map(|m| Dialog::Forward(MsgKey::of(m)));
+                self.dialog = msgs.get(n).map(|m| Dialog::Forward {
+                    key: MsgKey::of(m),
+                    confirm_ai: false,
+                });
             }
             Act::Remind(id, when) => {
                 let done = match at {
@@ -1267,6 +1279,16 @@ impl Chat {
                             false => chat_state(c),
                         };
                         ui.label(caps(state, if ok { p.accent } else { p.warn }));
+                        if c.ai {
+                            let where_to = self
+                                .engine
+                                .ai_settings()
+                                .map(|s| s.base_url)
+                                .unwrap_or_default();
+                            let (first, second) = ai_notice(&where_to);
+                            ui.label(RichText::new(first).small().color(p.warn));
+                            ui.label(RichText::new(second).small().color(p.warn));
+                        }
                         // ADR-038: say why its messages are not here yet.
                         if self.engine.chat_connecting(&c.key) {
                             ui.label(caps("CONNECTING…", p.warn));
@@ -1416,6 +1438,20 @@ impl Chat {
         if self.picked.is_some() {
             return self.pick_bar(ui, p);
         }
+        let ai = matches!(at, Open::Chat(i) if self.engine.data.contacts[i].ai);
+        if ai && ui.available_width() < 640.0 {
+            let where_to = self
+                .engine
+                .ai_settings()
+                .map(|s| s.base_url)
+                .unwrap_or_default();
+            let (first, second) = ai_notice(&where_to);
+            ui.label(
+                RichText::new(format!("{first} {second}"))
+                    .small()
+                    .color(p.warn),
+            );
+        }
         let timer = match at {
             Open::Chat(i) => self.engine.data.contacts[i].expires_in,
             Open::Group(g) => self.engine.data.groups[g].timer(),
@@ -1523,11 +1559,14 @@ impl Chat {
                     // File and the timer sit on the field's bottom edge.
                     ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
                         ui.horizontal(|ui| {
-                            if ui
-                                .add(egui::Button::new(file_text).corner_radius(2))
-                                .on_hover_text("Send a file, up to 25 MiB")
-                                .clicked()
-                            {
+                            let file =
+                                ui.add_enabled(!ai, egui::Button::new(file_text).corner_radius(2));
+                            let file = if ai {
+                                file.on_hover_text("Only text can go to the AI contact")
+                            } else {
+                                file.on_hover_text("Send a file, up to 25 MiB")
+                            };
+                            if file.clicked() {
                                 self.dialog = Some(Dialog::SendFile {
                                     path: String::new(),
                                     error: String::new(),
@@ -1601,7 +1640,11 @@ impl Chat {
                                         .margin(egui::Margin::ZERO)
                                         .min_size(egui::vec2(0.0, rows))
                                         .desired_width(f32::INFINITY)
-                                        .hint_text("Encrypted message")
+                                        .hint_text(if ai {
+                                            "Message to the AI provider"
+                                        } else {
+                                            "Encrypted message"
+                                        })
                                         .font(egui::TextStyle::Monospace),
                                 )
                             });
@@ -1776,6 +1819,21 @@ fn chat_menu(ui: &mut egui::Ui, p: &Pal, c: &Contact, request: bool) -> Option<M
     if c.notes {
         pick(ui, RichText::new("Icon"), Menu::Open(Dialog::Icon));
         pick(ui, red("Clear history"), Menu::Open(Dialog::ClearHistory));
+    } else if c.ai {
+        menu_heading(ui, p, "AI", false);
+        let mute = termchat_engine::engine::mute_label(c.muted_until);
+        pick(ui, RichText::new(format!("Mute: {mute}")), Menu::Mute);
+        let rename = Dialog::Rename(c.petname.clone().unwrap_or_default());
+        pick(ui, RichText::new("Rename"), Menu::Open(rename));
+        pick(ui, RichText::new("Icon"), Menu::Open(Dialog::Icon));
+        pick(
+            ui,
+            RichText::new("AI settings"),
+            Menu::Open(Dialog::Settings(4)),
+        );
+        ui.separator();
+        pick(ui, red("Clear history"), Menu::Open(Dialog::ClearHistory));
+        pick(ui, red("Delete"), Menu::Open(Dialog::Delete));
     } else {
         let history = if c.no_history {
             "Keep history"
@@ -2335,6 +2393,7 @@ fn list_state(c: &Contact, request: bool) -> (&'static str, bool) {
     match () {
         // ADR-046.
         _ if c.notes => ("ONLY ON YOUR DEVICES", true),
+        _ if c.ai => ("AI · NOT ENCRYPTED", false),
         _ if request => ("CONTACT REQUEST", false),
         _ if c.left => ("LEFT", false),
         _ if c.blocked => ("BLOCKED", false),
@@ -2358,6 +2417,7 @@ fn group_state(g: &Group) -> (String, bool) {
 fn chat_state(c: &Contact) -> (&'static str, bool) {
     match () {
         _ if c.notes => ("ONLY ON YOUR DEVICES", true),
+        _ if c.ai => ("AI · NOT END-TO-END ENCRYPTED", false),
         _ if c.left => ("LEFT", false),
         _ if c.blocked => ("BLOCKED", false),
         _ if c.verified => ("ENCRYPTED · VERIFIED", true),
@@ -2661,13 +2721,20 @@ mod tests {
         }
         .encode();
         let key = |n: usize| MsgKey::of(&chat.engine.data.contacts[alice].messages[n]);
+        let forward_key = key(0);
         let dialogs = [
             (Dialog::Verify, "Safety number"),
             (Dialog::Rename(String::new()), "Rename"),
             (Dialog::Icon, "Icon"),
             (Dialog::Delete, "Delete the contact"),
             (Dialog::DeleteMessage(key(1)), "Delete the message"),
-            (Dialog::Forward(key(0)), "Forward to"),
+            (
+                Dialog::Forward {
+                    key: key(0),
+                    confirm_ai: false,
+                },
+                "Forward to",
+            ),
             (Dialog::Export, "Export this chat"),
             (Dialog::Report("x".into()), "Report to the relay operator"),
             (Dialog::Settings(0), "Settings"),
@@ -2716,6 +2783,67 @@ mod tests {
             let shown = texts(&frame(&mut chat, &mut settings));
             assert!(shown.contains(want), "{want} missing in:\n{shown}");
             assert!(chat.dialog.is_some(), "{want}: stays open until answered");
+        }
+
+        chat.dialog = None;
+        let ai = chat
+            .engine
+            .configure_ai("http://127.0.0.1:11434/v1", "test-model")
+            .unwrap();
+        let ai_key = chat.engine.data.contacts[ai].key;
+        chat.select(ai_key);
+        frame(&mut chat, &mut settings);
+        let shown = texts(&frame(&mut chat, &mut settings));
+        for want in [
+            "AI · NOT END-TO-END ENCRYPTED",
+            "AI, not a person. No end-to-end encryption to the AI.",
+            "Text sent here goes to the model server on this device",
+            "http://127.0.0.1:11434/v1",
+            "Message to the AI provider",
+        ] {
+            assert!(
+                shown.contains(want),
+                "{want} missing in:
+{shown}"
+            );
+        }
+        assert!(!shown.contains("ENCRYPTED · VERIFIED"), "{shown}");
+        chat.dialog = Some(Dialog::Settings(4));
+        frame(&mut chat, &mut settings);
+        let shown = texts(&frame(&mut chat, &mut settings));
+        for want in [
+            "AI contact enabled",
+            "Model: test-model",
+            "API key: not stored",
+            "Replace API key",
+            "Clear memory",
+            "Delete AI contact",
+        ] {
+            assert!(
+                shown.contains(want),
+                "{want} missing in:
+{shown}"
+            );
+        }
+        chat.select([1; 32]);
+        chat.dialog = Some(Dialog::Forward {
+            key: forward_key,
+            confirm_ai: true,
+        });
+        frame(&mut chat, &mut settings);
+        let shown = texts(&frame(&mut chat, &mut settings));
+        for want in [
+            "sent to the model provider",
+            "A disappearing local copy is still plain text at the provider.",
+            "Press Enter again",
+        ] {
+            if want != "Press Enter again" {
+                assert!(
+                    shown.contains(want),
+                    "{want} missing in:
+{shown}"
+                );
+            }
         }
 
         // ADR-027: a group in the list, its history with authors and
