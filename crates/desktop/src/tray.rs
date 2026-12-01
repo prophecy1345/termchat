@@ -133,14 +133,21 @@ impl Window {
 
 #[cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))]
 fn icon(unread: bool) -> egui::IconData {
+    // One colour, like every other tray icon: the mark's lines in white, the
+    // dark square around them gone. Brightness above the square's is the ink.
     let mut icon = crate::logo::icon();
+    for px in icon.rgba.as_chunks_mut::<4>().0 {
+        let ink = px[..3].iter().max().map_or(0, |m| m.saturating_sub(0x2e));
+        let alpha = u16::from(ink) * u16::from(px[3]) / (0xf7 - 0x2e);
+        *px = [0xff, 0xff, 0xff, alpha.min(0xff) as u8];
+    }
     if unread {
         for (i, px) in icon.rgba.as_chunks_mut::<4>().0.iter_mut().enumerate() {
             let x = (i % icon.width as usize) as i32 - 51;
             let y = (i / icon.width as usize) as i32 - 13;
             match x * x + y * y {
-                0..=49 => px.copy_from_slice(&[0xf3, 0x8b, 0xa8, 0xff]),
-                50..=81 => px.copy_from_slice(&[0x1e, 0x1e, 0x2e, 0xff]),
+                0..=49 => *px = [0xff; 4],
+                50..=100 => *px = [0; 4],
                 _ => {}
             }
         }

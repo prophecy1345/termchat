@@ -153,5 +153,7 @@ fn image(unread: bool) -> Option<Retained<NSImage>> {
     let image = NSImage::initWithSize(NSImage::alloc(), NSSize::new(20.0, 20.0));
     image.addRepresentation(&rep);
     image.setAccessibilityDescription(Some(&NSString::from_str(TITLE)));
+    // A template: the menu bar draws it white or black to match itself.
+    image.setTemplate(true);
     Some(image)
 }

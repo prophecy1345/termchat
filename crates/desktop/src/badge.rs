@@ -46,7 +46,8 @@ pub fn allow() {
         });
         UNUserNotificationCenter::currentNotificationCenter()
             .requestAuthorizationWithOptions_completionHandler(
-                UNAuthorizationOptions::Alert,
+                // Without Badge macOS hides the Dock count of an app that notifies.
+                UNAuthorizationOptions::Alert | UNAuthorizationOptions::Badge,
                 &done,
             );
     });
