@@ -132,7 +132,13 @@ fn new_code() -> InviteCode {
 /// This version's notes and the ones before, from CHANGELOG.md.
 pub fn news() -> &'static str {
     const CHANGELOG: &str = include_str!("../../../CHANGELOG.md");
-    &CHANGELOG[CHANGELOG.find("## ").unwrap_or(0)..]
+    let notes = &CHANGELOG[CHANGELOG.find("## ").unwrap_or(0)..];
+    if notes.starts_with("## Unreleased\n")
+        && let Some(next) = notes.find("\n## ")
+    {
+        return &notes[next + 1..];
+    }
+    notes
 }
 
 pub fn now() -> u64 {

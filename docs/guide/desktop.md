@@ -22,6 +22,12 @@ The terminal client and the desktop app open the same account (`~/.termchat`), b
 
 Double-click a message to answer it. Right-click it to answer, react, and edit or delete your own; see [Messages](messages.md).
 
+## System tray
+
+The termchat icon appears in the macOS menu bar, the Windows notification area, and Linux panels with a StatusNotifier tray. A dot marks unread messages in unmuted chats and groups. Click the icon to open the window, or right-click for **Open** and **Quit**. On native Wayland, the compositor controls which window comes forward.
+
+In **Settings → Appearance**, turn on **Keep running in the tray when the window is closed** to hide the window and stay connected until the app locks. The app can still notify you if notifications are enabled. This setting is off by default. Closing the window still quits on native Wayland or when no tray is available, for example on GNOME without a tray extension.
+
 ## Groups
 
 A small private group of up to 32 devices (32 people with one each; fewer when members use several), by invitation only. Nobody can find it.
@@ -44,7 +50,7 @@ A new member does not see what was said before they joined. Documents go to the 
 
 **Settings** under the contact list, in four tabs:
 
-- **Appearance:** the theme (the same as in the terminal and on Android) and **Show formatting**.
+- **Appearance:** the theme (the same as in the terminal and on Android), **Show formatting**, and **Keep running in the tray when the window is closed**.
 - **Notifications:** the system sound and notification for new messages, delivery and read receipts.
 - **Contacts and devices:** **One connection for all contacts** and **Connect the open chat at once** (see [Tor and bridges](tor.md)); **Devices** lists your devices, **Link to my main device** on a new one (see [Devices](devices.md)).
 - **Security:** **Lock after** 1, 5, 15 or 30 minutes, **Back up your identity**, **Change password**, **Set a duress password**, **Turn Tor on/off**, **Tor bridges**, **What's new in this version**, and **Wipe everything** (see [Backups, locking, wiping](safety.md)). A dot on the tab means there is no backup yet.
