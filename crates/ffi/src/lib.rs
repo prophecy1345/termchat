@@ -1961,8 +1961,10 @@ impl Account {
         self.with(index, |e, i| e.report(i, text))
     }
 
-    pub fn backup(&self, path: String, password: String) -> Result<()> {
-        Ok(self.lock().backup(Path::new(&path), &password)?)
+    pub fn backup(&self, path: String, password: String, duress: Option<String>) -> Result<()> {
+        Ok(self
+            .lock()
+            .backup(Path::new(&path), &password, duress.as_deref())?)
     }
 
     pub fn change_password(&self, current: String, new: String) -> Result<()> {
@@ -2218,7 +2220,12 @@ mod tests {
             .unwrap();
         assert_eq!(a.fingerprint(), me);
         let backup = Path::new(&dir).join("backup").display().to_string();
-        a.backup(backup.clone(), pw.clone()).unwrap();
+        a.backup(
+            backup.clone(),
+            pw.clone(),
+            Some("totally different duress password".into()),
+        )
+        .unwrap();
         let restored_dir =
             std::env::temp_dir().join(format!("termchat-ffi-restored-{}", std::process::id()));
         std::fs::create_dir_all(&restored_dir).unwrap();
