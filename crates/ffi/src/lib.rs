@@ -156,6 +156,8 @@ impl From<AiPreset> for EngineAiPreset {
 
 #[derive(uniffi::Record)]
 pub struct AiSettingsView {
+    pub index: u32,
+    pub name: String,
     pub enabled: bool,
     pub base_url: String,
     pub model: String,
@@ -1012,6 +1014,20 @@ fn event(e: &Engine, h: Happened) -> Event {
     }
 }
 
+fn ai_view(e: &Engine, index: usize) -> Option<AiSettingsView> {
+    let settings = e.ai_settings_at(index)?;
+    let contact = e.data.contacts.get(index)?;
+    Some(AiSettingsView {
+        index: index as u32,
+        name: e.name(contact),
+        enabled: settings.enabled,
+        base_url: settings.base_url,
+        model: settings.model,
+        key_stored: settings.key_stored,
+        in_flight: e.ai_in_flight_at(index),
+    })
+}
+
 fn view(e: &Engine, i: usize, c: &Contact) -> ContactView {
     ContactView {
         index: i as u32,
@@ -1142,43 +1158,57 @@ impl Account {
     }
 
     /// ADR-059: the local AI provider settings; the key itself never leaves the engine.
-    pub fn ai_settings(&self) -> Option<AiSettingsView> {
+    pub fn ai_contacts(&self) -> Vec<AiSettingsView> {
         let e = self.lock();
-        e.ai_settings().map(|s| AiSettingsView {
-            enabled: s.enabled,
-            base_url: s.base_url,
-            model: s.model,
-            key_stored: s.key_stored,
-            in_flight: e.ai_in_flight(),
-        })
+        e.ai_contacts()
+            .iter()
+            .filter_map(|(i, _)| ai_view(&e, *i))
+            .collect()
+    }
+
+    pub fn ai_settings(&self, index: u32) -> Option<AiSettingsView> {
+        let e = self.lock();
+        ai_view(&e, usize::try_from(index).unwrap_or(usize::MAX))
     }
 
     pub fn ai_preset_url(&self, preset: AiPreset) -> String {
         EngineAiPreset::from(preset).base_url().into()
     }
 
-    pub fn configure_ai(&self, base_url: String, model: String) -> Result<u32> {
-        Ok(self.lock().configure_ai(&base_url, &model)? as u32)
+    pub fn add_ai(&self, base_url: String, model: String) -> Result<u32> {
+        let _rt = runtime().enter();
+        Ok(self.lock().add_ai(&base_url, &model)? as u32)
     }
 
-    pub fn set_ai_enabled(&self, enabled: bool) -> Result<()> {
-        Ok(self.lock().set_ai_enabled(enabled)?)
+    pub fn edit_ai(&self, index: u32, base_url: String, model: String) -> Result<()> {
+        let index = usize::try_from(index).unwrap_or(usize::MAX);
+        Ok(self.lock().edit_ai(index, &base_url, &model)?)
     }
 
-    pub fn replace_ai_key(&self, key: String) -> Result<()> {
-        Ok(self.lock().replace_ai_key(key)?)
+    pub fn set_ai_enabled(&self, index: u32, enabled: bool) -> Result<()> {
+        let _rt = runtime().enter();
+        let index = usize::try_from(index).unwrap_or(usize::MAX);
+        Ok(self.lock().set_ai_enabled_at(index, enabled)?)
     }
 
-    pub fn remove_ai_key(&self) -> Result<()> {
-        Ok(self.lock().remove_ai_key()?)
+    pub fn replace_ai_key(&self, index: u32, key: String) -> Result<()> {
+        let index = usize::try_from(index).unwrap_or(usize::MAX);
+        Ok(self.lock().replace_ai_key_at(index, key)?)
     }
 
-    pub fn clear_ai_memory(&self) -> Result<()> {
-        Ok(self.lock().clear_ai_memory()?)
+    pub fn remove_ai_key(&self, index: u32) -> Result<()> {
+        let index = usize::try_from(index).unwrap_or(usize::MAX);
+        Ok(self.lock().remove_ai_key_at(index)?)
     }
 
-    pub fn delete_ai(&self) {
-        self.lock().delete_ai();
+    pub fn clear_ai_memory(&self, index: u32) -> Result<()> {
+        let index = usize::try_from(index).unwrap_or(usize::MAX);
+        Ok(self.lock().clear_ai_memory_at(index)?)
+    }
+
+    pub fn delete_ai(&self, index: u32) -> Result<()> {
+        let index = usize::try_from(index).unwrap_or(usize::MAX);
+        Ok(self.lock().delete_ai_at(index)?)
     }
 
     /// ADR-028: this device links others (it is the main one, or alone).
