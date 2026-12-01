@@ -693,6 +693,7 @@ impl Engine {
             .map(|text| PollOption {
                 text: clean_text(text),
                 voters: Vec::new(),
+                keys: Vec::new(),
                 selected: false,
             })
             .collect();
@@ -706,6 +707,7 @@ impl Engine {
             for choice in &ballot.choices {
                 if let Some(option) = options.get_mut(usize::from(*choice)) {
                     option.voters.push(name.clone());
+                    option.keys.push(ballot.member);
                     option.selected |= ballot.member == own;
                 }
             }

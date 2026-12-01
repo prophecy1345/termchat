@@ -309,6 +309,8 @@ pub struct PollView {
 pub struct PollOption {
     pub text: String,
     pub voters: Vec<String>,
+    /// Each voter's name colour slot, beside `voters` (`themes::name_slot`).
+    pub slots: Vec<u32>,
     pub selected: bool,
 }
 
@@ -1231,6 +1233,11 @@ impl Account {
                             .into_iter()
                             .map(|option| PollOption {
                                 text: option.text,
+                                slots: option
+                                    .keys
+                                    .iter()
+                                    .map(|k| termchat_engine::themes::name_slot(k) as u32)
+                                    .collect(),
                                 voters: option.voters,
                                 selected: option.selected,
                             })

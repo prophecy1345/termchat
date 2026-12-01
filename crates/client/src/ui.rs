@@ -837,14 +837,7 @@ fn chat_pane(
             let (who, colour) = match msg.mine {
                 true => ("you".to_string(), t.accent),
                 false => {
-                    let slot = msg.author.map(|k| termchat_engine::themes::name_slot(&k));
-                    let colour = match slot {
-                        Some(12) => t.green,
-                        Some(13) => t.yellow,
-                        Some(15) => t.teal,
-                        Some(16) => t.peach,
-                        _ => t.mauve,
-                    };
+                    let colour = msg.author.map_or(t.mauve, |k| name_colour(t, &k));
                     (author(msg), colour)
                 }
             };
@@ -1916,21 +1909,25 @@ fn popup_pane(
                 let digit = char::from(b'0' + (i as u8 + 1) % 10);
                 let label = clean(&option.text);
                 if *show_voters {
+                    // The option, then its voters in their chat colours.
+                    let head = format!("{label}  {}", option.voters.len());
                     option_lines.extend(
-                        wrap(&label, width.max(1), 0)
+                        wrap(&head, width.max(1), 0)
                             .0
                             .into_iter()
-                            .map(|line| Line::styled(line, strong)),
+                            .map(|line| Line::styled(line, strong.fg(t.accent))),
                     );
                     if option.voters.is_empty() {
-                        option_lines.push(Line::from("No votes"));
+                        option_lines.push(Line::styled("  no votes", Style::new().fg(t.overlay1)));
                     }
-                    option_lines.extend(
-                        option
-                            .voters
-                            .iter()
-                            .map(|voter| Line::from(fit(voter, width))),
-                    );
+                    option_lines.extend(option.voters.iter().zip(&option.keys).map(
+                        |(voter, key)| {
+                            Line::styled(
+                                format!("  {}", fit(voter, width.saturating_sub(2))),
+                                Style::new().fg(name_colour(t, key)),
+                            )
+                        },
+                    ));
                 } else {
                     let first = format!("{digit} ");
                     let (label, _) = wrap(&label, width.saturating_sub(26).max(1), 0);
@@ -2533,4 +2530,15 @@ fn ascii_icon(icon: Option<&str>) -> String {
     icon.and_then(termchat_engine::contact_icons::ContactIcon::from_name)
         .map(|i| format!("{} ", i.ascii()))
         .unwrap_or_default()
+}
+
+/// A member's name colour: the same slot the other apps use (`themes::name_slot`).
+fn name_colour(t: &Palette, key: &termchat_core::proto::Ed25519Key) -> Color {
+    match termchat_engine::themes::name_slot(key) {
+        12 => t.green,
+        13 => t.yellow,
+        15 => t.teal,
+        16 => t.peach,
+        _ => t.mauve,
+    }
 }

@@ -265,18 +265,37 @@ impl Chat {
                 });
                 ui.heading("Voters");
                 if let Some(poll) = poll {
+                    // Each option beside its voters, names in their chat colours.
                     egui::ScrollArea::vertical()
                         .max_height(360.0)
                         .show(ui, |ui| {
-                            for option in poll.options {
-                                ui.label(RichText::new(option.text).strong());
-                                if option.voters.is_empty() {
-                                    ui.label("No votes");
-                                }
-                                for voter in option.voters {
-                                    ui.label(voter);
-                                }
-                            }
+                            egui::Grid::new("poll voters")
+                                .num_columns(2)
+                                .spacing([24.0, 10.0])
+                                .striped(true)
+                                .show(ui, |ui| {
+                                    for option in poll.options {
+                                        let count = option.voters.len();
+                                        ui.label(
+                                            RichText::new(format!("{}  {count}", option.text))
+                                                .strong()
+                                                .color(p.accent),
+                                        );
+                                        ui.vertical(|ui| {
+                                            if option.voters.is_empty() {
+                                                ui.label(RichText::new("no votes").color(p.dim));
+                                            }
+                                            for (name, key) in
+                                                option.voters.iter().zip(&option.keys)
+                                            {
+                                                let colour = p.slots
+                                                    [termchat_engine::themes::name_slot(key)];
+                                                ui.label(RichText::new(name).color(colour));
+                                            }
+                                        });
+                                        ui.end_row();
+                                    }
+                                });
                         });
                 } else {
                     ui.label("This poll is gone.");

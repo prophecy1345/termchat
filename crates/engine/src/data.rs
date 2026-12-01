@@ -803,6 +803,8 @@ pub struct PollView {
 pub struct PollOption {
     pub text: String,
     pub voters: Vec<String>,
+    /// Each voter's key, beside `voters`: the apps colour names by it.
+    pub keys: Vec<Ed25519Key>,
     pub selected: bool,
 }
 

@@ -98,10 +98,22 @@ internal fun PollVoters(poll: PollView?, close: () -> Unit) {
         text = {
             Column(Modifier.heightIn(max = 380.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 if (poll == null) Text("This poll is gone.", style = Tc.mono)
+                // Each option beside its voters, names in their chat colours.
                 poll?.options?.forEach { option ->
-                    Text(option.text, style = Tc.mono, modifier = Modifier.padding(top = 6.dp))
-                    if (option.voters.isEmpty()) Text("No votes", style = Tc.small)
-                    option.voters.forEach { Text(it, style = Tc.small) }
+                    Row(Modifier.fillMaxWidth().padding(top = 6.dp)) {
+                        Text(
+                            "${option.text}  ${option.voters.size}",
+                            style = Tc.mono.copy(color = Tc.lime),
+                            modifier = Modifier.weight(1f),
+                        )
+                        Column(Modifier.weight(1f)) {
+                            if (option.voters.isEmpty()) Text("no votes", style = Tc.small.copy(color = Tc.dim))
+                            option.voters.forEachIndexed { i, name ->
+                                val slot = option.slots.getOrNull(i)?.toInt() ?: 11
+                                Text(name, style = Tc.small.copy(color = Tc.slots.getOrNull(slot) ?: Tc.lime))
+                            }
+                        }
+                    }
                 }
             }
         },
