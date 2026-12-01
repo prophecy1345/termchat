@@ -3,14 +3,6 @@
 Shown inside termchat.app: Ctrl+P, n in the terminal, Settings → What's new in
 the desktop app.
 
-## Unreleased
-
-- Desktop: a tray icon on macOS, Windows and Linux desktops with a
-  StatusNotifier tray. A dot marks unread messages. The icon opens the app
-  and its menu offers **Open** and **Quit**. **Keep running in the tray when
-  the window is closed** is off by default and works on macOS, Windows and
-  X11 when the tray is available.
-
 ## 0.51.0
 
 - Private groups can create encrypted polls with up to ten options in the

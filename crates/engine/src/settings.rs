@@ -26,8 +26,6 @@ pub struct Settings {
     pub notify: bool,
     /// The desktop window's theme; it starts with the Android look (ADR-018).
     pub desktop_theme: String,
-    /// Desktop: hide the window on close when the system tray supports it.
-    pub keep_in_tray: bool,
     /// Minutes without input before the app locks itself (ADR-021).
     pub lock_minutes: u64,
     /// Tell contacts their messages arrived (ADR-041).
@@ -49,7 +47,6 @@ impl Default for Settings {
             sound: true,
             notify: false,
             desktop_theme: "termchat".into(),
-            keep_in_tray: false,
             lock_minutes: 5,
             receipts: true,
             read_receipts: false,
@@ -136,15 +133,12 @@ mod tests {
         let s = Settings {
             theme: "nord".into(),
             show_formatting: false,
-            keep_in_tray: true,
             ..Settings::default()
         };
         s.save(&path).unwrap();
         assert_eq!(Settings::load(&path), s);
         std::fs::write(&path, r#"{"theme":"nord"}"#).unwrap();
-        let old = Settings::load(&path);
-        assert!(old.show_formatting);
-        assert!(!old.keep_in_tray);
+        assert!(Settings::load(&path).show_formatting);
         std::fs::write(&path, b"{oops").unwrap();
         assert_eq!(Settings::load(&path), Settings::default());
         let _ = std::fs::remove_dir_all(&dir);

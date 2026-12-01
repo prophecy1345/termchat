@@ -9,7 +9,6 @@ mod logo;
 mod markdown;
 mod sprites;
 mod synth;
-mod tray;
 mod viewer;
 
 use std::path::PathBuf;
@@ -60,7 +59,6 @@ fn main() -> eframe::Result {
             Pal::fonts(&cc.egui_ctx);
             let pal = Pal::named(&settings.desktop_theme);
             pal.apply(&cc.egui_ctx);
-            let tray = (!matches!(screen, Screen::Busy)).then(|| tray::Tray::new(cc));
             Ok(Box::new(App {
                 settings,
                 path,
@@ -69,7 +67,6 @@ fn main() -> eframe::Result {
                 idle: Idle::default(),
                 _lock: lock,
                 badge: 0,
-                tray,
             }))
         }),
     )
@@ -123,11 +120,10 @@ struct App {
     settings: Settings,
     pal: Pal,
     idle: Idle,
-    /// Held while the app is running (ADR-018).
+    /// Held while the window is open (ADR-018).
     _lock: std::io::Result<Option<std::fs::File>>,
     /// The unread count last shown on the Dock icon or in the title.
     badge: u64,
-    tray: Option<tray::Tray>,
 }
 
 impl App {
@@ -161,12 +157,8 @@ impl App {
 
 impl eframe::App for App {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        let hidden = self
-            .tray
-            .as_mut()
-            .is_some_and(|tray| tray.update_window(ctx, self.settings.keep_in_tray));
         // Input after the time is up does not count: the check below locks.
-        if !hidden && ctx.input(|i| !i.events.is_empty()) {
+        if ctx.input(|i| !i.events.is_empty()) {
             self.idle.touch(self.settings.lock_after());
         }
         // Relay events arrive on a channel; a few checks a second are enough.
@@ -180,9 +172,6 @@ impl eframe::App for App {
         if unread != self.badge {
             self.badge = unread;
             badge::show(ctx, unread);
-            if let Some(tray) = &mut self.tray {
-                tray.show(unread);
-            }
         }
         let Screen::Main(chat) = &mut self.screen else {
             return;
@@ -190,14 +179,14 @@ impl eframe::App for App {
         if self.idle.elapsed() >= self.settings.lock_after() {
             return self.lock();
         }
-        let focused = !hidden && ctx.input(|i| i.viewport().focused.unwrap_or(true));
+        let focused = ctx.input(|i| i.viewport().focused.unwrap_or(true));
         chat.notify = self.settings.notify;
         chat.engine.receipts = self.settings.receipts;
         chat.engine.read_receipts = self.settings.read_receipts;
         if chat.notify {
             badge::allow();
         }
-        if let Some(note) = chat.step(focused, self.settings.sound, hidden) {
+        if let Some(note) = chat.step(focused, self.settings.sound) {
             self.wiped(note);
         }
     }

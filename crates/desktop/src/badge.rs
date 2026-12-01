@@ -81,12 +81,7 @@ pub fn alert() {
         .addNotificationRequest_withCompletionHandler(&request, None);
 }
 
-#[cfg(target_os = "windows")]
-pub fn alert() {
-    crate::tray::alert();
-}
-
-#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+#[cfg(not(target_os = "macos"))]
 pub fn alert() {
     termchat_engine::notify::system();
 }
