@@ -783,15 +783,6 @@ impl Chat {
                                 sprites::icon(ui, Icon::Pin, 1.0, p.accent).on_hover_text("pinned");
                             }
                             ui.label(RichText::new(name).monospace().color(colour));
-                            if c.ai {
-                                ui.label(
-                                    RichText::new("AI")
-                                        .monospace()
-                                        .small()
-                                        .strong()
-                                        .color(p.warn),
-                                );
-                            }
                             if termchat_engine::engine::muted(c.muted_until) {
                                 sprites::icon(ui, Icon::Muted, 1.0, p.dim).on_hover_text("muted");
                             }
@@ -1278,16 +1269,22 @@ impl Chat {
                             true => ("NEEDS A NEW INVITE: ASK THEM FOR ONE, OR SEND YOURS", false),
                             false => chat_state(c),
                         };
-                        ui.label(caps(state, if ok { p.accent } else { p.warn }));
                         if c.ai {
-                            let where_to = self
+                            // ADR-059: one line, all three facts: an AI, no
+                            // end-to-end encryption, where the text goes.
+                            let base = self
                                 .engine
                                 .ai_settings()
                                 .map(|s| s.base_url)
                                 .unwrap_or_default();
-                            let (first, second) = ai_notice(&where_to);
-                            ui.label(RichText::new(first).small().color(p.warn));
-                            ui.label(RichText::new(second).small().color(p.warn));
+                            let tip = ai_notice(&base).1;
+                            let host = termchat_engine::Engine::validate_ai_endpoint(&base)
+                                .map(|e| e.host)
+                                .unwrap_or(base);
+                            ui.label(caps(&format!("{state} · {host}"), p.warn))
+                                .on_hover_text(tip);
+                        } else {
+                            ui.label(caps(state, if ok { p.accent } else { p.warn }));
                         }
                         // ADR-038: say why its messages are not here yet.
                         if self.engine.chat_connecting(&c.key) {
@@ -1439,19 +1436,6 @@ impl Chat {
             return self.pick_bar(ui, p);
         }
         let ai = matches!(at, Open::Chat(i) if self.engine.data.contacts[i].ai);
-        if ai && ui.available_width() < 640.0 {
-            let where_to = self
-                .engine
-                .ai_settings()
-                .map(|s| s.base_url)
-                .unwrap_or_default();
-            let (first, second) = ai_notice(&where_to);
-            ui.label(
-                RichText::new(format!("{first} {second}"))
-                    .small()
-                    .color(p.warn),
-            );
-        }
         let timer = match at {
             Open::Chat(i) => self.engine.data.contacts[i].expires_in,
             Open::Group(g) => self.engine.data.groups[g].timer(),
@@ -2795,10 +2779,7 @@ mod tests {
         frame(&mut chat, &mut settings);
         let shown = texts(&frame(&mut chat, &mut settings));
         for want in [
-            "AI · NOT END-TO-END ENCRYPTED",
-            "AI, not a person. No end-to-end encryption to the AI.",
-            "Text sent here goes to the model server on this device",
-            "http://127.0.0.1:11434/v1",
+            "AI · NOT END-TO-END ENCRYPTED · 127.0.0.1",
             "Message to the AI provider",
         ] {
             assert!(

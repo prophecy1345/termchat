@@ -534,7 +534,12 @@ private fun Header(m: Model, c: ContactView, ask: (String) -> Unit) {
             Text(c.name, style = Tc.name)
             val (state, ok) = when {
                 c.notes -> "ONLY ON YOUR DEVICES" to true
-                c.ai -> "AI · NOT END-TO-END ENCRYPTED" to false
+                // ADR-059: one line, all three facts: an AI, no end-to-end encryption, where the text goes.
+                c.ai -> {
+                    val base = runCatching { a.aiSettings()?.baseUrl ?: "" }.getOrDefault("")
+                    val host = runCatching { java.net.URI(base).host }.getOrNull() ?: base
+                    "AI · NOT END-TO-END ENCRYPTED · $host" to false
+                }
                 c.left -> "LEFT" to false
                 c.blocked -> "BLOCKED" to false
                 c.needsInvite -> "NEEDS A NEW INVITE" to false
@@ -545,12 +550,6 @@ private fun Header(m: Model, c: ContactView, ask: (String) -> Unit) {
             // ADR-038: why its messages are not here yet.
             if (c.connecting) Text("CONNECTING…", style = Tc.caps.copy(color = Tc.warn))
             c.incognito?.let { Text("INCOGNITO AS ${it.uppercase()}", style = Tc.caps.copy(color = Tc.dim)) }
-            if (c.ai) {
-                val whereTo = runCatching { a.aiSettings()?.baseUrl ?: "" }.getOrDefault("")
-                val (first, second) = aiNotice(whereTo)
-                Text(first, style = Tc.small.copy(color = Tc.warn))
-                Text(second, style = Tc.small.copy(color = Tc.warn))
-            }
         }
         Box {
             IconTap("menu", "Chat menu") { menu = true }

@@ -112,7 +112,6 @@ fun Chats(m: Model) {
                             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                 if (c.pinned) PixelIcon("pin", Tc.lime)
                                 Text(c.name, style = Tc.mono.copy(color = if (c.blocked || c.archived) Tc.dim else Tc.text))
-                                if (c.ai) Text("AI", style = Tc.caps.copy(color = Tc.warn))
                                 if (c.mute != "off") PixelIcon("muted", Tc.dim)
                             }
                             val state = when {

@@ -673,7 +673,7 @@ fn chat_pane(
     let shown = typed.0.len().min(INPUT_ROWS);
     let ai_head = m.current().is_some_and(|c| c.ai);
     let [head, history, input] = Layout::vertical([
-        Constraint::Length(if ai_head { 3 } else { 1 }),
+        Constraint::Length(if ai_head { 2 } else { 1 }),
         Constraint::Min(1),
         Constraint::Length(u16::try_from(shown).unwrap_or(1) + 2),
     ])
@@ -797,21 +797,23 @@ fn chat_pane(
     };
     title.insert(0, Span::styled(head_name, bold));
     f.render_widget(Paragraph::new(Line::from(title)).style(bar), head);
-    if ai_head && head.height > 2 {
-        let where_to = m
+    if ai_head && head.height > 1 {
+        // ADR-059: one line, all three facts: an AI, no end-to-end
+        // encryption, where the text goes.
+        let base = m
             .engine
             .ai_settings()
             .map(|s| s.base_url)
             .unwrap_or_default();
-        let (first, second) = ai_notice(&where_to);
-        let style = Style::new().fg(t.peach);
-        for (n, text) in [first, second].into_iter().enumerate() {
-            let line = Rect::new(head.x, head.y + 1 + n as u16, head.width, 1);
-            f.render_widget(
-                Paragraph::new(Line::styled(format!(" {text}"), style)).style(bar),
-                line,
-            );
-        }
+        let host = termchat_engine::Engine::validate_ai_endpoint(&base)
+            .map(|e| e.host)
+            .unwrap_or(base);
+        let text = format!(" AI · not end-to-end encrypted · {host}");
+        let line = Rect::new(head.x, head.y + 1, head.width, 1);
+        f.render_widget(
+            Paragraph::new(Line::styled(text, Style::new().fg(t.peach))).style(bar),
+            line,
+        );
     }
     if group.is_some_and(|g| !g.left) && head.width >= 24 {
         let button = Rect::new(head.right() - 10, head.y, 10, 1);
