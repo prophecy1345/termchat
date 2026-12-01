@@ -1,0 +1,1 @@
+Restore checks the backup password before replacing anything, and a backup can carry its own duress password. Polls show each option beside who chose it.
