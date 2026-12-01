@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use ratatui::layout::Position;
-use termchat_core::proto::{Ed25519Key, REACTIONS, Ref};
+use termchat_core::proto::{Ed25519Key, MAX_POLL_OPTIONS, REACTIONS, Ref};
 
 use crate::data::{self, Contact, Group, Msg, MsgKey};
 use crate::engine::{
@@ -147,6 +147,12 @@ pub enum Popup {
     Unsend(MsgKey),
     /// ADR-027: the name of a new group.
     NewGroup(Input),
+    NewPoll(PollForm),
+    Poll {
+        target: PollTarget,
+        show_voters: bool,
+        scroll: usize,
+    },
     /// The open group's members, with the highlighted row.
     Members(usize),
     /// Contacts the admin can invite, with the highlighted row.
@@ -188,6 +194,33 @@ pub enum Popup {
     /// A device's new label, seen only by our own devices.
     RenameDevice(Ed25519Key, Input),
 }
+
+pub struct PollForm {
+    pub fields: Vec<Input>,
+    pub at: usize,
+    pub multi: bool,
+    pub error: String,
+}
+
+impl Default for PollForm {
+    fn default() -> Self {
+        Self {
+            fields: vec![Input::default(); 3],
+            at: 0,
+            multi: false,
+            error: String::new(),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct PollTarget {
+    pub group: [u8; 16],
+    pub author: Option<Ed25519Key>,
+    pub id: u64,
+}
+
+pub const NEW_POLL_KEY: u8 = 99;
 
 /// What Enter does with the typed text (ADR-025).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -462,7 +495,7 @@ impl App {
             },
             Screen::Main(m) => {
                 let hits = self.hits.borrow().clone();
-                let pager = matches!(m.popup, Some(Popup::Pager { .. }));
+                let pager = matches!(m.popup, Some(Popup::Pager { .. } | Popup::Poll { .. }));
                 let scrollable = pager || matches!(m.popup, Some(Popup::Links { .. }));
                 let view = if scrollable { hits.pager } else { hits.history };
                 let page = isize::try_from(view.height.max(2) - 1).unwrap_or(1);
@@ -531,6 +564,13 @@ impl App {
             return;
         }
         let row = |r: ratatui::layout::Rect| hits.list_offset + usize::from(at.y - r.y);
+        if e.kind == left
+            && let Some((_, target)) = hits.polls.iter().find(|(r, _)| r.contains(at))
+            && m.poll_row(*target).is_some()
+        {
+            m.open_poll(*target);
+            return;
+        }
         match e.kind {
             MouseEventKind::Down(MouseButton::Left) if hits.list.contains(at) => {
                 m.select(m.from_row(row(hits.list)))
@@ -578,6 +618,7 @@ impl App {
                         | Popup::Search(s)
                         | Popup::NewGroup(s),
                     ) => s.insert(&plain),
+                    Some(Popup::NewPoll(form)) => form.fields[form.at].insert(&plain),
                     // One bridge per pasted line; terminals often paste `\r` for a newline.
                     Some(Popup::Bridges { lines, .. }) => lines.extend(
                         text.split(['\r', '\n'])
@@ -864,6 +905,10 @@ impl Main {
             self.on_popup_key(popup, k, settings);
             return self.absorb();
         }
+        if k.code == KeyCode::F(NEW_POLL_KEY) && self.current_group().is_some_and(|g| !g.left) {
+            self.popup = Some(Popup::NewPoll(PollForm::default()));
+            return;
+        }
         if let Some(at) = self.picked {
             self.on_pick_key(at, k, settings.show_formatting);
             return self.absorb();
@@ -1058,7 +1103,7 @@ impl Main {
     pub(crate) fn links(&self, message: Ref) -> Vec<String> {
         self.locate(message)
             .and_then(|at| self.messages().get(at))
-            .filter(|m| m.file.is_none())
+            .filter(|m| m.file.is_none() && m.poll.is_none())
             .map_or_else(Vec::new, |m| link_addresses(&m.text))
     }
 
@@ -1090,6 +1135,15 @@ impl Main {
         // ADR-046: a note answers no one and takes a star, not a reaction.
         let note = group.is_none() && self.current().is_some_and(|c| c.notes);
         match k.code {
+            KeyCode::Char('v') if msg.poll.is_some() => {
+                if let (Some(g), Some(id)) = (self.current_group(), id) {
+                    self.open_poll(PollTarget {
+                        group: g.id,
+                        author: msg.author,
+                        id,
+                    });
+                }
+            }
             KeyCode::Char('s') if note => {
                 if let Err(e) = self.engine.toggle_star(at) {
                     self.status = e;
@@ -1135,6 +1189,9 @@ impl Main {
                 false => self.status = engine::OLDER_APP.into(),
             },
             KeyCode::Char('e') if !mine => self.status = not_ours.into(),
+            KeyCode::Char('e') if msg.poll.is_some() => {
+                self.status = "a poll cannot be edited".into()
+            }
             KeyCode::Char('e') if msg.file.is_some() => {
                 self.status = "a document cannot be edited; send it again".into();
             }
@@ -1194,6 +1251,26 @@ impl Main {
             }
             _ => {}
         }
+    }
+
+    pub fn poll_row(&self, target: PollTarget) -> Option<(usize, usize)> {
+        let g = self.group_index()?;
+        let group = &self.engine.data.groups[g];
+        if group.id != target.group {
+            return None;
+        }
+        let m = group.messages.iter().position(|m| {
+            m.id == Some(target.id) && m.author == target.author && m.poll.is_some()
+        })?;
+        Some((g, m))
+    }
+
+    fn open_poll(&mut self, target: PollTarget) {
+        self.popup = Some(Popup::Poll {
+            target,
+            show_voters: false,
+            scroll: 0,
+        });
     }
 
     fn select(&mut self, i: usize) {
@@ -1256,6 +1333,9 @@ impl Main {
             ('b', format!("back up your identity{nag}")),
             ('g', "new group".into()),
         ];
+        if self.current_group().is_some_and(|g| !g.left) {
+            rows.push(('p', "new poll".into()));
+        }
         // ADR-028: a new device links itself; the main one manages them.
         let e = &self.engine;
         if e.is_primary() && e.data.devices.is_none() && e.data.people() == 0 {
@@ -1751,6 +1831,89 @@ impl Main {
                     })
                 }
             },
+            Popup::NewPoll(mut form) => match k.code {
+                KeyCode::Esc => None,
+                KeyCode::Enter => {
+                    let Some(g) = self.group_index() else { return };
+                    let options = form
+                        .fields
+                        .iter()
+                        .skip(1)
+                        .map(|f| f.trim())
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_owned)
+                        .collect();
+                    match self.engine.poll(g, &form.fields[0], options, form.multi) {
+                        Ok(_) => None,
+                        Err(e) => {
+                            form.error = e;
+                            Some(Popup::NewPoll(form))
+                        }
+                    }
+                }
+                code => {
+                    let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
+                    match code {
+                        KeyCode::Tab => form.at = (form.at + 1) % form.fields.len(),
+                        KeyCode::BackTab => {
+                            form.at = (form.at + form.fields.len() - 1) % form.fields.len()
+                        }
+                        KeyCode::Char('a') if ctrl && form.fields.len() <= MAX_POLL_OPTIONS => {
+                            form.at = form.fields.len();
+                            form.fields.push(Input::default());
+                        }
+                        KeyCode::Char('t') if ctrl => form.multi = !form.multi,
+                        KeyCode::F(n)
+                            if (ROW_KEY..ROW_KEY + form.fields.len() as u8).contains(&n) =>
+                        {
+                            form.at = usize::from(n - ROW_KEY);
+                        }
+                        _ => {
+                            form.fields[form.at].on_key(k);
+                        }
+                    }
+                    Some(Popup::NewPoll(form))
+                }
+            },
+            Popup::Poll {
+                target,
+                mut show_voters,
+                mut scroll,
+            } if k.code != KeyCode::Esc => {
+                let Some((g, m)) = self.poll_row(target) else {
+                    return;
+                };
+                let Some(poll) = self.engine.group_poll(g, m) else {
+                    return;
+                };
+                match k.code {
+                    KeyCode::Char('v') => {
+                        show_voters = !show_voters;
+                        scroll = 0;
+                    }
+                    KeyCode::Char('c')
+                        if poll.active && self.engine.data.groups[g].messages[m].mine =>
+                    {
+                        if let Err(e) = self.engine.close_poll(g, m) {
+                            self.status = e;
+                        }
+                    }
+                    KeyCode::Char(c @ '0'..='9') if poll.active && !show_voters => {
+                        let choice = (c as u8 + 9 - b'0') % 10;
+                        if usize::from(choice) < poll.options.len()
+                            && let Err(e) = self.engine.toggle_poll_option(g, m, choice)
+                        {
+                            self.status = e;
+                        }
+                    }
+                    _ => {}
+                }
+                Some(Popup::Poll {
+                    target,
+                    show_voters,
+                    scroll,
+                })
+            }
             Popup::Menu(at) => match pick(&self.menu(), at, k) {
                 Err(at) => Some(Popup::Menu(at)),
                 Ok(None) => None,
@@ -1759,6 +1922,7 @@ impl Main {
                     Some(Popup::Settings { tab: 0, at })
                 }
                 Ok(Some('k')) => Some(pager(Doc::Keys)),
+                Ok(Some('p')) => Some(Popup::NewPoll(PollForm::default())),
                 Ok(Some('m')) => Some(pager(Doc::Manual)),
                 Ok(Some('n')) => {
                     self.engine.news_seen();
@@ -2283,6 +2447,7 @@ impl Main {
             | Popup::AddDevice(_)
             | Popup::RenameDevice(..)
             | Popup::NewGroup(_)
+            | Popup::Poll { .. }
             | Popup::Rename(_)
             | Popup::Incognito(_)
             | Popup::Search(_)
@@ -2387,7 +2552,9 @@ impl Main {
 /// Scrolls the open pager, or else the chat: `by` rows up (positive) or down.
 fn scroll(m: &mut Main, by: isize, hits: &Hits) {
     match &mut m.popup {
-        Some(Popup::Pager { scroll, .. } | Popup::Links { scroll, .. }) => {
+        Some(
+            Popup::Pager { scroll, .. } | Popup::Links { scroll, .. } | Popup::Poll { scroll, .. },
+        ) => {
             *scroll = scroll.saturating_add_signed(-by).min(hits.pager_max);
         }
         None => m.scroll = m.scroll.saturating_add_signed(by).min(hits.max_scroll),

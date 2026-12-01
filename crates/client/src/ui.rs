@@ -16,8 +16,8 @@ use termchat_core::proto::Invite;
 use termchat_core::{fingerprint, safety_number};
 
 use crate::app::{
-    AdminChange, App, Compose, Doc, Main, Popup, ROW_KEY, Screen, Share, TAB_KEY, TABS, TOAST_KEY,
-    Toast, Unlock,
+    AdminChange, App, Compose, Doc, Main, NEW_POLL_KEY, PollTarget, Popup, ROW_KEY, Screen, Share,
+    TAB_KEY, TABS, TOAST_KEY, Toast, Unlock,
 };
 use crate::data::{Contact, Status, reaction_buckets};
 use crate::form::Form;
@@ -190,6 +190,7 @@ pub struct Hits {
     pub pager_max: usize,
     /// Buttons and menu rows: a click is the key they stand for.
     pub keys: Vec<(Rect, KeyEvent)>,
+    pub polls: Vec<(Rect, PollTarget)>,
 }
 
 fn key(code: KeyCode) -> KeyEvent {
@@ -773,6 +774,16 @@ fn chat_pane(
     };
     title.insert(0, Span::styled(head_name, bold));
     f.render_widget(Paragraph::new(Line::from(title)).style(bar), head);
+    if group.is_some_and(|g| !g.left) && head.width >= 24 {
+        let button = Rect::new(head.right() - 10, head.y, 10, 1);
+        f.render_widget(
+            Paragraph::new(" New poll ").style(Style::new().bg(t.surface0).fg(t.accent)),
+            button,
+        );
+        if m.popup.is_none() {
+            h.keys.push((button, key(KeyCode::F(NEW_POLL_KEY))));
+        }
+    }
     let msgs: &[crate::data::Msg] = match (chat, group) {
         (Some(c), _) => &c.messages,
         (None, Some(g)) => &g.messages,
@@ -791,6 +802,8 @@ fn chat_pane(
     let pane = history.inner(Margin::new(1, 1));
     let width = usize::from(pane.width).max(1);
     let mut lines: Vec<Line> = Vec::new();
+    let mut poll_links = Vec::new();
+    let group_index = m.group_index();
     let mut prev: Option<&crate::data::Msg> = None;
     let mut picked_line = None;
     let in_notes = m.current().is_some_and(|c| c.notes);
@@ -867,7 +880,7 @@ fn chat_pane(
                 q.id == Some(r.id) && (group.is_some() || q.mine != r.theirs) && !q.deleted
             });
             let quote = match quoted {
-                Some(q) if show_formatting && q.file.is_none() => {
+                Some(q) if show_formatting && q.file.is_none() && q.poll.is_none() => {
                     let (lines, _) =
                         message_lines(t, &q.text, width.saturating_sub(2).max(1), true);
                     lines.into_iter().next().unwrap_or_default().spans
@@ -890,7 +903,7 @@ fn chat_pane(
         }
         let (mut body, code_last) = match file {
             Some(text) => (vec![Line::from(text)], false),
-            None => message_lines(t, &msg.text, width, show_formatting),
+            None => message_lines(t, &msg.text, width, show_formatting && msg.poll.is_none()),
         };
         // Keep status marks off the clipped code row.
         let mut last = if code_last {
@@ -948,6 +961,29 @@ fn chat_pane(
         if !code_last || !spans.is_empty() {
             lines.push(last.style(row));
         }
+        if let (Some(g), Some(group), Some(id)) = (group_index, group, msg.id)
+            && let Some(poll) = m.engine.group_poll(g, n)
+        {
+            for option in &poll.options {
+                lines.push(
+                    poll_option(t, option, poll.voters, "", &clean(&option.text), width).style(row),
+                );
+            }
+            poll_links.push((
+                lines.len(),
+                PollTarget {
+                    group: group.id,
+                    author: msg.author,
+                    id,
+                },
+            ));
+            let link = if poll.closed {
+                "Poll closed · View poll"
+            } else {
+                "Open poll"
+            };
+            lines.push(Line::styled(fit(link, width), Style::new().fg(t.accent)));
+        }
     }
 
     // Bottom-anchored: `scroll` counts rows up from the newest one.
@@ -958,6 +994,13 @@ fn chat_pane(
     };
     // A picked message is always in view.
     let picked_row = picked_line.map(|at| rows(&lines[..at]));
+    let mut last = 0;
+    let mut poll_row = 0;
+    for (at, _) in &mut poll_links {
+        poll_row += rows(&lines[last..*at]);
+        last = *at;
+        *at = poll_row;
+    }
     let text = Paragraph::new(lines).wrap(Wrap { trim: false });
     let total = text.line_count(pane.width);
     let max = total.saturating_sub(usize::from(pane.height));
@@ -973,12 +1016,23 @@ fn chat_pane(
     );
     h.history = pane;
     h.max_scroll = max;
+    for (row, target) in poll_links {
+        if let Some(y) = row.checked_sub(top).and_then(|n| u16::try_from(n).ok())
+            && y < pane.height.saturating_sub(u16::from(m.picked.is_some()))
+        {
+            h.polls
+                .push((Rect::new(pane.x, pane.y + y, pane.width, 1), target));
+        }
+    }
     if max > 0 {
         scrollbar(f, t, history.inner(Margin::new(0, 1)), max, top);
     }
     if let Some(at) = m.picked {
         // Only one's own messages can be edited or deleted.
         let hint = match msgs.get(at).is_some_and(|p| p.mine) {
+            _ if msgs.get(at).is_some_and(|p| p.poll.is_some()) => {
+                " v poll · ↵ answer · 1–7 react · d delete own · esc "
+            }
             _ if in_notes => {
                 " c copy · l link · e edit · d delete · s star · f forward · m remind · space mark · x delete here · esc "
             }
@@ -998,6 +1052,36 @@ fn chat_pane(
         f.render_widget(Paragraph::new(hint).alignment(Alignment::Right), row);
     }
     input_bar(f, t, m, input, typed);
+}
+
+fn poll_option(
+    t: &Palette,
+    option: &crate::data::PollOption,
+    voters: usize,
+    prefix: &str,
+    label: &str,
+    width: usize,
+) -> Line<'static> {
+    let count = option.voters.len();
+    let suffix = format!(
+        " {count}{}",
+        if option.selected { " (selected)" } else { "" }
+    );
+    let length = 8.min(width.saturating_sub(prefix.len() + suffix.len() + 3));
+    let filled = (count * length)
+        .checked_div(voters)
+        .unwrap_or(0)
+        .min(length);
+    let label = fit(
+        label,
+        width.saturating_sub(prefix.len() + suffix.len() + length + 1),
+    );
+    Line::from(vec![
+        Span::raw(format!("{prefix}{label} ")),
+        Span::styled(" ".repeat(filled), Style::new().bg(t.accent)),
+        Span::styled(" ".repeat(length - filled), Style::new().bg(t.surface0)),
+        Span::raw(suffix),
+    ])
 }
 
 /// The history wraps prose and links. Fenced rows are clipped before the widget wraps them.
@@ -1753,6 +1837,136 @@ fn popup_pane(
             ];
             let buttons = [("↵ create", true, key(KeyCode::Enter)), cancel];
             window(f, t, h, "new group", lines, &buttons, 56, false);
+        }
+        Popup::NewPoll(form) => {
+            let width = usize::from(f.area().width.min(64).saturating_sub(4));
+            let shown = usize::from(f.area().height.saturating_sub(8)).max(1);
+            let first = (form.at + 1).saturating_sub(shown);
+            let mut lines = vec![Line::from(fit("Group members can see who voted.", width))];
+            for (i, input) in form.fields.iter().enumerate().skip(first).take(shown) {
+                let label = if i == 0 {
+                    "Question ".to_string()
+                } else {
+                    format!("Option {i} ")
+                };
+                let mut line = field(
+                    t,
+                    input,
+                    (i == form.at).then(|| input.cursor_chars()),
+                    width.saturating_sub(label.len()),
+                );
+                line.spans.insert(0, Span::raw(label));
+                lines.push(line);
+            }
+            if !form.error.is_empty() {
+                lines.push(Line::styled(
+                    fit(&form.error, width),
+                    Style::new().fg(t.red),
+                ));
+            }
+            let multi = if form.multi {
+                "Multiple answers on"
+            } else {
+                "Multiple answers off"
+            };
+            let mut buttons = vec![
+                ("Create poll", true, key(KeyCode::Enter)),
+                (multi, false, ctrl('t')),
+            ];
+            if form.fields.len() <= termchat_core::proto::MAX_POLL_OPTIONS {
+                buttons.push(("Add option", false, ctrl('a')));
+            }
+            let body = window(f, t, h, "new poll", lines, &buttons, 64, false);
+            for (n, i) in (first..form.fields.len()).take(shown).enumerate() {
+                click_row(h, body, n + 1, key(KeyCode::F(ROW_KEY + i as u8)));
+            }
+        }
+        Popup::Poll {
+            target,
+            show_voters,
+            scroll,
+        } => {
+            let Some((g, at)) = m.poll_row(*target) else {
+                window(
+                    f,
+                    t,
+                    h,
+                    "poll",
+                    vec![Line::from("This poll is gone.")],
+                    &[cancel],
+                    52,
+                    false,
+                );
+                return;
+            };
+            let Some(poll) = m.engine.group_poll(g, at) else {
+                return;
+            };
+            let msg = &m.engine.data.groups[g].messages[at];
+            let width = usize::from(f.area().width.min(64).saturating_sub(4));
+            let question = fit(&clean(&msg.text), width);
+            let status = if poll.closed { " · closed" } else { "" };
+            let mut lines = vec![
+                Line::styled(question, strong),
+                Line::from(fit(&format!("{} voted{status}", poll.voters), width)),
+            ];
+            let mut choices = Vec::new();
+            let mut option_lines = Vec::new();
+            for (i, option) in poll.options.iter().enumerate() {
+                let digit = char::from(b'0' + (i as u8 + 1) % 10);
+                let label = clean(&option.text);
+                if *show_voters {
+                    option_lines.extend(
+                        wrap(&label, width.max(1), 0)
+                            .0
+                            .into_iter()
+                            .map(|line| Line::styled(line, strong)),
+                    );
+                    if option.voters.is_empty() {
+                        option_lines.push(Line::from("No votes"));
+                    }
+                    option_lines.extend(
+                        option
+                            .voters
+                            .iter()
+                            .map(|voter| Line::from(fit(voter, width))),
+                    );
+                } else {
+                    let first = format!("{digit} ");
+                    let (label, _) = wrap(&label, width.saturating_sub(26).max(1), 0);
+                    for (row, text) in label.into_iter().enumerate() {
+                        option_lines.push(if row == 0 {
+                            poll_option(t, option, poll.voters, &first, &text, width)
+                        } else {
+                            Line::from(format!("  {text}"))
+                        });
+                        choices.push(digit);
+                    }
+                }
+            }
+            let shown = usize::from(f.area().height.saturating_sub(8)).max(1);
+            let max = option_lines.len().saturating_sub(shown);
+            let first = (*scroll).min(max);
+            lines.extend(option_lines.into_iter().skip(first).take(shown));
+            let mut buttons = vec![
+                (
+                    if *show_voters { "Options" } else { "Voters" },
+                    false,
+                    key(KeyCode::Char('v')),
+                ),
+                ("Close", false, esc),
+            ];
+            if msg.mine && poll.active {
+                buttons.insert(0, ("Close poll", true, key(KeyCode::Char('c'))));
+            }
+            let body = window(f, t, h, "poll", lines, &buttons, 64, false);
+            h.pager = body;
+            h.pager_max = max;
+            if poll.active {
+                for (n, digit) in choices.into_iter().skip(first).take(shown).enumerate() {
+                    click_row(h, body, n + 2, key(KeyCode::Char(digit)));
+                }
+            }
         }
         Popup::Members(at) => {
             let Some(g) = m.current_group() else { return };
