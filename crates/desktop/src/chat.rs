@@ -1988,6 +1988,14 @@ fn messages(ui: &mut egui::Ui, p: &Pal, v: View) -> Option<Act> {
         ui.with_layout(Layout::top_down(align), |ui| {
             ui.set_max_width(width * 0.7);
             let mut links = Vec::new();
+            // egui gives a click to the widget placed last. The bubble's own
+            // click goes under its content, at last frame's rect, so the poll
+            // options and buttons inside the bubble still get theirs.
+            let under_id = ui.make_persistent_id(("bubble", n, m.at));
+            let under = ui
+                .ctx()
+                .data(|d| d.get_temp::<egui::Rect>(under_id))
+                .map(|rect| ui.interact(rect, under_id, egui::Sense::click()));
             let bubble = egui::Frame::new()
                 .fill(if m.mine { p.mine } else { p.theirs })
                 .stroke(match on {
@@ -2065,23 +2073,23 @@ fn messages(ui: &mut egui::Ui, p: &Pal, v: View) -> Option<Act> {
                     }
                 })
                 .response;
+            ui.ctx().data_mut(|d| d.insert_temp(under_id, bubble.rect));
             let pointable = v.rich && m.id.is_some() && !m.deleted;
             // ADR-046: a note answers no one and takes no reactions.
             let note = v.filter.is_some();
             if v.picked.is_some() {
-                if me.is_some() && bubble.interact(egui::Sense::click()).clicked() {
+                if me.is_some() && under.as_ref().is_some_and(|r| r.clicked()) {
                     act = Some(Act::Pick(n));
                 }
-            } else if pointable || (m.file.is_none() && !m.deleted) {
-                let r = bubble
-                    .interact(egui::Sense::click())
-                    .on_hover_text(match (note, m.mine) {
-                        (true, _) => "Right-click: forward, edit, delete",
-                        (false, true) => {
-                            "Double-click: answer. Right-click: react, forward, edit, delete"
-                        }
-                        (false, false) => "Double-click: answer. Right-click: react, forward",
-                    });
+            } else if let Some(r) = under.filter(|_| pointable || (m.file.is_none() && !m.deleted))
+            {
+                let r = r.on_hover_text(match (note, m.mine) {
+                    (true, _) => "Right-click: forward, edit, delete",
+                    (false, true) => {
+                        "Double-click: answer. Right-click: react, forward, edit, delete"
+                    }
+                    (false, false) => "Double-click: answer. Right-click: react, forward",
+                });
                 // As in most desktop messengers.
                 if pointable && r.double_clicked() && !note {
                     act = Some(Act::Reply(n));
