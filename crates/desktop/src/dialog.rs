@@ -182,6 +182,17 @@ pub struct Passwords {
 }
 
 impl Dialog {
+    /// The form for a new AI contact, empty.
+    pub(crate) fn new_ai() -> Self {
+        Dialog::AiConfig {
+            index: None,
+            base_url: String::new(),
+            model: String::new(),
+            key: Zeroizing::default(),
+            error: String::new(),
+        }
+    }
+
     pub fn add() -> Self {
         Self::Add {
             invite: String::new(),
@@ -780,6 +791,21 @@ impl Chat {
                     p,
                     "HTTPS is required except on this device's localhost. Use a key with the smallest spending limit the provider offers.",
                 );
+                // A preset fills only the base URL of a new contact (ADR-059).
+                if index.is_none() {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label("Fill in:");
+                        for (label, preset) in [
+                            ("Ollama", termchat_engine::ai::Preset::Ollama),
+                            ("OpenRouter", termchat_engine::ai::Preset::OpenRouter),
+                            ("Gemini", termchat_engine::ai::Preset::Gemini),
+                        ] {
+                            if ui.button(label).clicked() {
+                                *base_url = preset.base_url().into();
+                            }
+                        }
+                    });
+                }
                 egui::Grid::new("ai-config").num_columns(2).show(ui, |ui| {
                     ui.label("Base URL");
                     ui.text_edit_singleline(base_url);
@@ -1740,26 +1766,11 @@ impl Chat {
                         hint(
                             ui,
                             p,
-                            "A preset fills only the base URL; type the model yourself. HTTPS is required except on localhost.",
+                            "Each AI contact has its own address, model and key. HTTPS is required except on localhost.",
                         );
-                        ui.horizontal_wrapped(|ui| {
-                            for (label, preset) in [
-                                ("Add AI contact", termchat_engine::ai::Preset::Custom),
-                                ("Ollama local", termchat_engine::ai::Preset::Ollama),
-                                ("OpenRouter", termchat_engine::ai::Preset::OpenRouter),
-                                ("Gemini", termchat_engine::ai::Preset::Gemini),
-                            ] {
-                                if ui.button(label).clicked() {
-                                    next = Some(Dialog::AiConfig {
-                                        index: None,
-                                        base_url: preset.base_url().into(),
-                                        model: String::new(),
-                                        key: Zeroizing::default(),
-                                        error: String::new(),
-                                    });
-                                }
-                            }
-                        });
+                        if ui.button("Add AI contact").clicked() {
+                            next = Some(Dialog::new_ai());
+                        }
                         if contacts.is_empty() {
                             ui.label("No AI contacts yet.");
                         }

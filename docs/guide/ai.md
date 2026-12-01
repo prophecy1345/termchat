@@ -14,7 +14,7 @@ The boundary is strict: the AI never reads your other chats. Only text you type 
 ## Turning it on
 
 - **Terminal:** **Ctrl+P**, then **q** for the AI settings, or **d** in the same menu to add one directly. (`i` already means an incognito invite.)
-- **Desktop:** **Settings → AI**, or the **AI** button beside **Add**.
+- **Desktop:** **Settings → AI → Add AI contact**, or **Add → AI contact** at the bottom left. **Fill in** puts a preset address into the form.
 - **Android:** ⋮ → **Settings → AI**, or **Add AI contact** on the **Add contact** screen.
 
 Fill in the base URL, model and optional API key. New contacts are named after the provider or model by default; the name can be changed like any local contact name. **Edit endpoint and model** opens the current values, so a model or address can be changed without retyping everything. The key is never shown and is replaced only through its separate action. Presets are for a new contact, not a hidden overwrite of an existing one.

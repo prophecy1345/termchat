@@ -720,22 +720,17 @@ impl Chat {
         }
         ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
             ui.horizontal(|ui| {
-                if ui
-                    .button("Add")
-                    .on_hover_text("Add a contact from their invite")
-                    .clicked()
-                {
-                    self.dialog = Some(Dialog::add());
-                }
-                if ui.button("AI").on_hover_text("Add an AI contact").clicked() {
-                    self.dialog = Some(Dialog::AiConfig {
-                        index: None,
-                        base_url: String::new(),
-                        model: String::new(),
-                        key: Default::default(),
-                        error: String::new(),
-                    });
-                }
+                let add = ui.button("Add");
+                egui::Popup::menu(&add).show(|ui| {
+                    if ui.button("Contact from invite").clicked() {
+                        self.dialog = Some(Dialog::add());
+                        ui.close();
+                    }
+                    if ui.button("AI contact").clicked() {
+                        self.dialog = Some(Dialog::new_ai());
+                        ui.close();
+                    }
+                });
                 if ui
                     .button("Invite")
                     .on_hover_text("Your invite, to send to a friend")
