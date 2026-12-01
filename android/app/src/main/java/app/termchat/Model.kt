@@ -58,6 +58,7 @@ class Model(private val context: Context) : Listener {
     /** The chat or group whose local icon is being chosen. */
     var picking by mutableStateOf<app.termchat.engine.Place?>(null)
     var notice by mutableStateOf<String?>(null)
+    var aiForm by mutableStateOf(false)
     var wipeAnyway by mutableStateOf<String?>(null)
     var leaving by mutableStateOf(false)
     /** Shown on the first-run screen after a wipe. */

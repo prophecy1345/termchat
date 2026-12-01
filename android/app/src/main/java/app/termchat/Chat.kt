@@ -536,7 +536,7 @@ private fun Header(m: Model, c: ContactView, ask: (String) -> Unit) {
                 c.notes -> "ONLY ON YOUR DEVICES" to true
                 // ADR-059: one line, all three facts: an AI, no end-to-end encryption, where the text goes.
                 c.ai -> {
-                    val base = runCatching { a.aiSettings()?.baseUrl ?: "" }.getOrDefault("")
+                    val base = runCatching { a.aiSettings(c.index)?.baseUrl ?: "" }.getOrDefault("")
                     val host = runCatching { java.net.URI(base).host }.getOrNull() ?: base
                     "AI · NOT END-TO-END ENCRYPTED · $host" to false
                 }
@@ -875,7 +875,7 @@ internal fun ForwardTo(m: Model, from: Place, at: MessageKey, done: () -> Unit) 
     val file = source?.fileName != null
     var confirmAi by remember { mutableStateOf<ContactView?>(null) }
     confirmAi?.let { ai ->
-        val whereTo = runCatching { a.aiSettings()?.baseUrl ?: "" }.getOrDefault("")
+        val whereTo = runCatching { a.aiSettings(ai.index)?.baseUrl ?: "" }.getOrDefault("")
         val (first, second) = aiNotice(whereTo)
         AlertDialog(
             onDismissRequest = { confirmAi = null },

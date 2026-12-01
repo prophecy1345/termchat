@@ -169,6 +169,10 @@ fun Add(m: Model) = Panel(m, "Add contact") {
         Flat("Add incognito", color = Tc.dim, enabled = invite.isNotBlank()) { add(invite, true) }
     }
     Text("Incognito: they get a new identity of yours, used only with them.", style = Tc.small)
+    Line()
+    Text("AI CONTACT", style = Tc.caps)
+    Text("AI is not a person and never uses end-to-end encryption.", style = Tc.small.copy(color = Tc.warn))
+    Flat("Add AI contact") { m.aiForm = true; m.screen = Screen.Settings(4) }
     if (error.isNotEmpty()) Text(error, style = Tc.small.copy(color = Tc.warn))
 }
 
@@ -235,8 +239,18 @@ fun Settings(m: Model, firstTab: Int = 0) = Panel(m, "Settings") {
     var f4 by remember { mutableStateOf("") }
     var f5 by remember { mutableStateOf("") }
     var result by remember { mutableStateOf("") }
+    var aiIndex by remember { mutableStateOf(0u) }
     fun open(which: String) { form = which; f1 = ""; f2 = ""; f3 = ""; f4 = ""; f5 = ""; result = "" }
-    fun openAi(base: String) { open("ai"); f1 = base }
+    fun openAi(base: String) { open("ai"); aiIndex = 0u; f1 = base }
+    fun openAiEdit(index: UInt, base: String, model: String) { open("ai-edit"); aiIndex = index; f1 = base; f2 = model }
+    fun openAiKey(index: UInt) { open("ai-key"); aiIndex = index }
+    fun openAiDelete(index: UInt) { open("delete-ai"); aiIndex = index }
+    LaunchedEffect(m.aiForm) {
+        if (m.aiForm) {
+            openAi("")
+            m.aiForm = false
+        }
+    }
 
     // Backup: written to a private temporary file, copied to where the user picked, then erased.
     val save = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { uri ->
@@ -394,44 +408,45 @@ fun Settings(m: Model, firstTab: Int = 0) = Panel(m, "Settings") {
     MenuRow("termchat.app ${app.termchat.engine.version()}", "Your fingerprint ${a.fingerprint()}") {}
     }
     if (tab == 4) {
-    val ai = a.aiSettings()
-    if (ai == null) {
-        Text("AI is off. It is not a person and never uses end-to-end encryption.", style = Tc.small.copy(color = Tc.warn))
-        MenuRow("Enable AI contact", "Choose an endpoint and type the model yourself") { openAi("") }
-    } else {
-        val (first, second) = aiNotice(ai.baseUrl)
-        Text(first, style = Tc.small.copy(color = Tc.warn))
-        Text(second, style = Tc.small.copy(color = Tc.warn))
-        Text("Model: ${ai.model}", style = Tc.small)
-        Text("API key: ${if (ai.keyStored) "stored" else "not stored"}", style = Tc.small)
-        if (ai.inFlight) Text("request running", style = Tc.small.copy(color = Tc.warn))
-        MenuRow("AI contact enabled: ${if (ai.enabled) "on" else "off"}", "Off: no requests; settings and local history stay until deletion") {
-            runCatching { a.setAiEnabled(!ai.enabled) }.onFailure { result = it.message ?: "$it" }
-            m.changed()
-        }
-    }
+    Text("AI is not a person. Everything sent there goes to the provider, without termchat end-to-end encryption.", style = Tc.small.copy(color = Tc.warn))
     Text("A preset fills only the base URL; type the model yourself. HTTPS is required except on localhost.", style = Tc.small)
     for ((label, preset) in listOf(
-        "Custom endpoint" to AiPreset.CUSTOM,
+        "Add AI contact" to AiPreset.CUSTOM,
         "Ollama local" to AiPreset.OLLAMA,
         "OpenRouter" to AiPreset.OPEN_ROUTER,
         "Gemini" to AiPreset.GEMINI,
     )) {
         MenuRow(label) { openAi(a.aiPresetUrl(preset)) }
     }
-    if (ai != null) {
-        MenuRow("Replace API key", "The saved key is never shown whole again") { open("ai-key") }
+    val contacts = a.aiContacts()
+    if (contacts.isEmpty()) Text("No AI contacts yet.", style = Tc.small)
+    for (ai in contacts) {
+        Line()
+        Text(ai.name, style = Tc.name)
+        val (_, second) = aiNotice(ai.baseUrl)
+        Text(second, style = Tc.small.copy(color = Tc.warn))
+        Text("Model: ${ai.model}", style = Tc.small)
+        Text("API key: ${if (ai.keyStored) "stored" else "not stored"}", style = Tc.small)
+        if (ai.inFlight) Text("request running", style = Tc.small.copy(color = Tc.warn))
+        MenuRow("AI contact enabled: ${if (ai.enabled) "on" else "off"}", "Off: no requests; settings and local history stay until deletion") {
+            runCatching { a.setAiEnabled(ai.index, !ai.enabled) }.onFailure { result = it.message ?: "$it" }
+            m.changed()
+        }
+        MenuRow("Edit endpoint and model", "The key, memory and local history stay as they are") {
+            openAiEdit(ai.index, ai.baseUrl, ai.model)
+        }
+        MenuRow("Replace API key", "The saved key is never shown whole again") { openAiKey(ai.index) }
         if (ai.keyStored) MenuRow("Remove API key") {
-            runCatching { a.removeAiKey() }.onFailure { result = it.message ?: "$it" }
+            runCatching { a.removeAiKey(ai.index) }.onFailure { result = it.message ?: "$it" }
             m.changed()
         }
         MenuRow("Clear memory", "Future requests include nothing before now; the provider may keep what was already sent") {
-            runCatching { a.clearAiMemory() }
+            runCatching { a.clearAiMemory(ai.index) }
                 .onSuccess { result = "AI memory cleared; the provider may keep what was already sent" }
                 .onFailure { result = it.message ?: "$it" }
             m.changed()
         }
-        MenuRow("Delete AI contact", "Deletes local history, settings and the stored key", color = Tc.danger) { open("delete-ai") }
+        MenuRow("Delete AI contact", "Deletes local history, settings and the stored key", color = Tc.danger) { openAiDelete(ai.index) }
     }
     }
 
@@ -448,6 +463,7 @@ fun Settings(m: Model, firstTab: Int = 0) = Panel(m, "Settings") {
                     "password" -> "Change password"
                     "duress" -> "Duress password"
                     "ai" -> "AI contact"
+                    "ai-edit" -> "Edit AI contact"
                     "ai-key" -> "AI API key"
                     "delete-ai" -> "Delete AI contact"
                     else -> "Wipe everything"
@@ -476,8 +492,8 @@ fun Settings(m: Model, firstTab: Int = 0) = Panel(m, "Settings") {
                         Field(f3, { f3 = it }, "API key (optional)", Modifier.fillMaxWidth(), secret = true)
                         Flat("Save") {
                             runCatching {
-                                val index = a.configureAi(f1, f2)
-                                if (f3.isNotBlank()) a.replaceAiKey(f3)
+                                val index = a.addAi(f1, f2)
+                                if (f3.isNotBlank()) a.replaceAiKey(index, f3)
                                 index
                             }.onSuccess {
                                 f1 = ""; f2 = ""; f3 = ""
@@ -487,11 +503,22 @@ fun Settings(m: Model, firstTab: Int = 0) = Panel(m, "Settings") {
                             m.changed()
                         }
                     }
+                    "ai-edit" -> {
+                        Text("The endpoint and model may be edited. The key, memory and local history stay as they are; the provider may keep what was already sent.", style = Tc.small)
+                        Field(f1, { f1 = it }, "Base URL", Modifier.fillMaxWidth())
+                        Field(f2, { f2 = it }, "Model", Modifier.fillMaxWidth())
+                        Flat("Save") {
+                            runCatching { a.editAi(aiIndex, f1, f2) }
+                                .onSuccess { result = "AI endpoint and model saved"; form = null }
+                                .onFailure { result = it.message ?: "$it" }
+                            m.changed()
+                        }
+                    }
                     "ai-key" -> {
                         Text("The key is stored only inside the encrypted state on this phone. It is never shown whole again, never backed up and never synced.", style = Tc.small)
                         Field(f1, { f1 = it }, "API key", Modifier.fillMaxWidth(), secret = true)
                         Flat("Replace") {
-                            runCatching { a.replaceAiKey(f1) }
+                            runCatching { a.replaceAiKey(aiIndex, f1) }
                                 .onSuccess { f1 = ""; result = "API key replaced"; form = null }
                                 .onFailure { result = it.message ?: "$it" }
                             m.changed()
@@ -500,10 +527,13 @@ fun Settings(m: Model, firstTab: Int = 0) = Panel(m, "Settings") {
                     "delete-ai" -> {
                         Text("Deletes the pseudo-contact, its local history, settings and the stored key from this phone. The provider may keep what was already sent according to its own policy.", style = Tc.small.copy(color = Tc.warn))
                         Flat("Delete", color = Tc.danger) {
-                            a.deleteAi()
-                            form = null
-                            result = "AI contact deleted"
-                            m.screen = Screen.Chats
+                            runCatching { a.deleteAi(aiIndex) }
+                                .onSuccess {
+                                    form = null
+                                    result = "AI contact deleted"
+                                    m.screen = Screen.Chats
+                                }
+                                .onFailure { result = it.message ?: "$it" }
                             m.changed()
                         }
                     }
