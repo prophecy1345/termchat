@@ -29,6 +29,18 @@ pub(crate) const LINK_CONFIRMED: &str = "confirmed: linking finishes when the ot
 
 pub enum Dialog {
     Notice(String),
+    NewPoll {
+        group: [u8; 16],
+        question: String,
+        options: Vec<String>,
+        multi: bool,
+        error: String,
+    },
+    PollVoters {
+        group: [u8; 16],
+        author: Option<[u8; 32]>,
+        id: u64,
+    },
     /// Cmd+K: go to the chat or group whose name holds the query; `focus`
     /// until the field has taken the keyboard once.
     Jump {
@@ -200,6 +212,77 @@ impl Chat {
     fn body(&mut self, ui: &mut egui::Ui, p: &Pal, s: &mut Settings, d: &mut Dialog) -> bool {
         let open = self.open.and_then(|k| self.engine.index(&k));
         match d {
+            Dialog::NewPoll {
+                group,
+                question,
+                options,
+                multi,
+                error,
+            } => {
+                let Some(g) = self.engine.group_index(group) else {
+                    return false;
+                };
+                ui.heading("New poll");
+                ui.label("Group members can see who voted.");
+                ui.label("Question");
+                ui.add(egui::TextEdit::singleline(question).desired_width(f32::INFINITY));
+                egui::ScrollArea::vertical()
+                    .max_height(240.0)
+                    .show(ui, |ui| {
+                        for (i, option) in options.iter_mut().enumerate() {
+                            ui.label(format!("Option {}", i + 1));
+                            ui.add(egui::TextEdit::singleline(option).desired_width(f32::INFINITY));
+                        }
+                    });
+                if options.len() < termchat_core::proto::MAX_POLL_OPTIONS
+                    && ui.button("Add option").clicked()
+                {
+                    options.push(String::new());
+                }
+                ui.checkbox(multi, "Multiple answers");
+                error_line(ui, p, error);
+                let (go, stay) = buttons(ui, p, "Create poll");
+                if go {
+                    let options = options
+                        .iter()
+                        .map(|opt| opt.trim())
+                        .filter(|opt| !opt.is_empty())
+                        .map(str::to_owned)
+                        .collect();
+                    match self.engine.poll(g, question, options, *multi) {
+                        Ok(_) => return false,
+                        Err(e) => *error = e,
+                    }
+                }
+                stay
+            }
+            Dialog::PollVoters { group, author, id } => {
+                let poll = self.engine.group_index(group).and_then(|g| {
+                    let row = self.engine.data.groups[g].messages.iter().position(|msg| {
+                        msg.id == Some(*id) && msg.author == *author && msg.poll.is_some()
+                    })?;
+                    self.engine.group_poll(g, row)
+                });
+                ui.heading("Voters");
+                if let Some(poll) = poll {
+                    egui::ScrollArea::vertical()
+                        .max_height(360.0)
+                        .show(ui, |ui| {
+                            for option in poll.options {
+                                ui.label(RichText::new(option.text).strong());
+                                if option.voters.is_empty() {
+                                    ui.label("No votes");
+                                }
+                                for voter in option.voters {
+                                    ui.label(voter);
+                                }
+                            }
+                        });
+                } else {
+                    ui.label("This poll is gone.");
+                }
+                !ui.button("Close").clicked()
+            }
             Dialog::Notice(text) => {
                 ui.label(text.as_str());
                 !ui.button("OK").clicked()

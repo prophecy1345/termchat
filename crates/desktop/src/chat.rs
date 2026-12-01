@@ -231,6 +231,9 @@ enum Act {
     Edit(usize),
     Delete(usize),
     React(usize, u8),
+    Vote(usize, u8),
+    PollVoters(usize),
+    ClosePoll(usize),
     /// PLAN Q4: remind us of message `id` then (Unix seconds).
     Remind(u64, u64),
     Copied(&'static str),
@@ -884,6 +887,10 @@ impl Chat {
                             filter,
                             msgs: self.msgs(at),
                             group,
+                            polls: match at {
+                                Open::Group(g) => Some((&self.engine, g)),
+                                Open::Chat(_) => None,
+                            },
                             reactions: group.map(|g| g.reactions_by_message()).unwrap_or_default(),
                             me: self.engine.me(),
                             rich,
@@ -930,6 +937,15 @@ impl Chat {
                         // ADR-038: say why its messages are not here yet.
                         if self.engine.group_connecting(g) {
                             ui.label(caps("CONNECTING…", p.warn));
+                        }
+                        if !group.left && ui.button("New poll").clicked() {
+                            next = Some(Dialog::NewPoll {
+                                group: group.id,
+                                question: String::new(),
+                                options: vec![String::new(); 2],
+                                multi: false,
+                                error: String::new(),
+                            });
                         }
                     });
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -1141,6 +1157,32 @@ impl Chat {
                     }
                 };
                 if let Err(e) = done {
+                    self.status = e;
+                }
+            }
+            Act::Vote(row, choice) => {
+                if let Open::Group(g) = at
+                    && let Err(e) = self.engine.toggle_poll_option(g, row, choice)
+                {
+                    self.status = e;
+                }
+            }
+            Act::PollVoters(row) => {
+                if let Open::Group(g) = at
+                    && let Some(msg) = msgs.get(row)
+                    && let Some(id) = msg.id
+                {
+                    self.dialog = Some(Dialog::PollVoters {
+                        group: self.engine.data.groups[g].id,
+                        author: msg.author,
+                        id,
+                    });
+                }
+            }
+            Act::ClosePoll(row) => {
+                if let Open::Group(g) = at
+                    && let Err(e) = self.engine.close_poll(g, row)
+                {
                     self.status = e;
                 }
             }
@@ -1794,6 +1836,7 @@ fn chat_menu(ui: &mut egui::Ui, c: &Contact, request: bool) -> Option<Menu> {
 struct View<'a> {
     msgs: &'a [Msg],
     group: Option<&'a Group>,
+    polls: Option<(&'a Engine, usize)>,
     /// The group's reactions by message, gathered once per frame.
     reactions: termchat_engine::data::Reactions,
     me: Key,
@@ -1918,7 +1961,9 @@ fn messages(ui: &mut egui::Ui, p: &Pal, v: View) -> Option<Act> {
                                 && !q.deleted
                         });
                         sprites::lead(ui, Icon::Reply, 1.0, p.dim, |ui| {
-                            if let Some(q) = quoted.filter(|q| formatted && q.file.is_none()) {
+                            if let Some(q) =
+                                quoted.filter(|q| formatted && q.file.is_none() && q.poll.is_none())
+                            {
                                 links.extend(markdown::show(ui, p, &q.text, true));
                             } else {
                                 let quote = match quoted {
@@ -1943,10 +1988,57 @@ fn messages(ui: &mut egui::Ui, p: &Pal, v: View) -> Option<Act> {
                                 ui.label(RichText::new(text).monospace());
                             });
                         }
-                        _ if !formatted => {
+                        _ if !formatted || m.poll.is_some() => {
                             ui.label(RichText::new(text).monospace());
                         }
                         _ => links.extend(markdown::show(ui, p, &m.text, false)),
+                    }
+                    if let Some(poll) = v.polls.and_then(|(engine, g)| engine.group_poll(g, n)) {
+                        for (i, option) in poll.options.iter().enumerate() {
+                            let active = poll.active && v.picked.is_none();
+                            let share = option.voters.len() as f32 / poll.voters.max(1) as f32;
+                            if ui
+                                .add_enabled(
+                                    active,
+                                    egui::Button::selectable(
+                                        option.selected,
+                                        format!(
+                                            "{}{}",
+                                            option.text,
+                                            if option.selected { " (selected)" } else { "" }
+                                        ),
+                                    ),
+                                )
+                                .clicked()
+                            {
+                                act = Some(Act::Vote(n, i as u8));
+                            }
+                            ui.horizontal(|ui| {
+                                ui.add(
+                                    egui::ProgressBar::new(share)
+                                        .desired_width(85.0)
+                                        .fill(p.accent),
+                                );
+                                ui.label(option.voters.len().to_string());
+                            });
+                        }
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(format!(
+                                "{} voted{}",
+                                poll.voters,
+                                if poll.closed { " · closed" } else { "" }
+                            ));
+                            if v.picked.is_none() && ui.button("Voters").clicked() {
+                                act = Some(Act::PollVoters(n));
+                            }
+                            if v.picked.is_none()
+                                && m.mine
+                                && poll.active
+                                && ui.button("Close poll").clicked()
+                            {
+                                act = Some(Act::ClosePoll(n));
+                            }
+                        });
                     }
                 })
                 .response;
@@ -2013,7 +2105,8 @@ fn messages(ui: &mut egui::Ui, p: &Pal, v: View) -> Option<Act> {
                             }
                         });
                     }
-                    if m.mine && m.file.is_none() && ui.button("Edit").clicked() {
+                    if m.mine && m.file.is_none() && m.poll.is_none() && ui.button("Edit").clicked()
+                    {
                         act = Some(Act::Edit(n));
                         ui.close();
                     }
