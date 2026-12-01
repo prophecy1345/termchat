@@ -1,0 +1,1 @@
+AI contacts: talk to an AI you choose (local Ollama, OpenRouter, Gemini) from Settings → AI. Clearly marked as not end-to-end encrypted; keys never leave the phone.

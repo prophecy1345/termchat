@@ -3,14 +3,15 @@
 Shown inside termchat.app: Ctrl+P, n in the terminal, Settings → What's new in
 the desktop app.
 
-## Unreleased
+## 0.54.0
 
-- Optional AI contacts: up to eight local pseudo-contacts can send explicitly
-  typed or explicitly forwarded text to OpenAI-compatible endpoints you
-  choose, over HTTPS or Tor. Each has its own endpoint, model, key, memory
-  boundary and history; endpoints and models can be edited. They are never
-  end-to-end encrypted, keep at most six exchanges of memory, and their API
-  keys stay out of backups and linked devices.
+- AI contacts, off until you add one: Add → AI contact on the desktop,
+  Settings → AI on Android, Ctrl+P then d in the terminal. Each talks to an
+  OpenAI-compatible address you choose, such as a local Ollama, OpenRouter
+  or Gemini, with its own model, key and memory; up to eight. The chat says
+  in one line that it is an AI, not end-to-end encrypted, and where the text
+  goes. Only what you type or forward there leaves the device; keys never
+  go into backups or to linked devices.
 
 ## 0.53.0
 
