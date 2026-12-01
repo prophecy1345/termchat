@@ -7,8 +7,10 @@ the desktop app.
 
 - Restore asks for the backup's password before anything is replaced. The right
   password installs and opens the backup at once; a wrong one leaves the
-  previous state untouched. A backup's duress password wipes as at unlock,
-  including the selected backup after its salt is checked again.
+  previous state untouched. For a backup written with its own duress
+  password, that password wipes as at unlock, including the selected backup
+  after its salt is checked again. Backups written without one have no such
+  password.
 
 ## 0.52.0
 
