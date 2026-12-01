@@ -19,7 +19,7 @@ Your identity, the keys, exists only on your device. **Without a backup, a lost 
 
 ## Restore
 
-On the first-run screen of a new device: **Ctrl+B** in the terminal, **Restore from a backup** in the desktop app, **Restore** on Android. Give the backup file and the **backup's** password. The password is checked before anything is replaced; the right one opens the backup at once, without a second unlock. If the backup was written with its own duress password, typing that password here erases instead. Chats start fresh, and contacts see that you restarted the conversation.
+On the first-run screen of a new device: **Ctrl+B** in the terminal, **Restore from a backup** in the desktop app, **Restore** on Android. Give the backup file and the **backup's** password. The password is checked before anything is replaced; the right one opens the backup at once, without a second unlock. If the backup was written with its own duress password, typing that password here erases instead. Once restored, the backup's passwords become the device's passwords: its password unlocks the device, and its duress password, if set, wipes it at the unlock screen until they are changed in settings. Chats start fresh, and contacts see that you restarted the conversation.
 
 Use one device at a time: two devices with the same identity would fight over the same keys.
 
