@@ -1371,6 +1371,12 @@ impl Chat {
                                 ui.label("");
                                 ui.checkbox(&mut s.show_formatting, "Show formatting");
                                 ui.end_row();
+                                ui.label("");
+                                ui.checkbox(
+                                    &mut s.keep_in_tray,
+                                    "Keep running in the tray when the window is closed",
+                                );
+                                ui.end_row();
                             });
                     }
                     1 => {
@@ -1381,18 +1387,19 @@ impl Chat {
                                 ui.label("New messages");
                                 ui.checkbox(&mut s.sound, "Play the system sound");
                                 ui.end_row();
-                                if !cfg!(windows) {
-                                    ui.label("");
-                                    ui.checkbox(
-                                        &mut s.notify,
-                                        "Show a system notification: \"New message\", no name or text",
-                                    );
-                                    ui.end_row();
-                                }
+                                ui.label("");
+                                ui.checkbox(
+                                    &mut s.notify,
+                                    "Show a system notification: \"New message\", no name or text",
+                                );
+                                ui.end_row();
                                 // ADR-041.
                                 ui.label("Receipts");
-                                ui.checkbox(&mut s.receipts, "Tell contacts their messages arrived")
-                                    .on_hover_text("The relay can link your queues by the timing.");
+                                ui.checkbox(
+                                    &mut s.receipts,
+                                    "Tell contacts their messages arrived",
+                                )
+                                .on_hover_text("The relay can link your queues by the timing.");
                                 ui.end_row();
                                 ui.label("");
                                 ui.checkbox(

@@ -270,9 +270,9 @@ impl Chat {
     }
 
     /// Takes in relay events and timers. `Some(note)`: everything was erased.
-    pub fn step(&mut self, focused: bool, sound: bool) -> Option<String> {
-        self.engine.open = self.open;
-        self.engine.open_group = self.group;
+    pub fn step(&mut self, focused: bool, sound: bool, hidden: bool) -> Option<String> {
+        self.engine.open = if hidden { None } else { self.open };
+        self.engine.open_group = if hidden { None } else { self.group };
         let mut moved = false;
         while let Ok(ev) = self.engine.events.try_recv() {
             self.engine.on_relay(ev);
@@ -285,10 +285,10 @@ impl Chat {
         if moved {
             self.engine.resort();
         }
-        if let Some(i) = self.open.and_then(|k| self.engine.index(&k)) {
+        if let Some(i) = self.engine.open.and_then(|k| self.engine.index(&k)) {
             self.engine.data.contacts[i].unread = 0;
         }
-        if let Some(g) = self.open_group() {
+        if !hidden && let Some(g) = self.open_group() {
             self.engine.data.groups[g].unread = 0;
         }
         self.toasts.retain(|t| t.until > Instant::now());
@@ -2485,15 +2485,18 @@ mod tests {
         assert_eq!(chat.status, MAKING_IDENTITY);
         // And goes by itself after a while.
         chat.status = "invite copied".into();
-        chat.step(true, false);
+        chat.step(true, false, false);
         chat.status_seen.1 -= NOTE_FOR;
-        chat.step(true, false);
+        chat.step(true, false, false);
         assert!(chat.status.is_empty());
         chat.status.clear();
         // As after an update: this version's notes are not read yet.
         chat.engine.data.news_seen.clear();
         chat.alert([1; 32], false, false, false);
-        assert!(chat.step(true, false).is_none());
+        chat.engine.data.contacts[0].unread = 2;
+        assert!(chat.step(false, false, true).is_none());
+        assert_eq!(chat.unread(), 2, "a hidden chat still has unread messages");
+        assert!(chat.step(true, false, false).is_none());
         assert_eq!(
             chat.engine.data.contacts[0].unread, 0,
             "an open chat is read"
