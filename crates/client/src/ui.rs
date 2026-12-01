@@ -54,7 +54,7 @@ Shift+Up     pick a message (or Ctrl+N): Enter answer, e edit, d delete,
              Space mark, x delete marked here;
              Esc back to typing
 Ctrl+P       menu: backup, password, duress, Tor, theme, mouse, wipe,
-             q AI settings, g new group
+             q AI settings, d add AI contact, g new group
 In a group   Ctrl+R members (admin: a invite, x remove), Ctrl+T timer
              (admin), Ctrl+V mute, Ctrl+D leave; join from the admin's
              chat: Ctrl+Y
@@ -506,8 +506,8 @@ fn sidebar(f: &mut Frame, t: &Palette, h: &mut Hits, m: &Main, area: Rect) {
                 _ if c.left => ("-", t.overlay0),
                 _ if request => ("?", t.yellow),
                 _ if m.engine.needs_invite(c) => ("↻", t.peach),
-                _ if c.ai => ("AI", t.peach),
                 _ if c.unread > 0 => ("●", t.accent),
+                _ if c.ai => (" ", t.overlay0),
                 _ if c.notes => ("✎", t.teal),
                 _ if !c.verified => ("!", t.peach),
                 _ if c.pinned => ("^", t.accent),
@@ -802,13 +802,13 @@ fn chat_pane(
         // encryption, where the text goes.
         let base = m
             .engine
-            .ai_settings()
+            .ai_settings_at(m.selected)
             .map(|s| s.base_url)
             .unwrap_or_default();
         let host = termchat_engine::Engine::validate_ai_endpoint(&base)
             .map(|e| e.host)
             .unwrap_or(base);
-        let text = format!(" AI · not end-to-end encrypted · {host}");
+        let text = format!(" AI · NOT END-TO-END ENCRYPTED · {host}");
         let line = Rect::new(head.x, head.y + 1, head.width, 1);
         f.render_widget(
             Paragraph::new(Line::styled(text, Style::new().fg(t.peach))).style(bar),
@@ -1558,21 +1558,16 @@ fn settings_pane(
     }
     let mut lines = vec![Line::from(tabs), Line::from("")];
     if tab == 4 {
-        if let Some(settings) = m.engine.ai_settings() {
-            let (first, second) = ai_notice(&settings.base_url);
-            lines.push(Line::styled(first, Style::new().fg(t.peach)));
-            lines.push(Line::styled(second, Style::new().fg(t.peach)));
-            lines.push(Line::from(format!("model: {}", settings.model)));
-            lines.push(Line::from(match settings.key_stored {
-                true => "API key: stored",
-                false => "API key: not stored",
-            }));
-        } else {
-            lines.push(Line::styled(
-                "AI is off. It is not a person and never uses end-to-end encryption.",
-                Style::new().fg(t.peach),
-            ));
-        }
+        let count = m.engine.ai_contacts().len();
+        lines.push(Line::styled(
+            "AI is not a person and never uses end-to-end encryption.",
+            Style::new().fg(t.peach),
+        ));
+        lines.push(Line::from(match count {
+            0 => "No AI contacts yet.".into(),
+            1 => "1 AI contact.".into(),
+            n => format!("{n} AI contacts."),
+        }));
         lines.push(Line::from(""));
     }
     let row_base = lines.len();
@@ -1629,6 +1624,29 @@ fn popup_pane(
         Popup::Notice(text) => {
             let ok = [("↵ ok", true, key(KeyCode::Enter))];
             window(f, t, h, "note", plain(text), &ok, 70, false);
+        }
+        Popup::AiContact { index, at } => {
+            let contact = m.engine.data.contacts.get(*index);
+            let title = contact.map(|c| name(m, c)).unwrap_or_else(|| "AI".into());
+            let items = m.ai_contact_rows(*index);
+            let mut lines = menu_rows(t, &items, *at, 48);
+            if let Some(settings) = m.engine.ai_settings_at(*index) {
+                let (_, second) = ai_notice(&settings.base_url);
+                lines.push(Line::from(""));
+                lines.push(Line::styled(second, Style::new().fg(t.peach)));
+                lines.push(Line::from(format!("model: {}", settings.model)));
+                lines.push(Line::from(match settings.key_stored {
+                    true => "API key: stored",
+                    false => "API key: not stored",
+                }));
+                if m.engine.ai_in_flight_at(*index) {
+                    lines.push(Line::styled("request running", Style::new().fg(t.peach)));
+                }
+            }
+            let body = window(f, t, h, &title, lines, close, 56, false);
+            for (i, (c, _)) in items.iter().enumerate() {
+                click_row(h, body, i, key(KeyCode::Char(*c)));
+            }
         }
         Popup::Menu(at) | Popup::Actions(at) => {
             let (title, items) = match popup {
@@ -2107,7 +2125,7 @@ fn popup_pane(
             if *confirm_ai {
                 let where_to = m
                     .engine
-                    .ai_settings()
+                    .ai_settings_at(*to)
                     .map(|s| s.base_url)
                     .unwrap_or_default();
                 let (first, second) = ai_notice(&where_to);

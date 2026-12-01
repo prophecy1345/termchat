@@ -110,6 +110,11 @@ pub enum Popup {
     WipeAnyway(String),
     /// Ctrl+P, with the highlighted row.
     Menu(usize),
+    /// Actions of one AI contact: contact index and highlighted row.
+    AiContact {
+        index: usize,
+        at: usize,
+    },
     /// Right click on a contact, with the highlighted row.
     Actions(usize),
     Form(Form),
@@ -253,6 +258,13 @@ pub enum Doc {
 
 /// Tabs of the settings window.
 pub const TABS: [&str; 5] = ["theme", "notifications", "interface", "security", "ai"];
+
+#[derive(Clone, Copy)]
+enum AiRow {
+    Create,
+    Preset(termchat_engine::ai::Preset),
+    Contact(usize),
+}
 /// Mouse-only keys: a click on settings row `i` is `F(ROW_KEY + i)`, on tab
 /// `i` it is `F(TAB_KEY + i)`. No keyboard has these.
 pub const ROW_KEY: u8 = 100;
@@ -1352,6 +1364,7 @@ impl Main {
             ),
             ('o', "your invite".into()),
             ('a', "add contact".into()),
+            ('d', "add AI contact".into()),
             ('b', format!("back up your identity{nag}")),
             ('g', "new group".into()),
         ];
@@ -1474,6 +1487,67 @@ impl Main {
         self.resort();
     }
 
+    fn ai_rows(&self) -> Vec<(String, bool, AiRow)> {
+        let row = |label: String, on: bool, action: AiRow| (label, on, action);
+        let mut rows = vec![
+            row("add AI contact".into(), false, AiRow::Create),
+            row(
+                "custom endpoint".into(),
+                false,
+                AiRow::Preset(termchat_engine::ai::Preset::Custom),
+            ),
+            row(
+                "Ollama local: fills only the base URL".into(),
+                false,
+                AiRow::Preset(termchat_engine::ai::Preset::Ollama),
+            ),
+            row(
+                "OpenRouter: fills only the base URL".into(),
+                false,
+                AiRow::Preset(termchat_engine::ai::Preset::OpenRouter),
+            ),
+            row(
+                "Gemini: fills only the base URL".into(),
+                false,
+                AiRow::Preset(termchat_engine::ai::Preset::Gemini),
+            ),
+        ];
+        for (index, settings) in self.engine.ai_contacts() {
+            let name = self.engine.name(&self.engine.data.contacts[index]);
+            let state = match (settings.enabled, self.engine.ai_in_flight_at(index)) {
+                (_, true) => "request running",
+                (true, false) => "on",
+                (false, false) => "off",
+            };
+            rows.push(row(
+                format!("{name}: {}, {state}", settings.model),
+                false,
+                AiRow::Contact(index),
+            ));
+        }
+        rows
+    }
+
+    pub fn ai_contact_rows(&self, index: usize) -> Vec<(char, String)> {
+        let Some(settings) = self.engine.ai_settings_at(index) else {
+            return Vec::new();
+        };
+        vec![
+            (
+                't',
+                format!(
+                    "AI contact enabled: {}",
+                    if settings.enabled { "on" } else { "off" }
+                ),
+            ),
+            ('e', "edit endpoint and model".into()),
+            ('k', "replace API key".into()),
+            ('r', "remove API key".into()),
+            ('m', "clear memory".into()),
+            ('d', "delete AI contact".into()),
+        ]
+    }
+
     /// Rows of a settings tab: label and whether it is ticked.
     pub fn settings_rows(&self, s: &Settings, tab: usize) -> Vec<(String, bool)> {
         let row = |label: &str, on: bool| (label.to_string(), on);
@@ -1528,32 +1602,11 @@ impl Main {
                 ),
                 row("wipe everything from this device", false),
             ],
-            _ => {
-                let settings = self.engine.ai_settings();
-                let mut rows = Vec::new();
-                rows.push(row(
-                    "AI contact enabled",
-                    settings.as_ref().is_some_and(|s| s.enabled),
-                ));
-                rows.extend([
-                    row("custom endpoint", false),
-                    row("Ollama local: fills only the base URL", false),
-                    row("OpenRouter: fills only the base URL", false),
-                    row("Gemini: fills only the base URL", false),
-                ]);
-                if let Some(settings) = settings {
-                    rows.extend([
-                        row("replace API key", false),
-                        row("remove API key", settings.key_stored),
-                        row("clear memory", false),
-                        row("delete AI contact", false),
-                    ]);
-                    if self.engine.ai_in_flight() {
-                        rows.push(row("request running", true));
-                    }
-                }
-                rows
-            }
+            _ => self
+                .ai_rows()
+                .into_iter()
+                .map(|(label, on, _)| (label, on))
+                .collect(),
         }
     }
 
@@ -1592,47 +1645,15 @@ impl Main {
 
     fn settings_act(&mut self, tab: usize, at: usize, s: &mut Settings) -> Option<Popup> {
         if tab == 4 {
-            let configured = self.engine.ai_settings();
-            let base = match at {
-                1 => "",
-                2 => termchat_engine::ai::Preset::Ollama.base_url(),
-                3 => termchat_engine::ai::Preset::OpenRouter.base_url(),
-                4 => termchat_engine::ai::Preset::Gemini.base_url(),
-                _ => "",
+            let rows = self.ai_rows();
+            let Some((_, _, action)) = rows.get(at) else {
+                return Some(Popup::Settings { tab, at });
             };
-            match (at, configured) {
-                (0, Some(settings)) => {
-                    if let Err(e) = self.engine.set_ai_enabled(!settings.enabled) {
-                        self.status = e;
-                    }
-                }
-                (0, None) => return Some(Popup::Form(Form::ai("", ""))),
-                (1..=4, settings) => {
-                    let model = settings.map(|s| s.model).unwrap_or_default();
-                    return Some(Popup::Form(Form::ai(base, &model)));
-                }
-                (5, Some(_)) => return Some(Popup::Form(Form::new(Kind::AiKey))),
-                (6, Some(_)) => {
-                    if let Err(e) = self.engine.remove_ai_key() {
-                        self.status = e;
-                    }
-                }
-                (7, Some(_)) => {
-                    if let Err(e) = self.engine.clear_ai_memory() {
-                        self.status = e;
-                    } else {
-                        self.status =
-                            "AI memory cleared; the provider may keep what was already sent".into();
-                    }
-                }
-                (8, Some(_)) => {
-                    self.engine.delete_ai();
-                    self.selected = 0;
-                    self.status = "AI contact deleted".into();
-                }
-                _ => {}
-            }
-            return Some(Popup::Settings { tab, at });
+            return match *action {
+                AiRow::Create => Some(Popup::Form(Form::ai("", ""))),
+                AiRow::Preset(preset) => Some(Popup::Form(Form::ai(preset.base_url(), ""))),
+                AiRow::Contact(index) => Some(Popup::AiContact { index, at: 0 }),
+            };
         }
         match (tab, at) {
             (3, 0) => return Some(Popup::Form(Form::new(Kind::Backup))),
@@ -2013,6 +2034,65 @@ impl Main {
                     scroll,
                 })
             }
+            Popup::AiContact { index, at } => {
+                let rows = self.ai_contact_rows(index);
+                if rows.is_empty() {
+                    None
+                } else {
+                    match pick(&rows, at, k) {
+                        Err(at) => Some(Popup::AiContact { index, at }),
+                        Ok(None) => None,
+                        Ok(Some('t')) => {
+                            if let Some(settings) = self.engine.ai_settings_at(index)
+                                && let Err(e) =
+                                    self.engine.set_ai_enabled_at(index, !settings.enabled)
+                            {
+                                self.status = e;
+                            }
+                            Some(Popup::AiContact { index, at })
+                        }
+                        Ok(Some('e')) => {
+                            if let Some(settings) = self.engine.ai_settings_at(index) {
+                                Some(Popup::Form(Form::ai_edit(
+                                    index,
+                                    &settings.base_url,
+                                    &settings.model,
+                                )))
+                            } else {
+                                None
+                            }
+                        }
+                        Ok(Some('k')) => Some(Popup::Form(Form::ai_key(index))),
+                        Ok(Some('r')) => {
+                            if let Err(e) = self.engine.remove_ai_key_at(index) {
+                                self.status = e;
+                            }
+                            Some(Popup::AiContact { index, at })
+                        }
+                        Ok(Some('m')) => {
+                            if let Err(e) = self.engine.clear_ai_memory_at(index) {
+                                self.status = e;
+                            } else {
+                                self.status =
+                                    "AI memory cleared; the provider may keep what was already sent"
+                                        .into();
+                            }
+                            Some(Popup::AiContact { index, at })
+                        }
+                        Ok(Some('d')) => {
+                            if let Err(e) = self.engine.delete_ai_at(index) {
+                                self.status = e;
+                                Some(Popup::AiContact { index, at })
+                            } else {
+                                self.selected = 0;
+                                self.status = "AI contact deleted".into();
+                                None
+                            }
+                        }
+                        Ok(Some(_)) => Some(Popup::AiContact { index, at }),
+                    }
+                }
+            }
             Popup::Menu(at) => match pick(&self.menu(), at, k) {
                 Err(at) => Some(Popup::Menu(at)),
                 Ok(None) => None,
@@ -2029,6 +2109,7 @@ impl Main {
                     Some(pager(Doc::News))
                 }
                 Ok(Some('b')) => Some(Popup::Form(Form::new(Kind::Backup))),
+                Ok(Some('d')) => Some(Popup::Form(Form::ai("", ""))),
                 Ok(Some('g')) => Some(Popup::NewGroup(Input::default())),
                 Ok(Some('l')) => match self.engine.link_code() {
                     Ok(code) => Some(Popup::LinkCode(code)),
@@ -2667,15 +2748,23 @@ impl Main {
                 Ok(format!("Saved to {}.", path.display()))
             }
             Kind::Ai => {
-                let index = self.engine.configure_ai(&f.fields[0], &f.fields[1])?;
+                let index = self.engine.add_ai(&f.fields[0], &f.fields[1])?;
                 if !f.fields[2].trim().is_empty() {
-                    self.engine.replace_ai_key(f.fields[2].to_string())?;
+                    self.engine
+                        .replace_ai_key_at(index, f.fields[2].to_string())?;
                 }
                 self.selected = index;
                 Ok("AI contact saved. It is not a person; text goes to the provider without end-to-end encryption.".into())
             }
+            Kind::AiEdit => {
+                let index = f.ai_index.ok_or("no such AI contact")?;
+                self.engine.edit_ai(index, &f.fields[0], &f.fields[1])?;
+                Ok("AI endpoint and model saved.".into())
+            }
             Kind::AiKey => {
-                self.engine.replace_ai_key(f.fields[0].to_string())?;
+                let index = f.ai_index.ok_or("no such AI contact")?;
+                self.engine
+                    .replace_ai_key_at(index, f.fields[0].to_string())?;
                 Ok("API key replaced.".into())
             }
             Kind::Setup | Kind::Restore | Kind::Wipe => Ok(String::new()),

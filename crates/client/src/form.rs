@@ -18,6 +18,7 @@ pub enum Kind {
     SaveFile,
     Export,
     Ai,
+    AiEdit,
     AiKey,
 }
 
@@ -30,6 +31,7 @@ pub struct Form {
     pub error: String,
     /// A passphrase we generated, shown once so it can be written down.
     pub generated: Option<Zeroizing<String>>,
+    pub ai_index: Option<usize>,
 }
 
 pub enum Action {
@@ -51,6 +53,7 @@ impl Kind {
             Self::SaveFile => " save a file ",
             Self::Export => " export this chat ",
             Self::Ai => " AI contact ",
+            Self::AiEdit => " edit AI contact ",
             Self::AiKey => " AI API key ",
         }
     }
@@ -93,6 +96,7 @@ impl Kind {
                 ("Model", false),
                 ("API key (optional)", true),
             ],
+            Self::AiEdit => &[("Base URL", false), ("Model", false)],
             Self::AiKey => &[("API key", true)],
         }
     }
@@ -129,6 +133,9 @@ impl Kind {
             Self::Ai => {
                 "AI is not a person. Everything you send here goes to the provider\nat the base URL, without termchat end-to-end encryption.\nHTTPS is required except on this device's localhost. Use a key\nwith the smallest spending limit the provider offers."
             }
+            Self::AiEdit => {
+                "The endpoint and model may be edited. The key, memory and local\nhistory stay as they are; the provider may keep what was already sent."
+            }
             Self::AiKey => {
                 "The key is stored only inside the encrypted state on this device.\nIt is never shown whole again, never backed up and never synced."
             }
@@ -147,6 +154,7 @@ impl Kind {
             | Self::SaveFile
             | Self::Export
             | Self::Ai
+            | Self::AiEdit
             | Self::AiKey => None,
         }
     }
@@ -169,6 +177,7 @@ impl Form {
             field: 0,
             error: String::new(),
             generated: None,
+            ai_index: None,
         }
     }
 
@@ -176,6 +185,20 @@ impl Form {
         let mut form = Self::new(Kind::Ai);
         form.fields[0] = base_url.into();
         form.fields[1] = model.into();
+        form
+    }
+
+    pub fn ai_edit(index: usize, base_url: &str, model: &str) -> Self {
+        let mut form = Self::new(Kind::AiEdit);
+        form.fields[0] = base_url.into();
+        form.fields[1] = model.into();
+        form.ai_index = Some(index);
+        form
+    }
+
+    pub fn ai_key(index: usize) -> Self {
+        let mut form = Self::new(Kind::AiKey);
+        form.ai_index = Some(index);
         form
     }
 
