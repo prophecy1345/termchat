@@ -813,7 +813,7 @@ pub fn forget_tor() {
 }
 
 #[cfg(feature = "tor")]
-async fn shared_tor(dir: &std::path::Path, bridges: &Bridges) -> Option<Tor> {
+pub(crate) async fn shared_tor(dir: &std::path::Path, bridges: &Bridges) -> Option<Tor> {
     let mut tor = TOR.lock().await;
     if let Some((d, b, client)) = &*tor
         && d == dir

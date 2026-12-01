@@ -16,6 +16,10 @@ base64 = "0.22"
 equix = { version = "0.8.1", default-features = false, optional = true }
 futures-util = { version = "0.3.34", default-features = false, features = ["sink", "std"] }
 getrandom = "0.4.3"
+# ADR-059: HTTP parsing stays in hyper; TLS stays in rustls, over direct TCP or Arti.
+hyper = { version = "1.12.0", default-features = false, features = ["client", "http1"] }
+hyper-util = { version = "0.1.21", default-features = false, features = ["tokio"] }
+http-body-util = "0.1.5"
 # ADR-044: received images viewed on a tap; pure Rust, four formats only.
 image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
 rustls = { version = "0.23.46", default-features = false, features = ["ring", "std", "tls12"] }
@@ -25,10 +29,14 @@ subtle = "2.6.1"
 termchat-core = { path = "../core" }
 termchat-proto = { path = "../proto" }
 tokio = { version = "1.53.3", features = ["rt-multi-thread", "macros", "time", "sync", "net"] }
+tokio-rustls = { version = "0.26.6", default-features = false, features = ["ring", "tls12"] }
 tokio-tungstenite = { version = "0.29.0", features = ["rustls-tls-native-roots"] }
 tor-rtcompat = { version = "0.48", default-features = false, optional = true }
 zeroize = "1.9.1"
 zxcvbn = { version = "3.1.1", default-features = false }
+
+[target.'cfg(not(target_os = "android"))'.dependencies]
+rustls-native-certs = "0.8.5"
 
 [target."cfg(unix)".dependencies]
 rustix = { version = "1.1.5", default-features = false, features = ["fs", "process", "std"] }
@@ -36,6 +44,7 @@ rustix = { version = "1.1.5", default-features = false, features = ["fs", "proce
 # Android has no certificate bundle rustls-native-certs can read (ADR-011).
 [target.'cfg(target_os = "android")'.dependencies]
 tokio-tungstenite = { version = "0.29.0", features = ["rustls-tls-webpki-roots"] }
+webpki-roots = "0.26.11"
 
 [dev-dependencies]
 termchat-relay = { path = "../relay" }

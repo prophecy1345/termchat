@@ -30,8 +30,11 @@ pub use intro::{IntroAnswer, PendingIntro};
 #[path = "large.rs"]
 mod large;
 pub use large::{DocumentRead, PendingOffer, SealedOffer};
+#[path = "ai_impl.rs"]
+mod ai_impl;
 #[path = "notes.rs"]
 mod notes;
+pub use ai_impl::AiSettings;
 pub use notes::{NOTES_KEY, NoteFilter, note_shown, tags_of};
 #[path = "receipts.rs"]
 mod receipts;
@@ -361,6 +364,10 @@ pub struct Engine {
     reclaim: Option<Instant>,
     /// Single devices of contacts whose key we asked for (ADR-028): once each.
     pub(super) claiming: BTreeSet<Ed25519Key>,
+    ai_results: std::sync::mpsc::Receiver<(u64, Result<Vec<String>, String>)>,
+    ai_results_tx: std::sync::mpsc::Sender<(u64, Result<Vec<String>, String>)>,
+    ai_in_flight: Option<u64>,
+    ai_generation: u64,
 }
 
 /// One connection: whose it is (one of our identities, for its invite
@@ -892,6 +899,7 @@ impl Engine {
             .into_iter()
             .collect();
         let settings = crate::settings::Settings::load(&crate::settings::path(&path));
+        let (ai_results_tx, ai_results) = std::sync::mpsc::channel();
         let mut engine = Box::new(Self {
             core,
             key,
@@ -933,6 +941,10 @@ impl Engine {
             unreachable: BTreeSet::new(),
             reclaim: None,
             claiming: BTreeSet::new(),
+            ai_results,
+            ai_results_tx,
+            ai_in_flight: None,
+            ai_generation: 0,
         });
         // ADR-030: states from before it held members like peers.
         let peers: BTreeSet<Ed25519Key> = engine.data.contacts.iter().map(|c| c.key).collect();
@@ -982,7 +994,7 @@ impl Engine {
         let i = self.index(contact)?;
         // ADR-046: Notes is no one's contact, so nothing on the wire for it:
         // no queue, no keys, no session.
-        if self.data.contacts[i].notes {
+        if self.data.contacts[i].notes || self.data.contacts[i].ai {
             return None;
         }
         match self.data.contacts[i].profile {
@@ -1013,6 +1025,7 @@ impl Engine {
     /// either way. Only a new invite brings them back.
     pub fn needs_invite(&self, c: &Contact) -> bool {
         !c.notes
+            && !c.ai
             && c.mine.is_none()
             && c.theirs.is_none()
             && c.their_invite.is_none()
@@ -1787,6 +1800,9 @@ impl Engine {
     fn deliver(&mut self, i: usize) {
         if self.data.contacts[i].notes {
             return self.flush_notes(i);
+        }
+        if self.data.contacts[i].ai {
+            return self.start_ai(i);
         }
         let key = self.data.contacts[i].key;
         match self.has_session(&key) {
@@ -2970,6 +2986,7 @@ impl Engine {
         self.leave_timeout();
         let t = Instant::now();
         self.retiring.retain(|(_, _, until, _)| *until > t);
+        self.finish_ai();
     }
 
     /// Drops messages whose disappearing timer ran out, and the rotated-out
@@ -3197,7 +3214,7 @@ impl Engine {
     fn writable(&self, i: usize) -> Result<&Contact, String> {
         let c = self.data.contacts.get(i).ok_or("add a contact first")?;
         // ADR-046: always writable, never on the wire to anyone else.
-        if c.notes {
+        if c.notes || c.ai {
             return Ok(c);
         }
         // Our own devices (ADR-028) are no one to write to.
@@ -3471,7 +3488,7 @@ impl Engine {
     pub fn rich(&self, i: usize) -> bool {
         // ADR-046: Notes answers to no older app.
         let c = &self.data.contacts[i];
-        c.notes || c.understands >= RICH_LEVEL
+        c.notes || c.ai || c.understands >= RICH_LEVEL
     }
 
     /// Message `m` of chat `i` as something to point at (ADR-025).
@@ -3682,6 +3699,9 @@ impl Engine {
         // copy kept here to save (mine are dropped once sent). ADR-046 later.
         if c.notes {
             return Err("documents in Notes are not supported yet".into());
+        }
+        if c.ai {
+            return Err("only text can go to the AI contact".into());
         }
         // ADR-043: an offer nobody has asked for yet does not hold the line.
         let busy = |m: &Msg| {
@@ -4296,6 +4316,9 @@ impl Engine {
     pub fn name(&self, c: &Contact) -> String {
         if c.notes {
             return "Notes".into();
+        }
+        if c.ai {
+            return "AI".into();
         }
         let base = |c: &Contact| self.base_name(c);
         let fp = termchat_core::fingerprint(&c.key);

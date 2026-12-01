@@ -30,7 +30,7 @@ impl Engine {
     pub fn link_code(&mut self) -> Result<String, String> {
         if !self.is_primary()
             || self.data.devices.is_some()
-            || self.data.contacts.iter().any(|c| !c.notes)
+            || self.data.contacts.iter().any(|c| !c.notes && !c.ai)
         {
             return Err("only a new device, with no contacts yet, can be linked".into());
         }

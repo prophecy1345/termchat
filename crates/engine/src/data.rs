@@ -121,6 +121,44 @@ pub struct Data {
     /// for the invite that follows them: (from, group, chain).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub invite_admins: Vec<(Ed25519Key, GroupId, Vec<AdminList>)>,
+    /// ADR-059: the local AI pseudo-contact's provider settings. Its key
+    /// never leaves this device and is stripped from backups.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ai: Option<AiConfig>,
+}
+
+/// ADR-059: an API key in the encrypted state. `Debug` never shows it.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AiKey(pub String);
+
+impl AiKey {
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl std::fmt::Debug for AiKey {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "AiKey({} bytes)", self.0.len())
+    }
+}
+
+impl Drop for AiKey {
+    fn drop(&mut self) {
+        self.0.zeroize();
+    }
+}
+
+/// ADR-059: one device's AI provider settings. `memory_since` is the clear-memory
+/// cutoff: nothing at or before it goes into a later request.
+#[derive(Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AiConfig {
+    pub enabled: bool,
+    pub base_url: String,
+    pub model: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub key: Option<AiKey>,
 }
 
 /// A group member's devices (ADR-028): the member, their signed list, and
@@ -549,6 +587,9 @@ pub struct Contact {
     /// ADR-046: the Notes chat, no one's; its key is `NOTES_KEY`.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub notes: bool,
+    /// ADR-059: the local AI pseudo-contact, no one's; its key is `AI_KEY`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub ai: bool,
     /// Local name; never sent anywhere.
     pub petname: Option<String>,
     /// Local icon in place of the letter (`contact_icons`); never sent anywhere.
@@ -735,6 +776,9 @@ pub struct Msg {
     /// Ours: the contact saw it; theirs: we said we did (ADR-041).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub read: bool,
+    /// ADR-059: written before the AI memory was last cleared.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub ai_before_clear: bool,
 }
 
 #[derive(Clone, Default, Serialize, Deserialize)]
@@ -1044,6 +1088,9 @@ impl Data {
             g.draft.clear();
             g.later.clear();
             g.outbox.clear();
+        }
+        if let Some(ai) = &mut self.ai {
+            ai.key = None;
         }
     }
 
@@ -2069,14 +2116,29 @@ mod tests {
             draft: "group draft".into(),
             ..Default::default()
         });
+        d.ai = Some(AiConfig {
+            enabled: true,
+            base_url: "https://example.com/v1".into(),
+            model: "model".into(),
+            key: Some(AiKey("provider-secret".into())),
+        });
         d.strip_conversations();
         let json = String::from_utf8(serde_json::to_vec(&d).unwrap()).unwrap();
         assert!(!json.contains("secret") && !json.contains("group draft"));
+        assert!(!json.contains("provider-secret"));
         assert!(
             d.contacts[0].acks_due.is_empty(),
             "nor which documents came when"
         );
         assert_eq!(d.groups.len(), 1, "the group itself stays");
+    }
+
+    #[test]
+    fn ai_key_debug_is_redacted() {
+        let key = AiKey("provider-secret".into());
+        let shown = format!("{key:?}");
+        assert!(shown.contains("AiKey"));
+        assert!(!shown.contains("provider-secret"));
     }
 
     #[cfg(unix)]
