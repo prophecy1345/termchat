@@ -4026,7 +4026,13 @@ impl Engine {
     }
 
     /// Writes a backup of the identities and contacts (no messages) to `to`.
-    pub fn backup(&mut self, to: &Path, password: &str) -> Result<(), String> {
+    /// A duress password gives the copy its own erasing slot (ADR-003, amendment 2).
+    pub fn backup(
+        &mut self,
+        to: &Path,
+        password: &str,
+        duress: Option<&str>,
+    ) -> Result<(), String> {
         if !self.is_primary() {
             return Err(
                 "back up on your main device; a lost linked device is simply linked again".into(),
@@ -4035,8 +4041,22 @@ impl Engine {
         if let Some(why) = password::weakness(password, &[&self.data.nickname]) {
             return Err(why);
         }
-        let key =
+        let duress = duress.filter(|d| !d.is_empty());
+        if let Some(duress) = duress {
+            if password::distance(password, duress) < DURESS_DISTANCE {
+                return Err(format!(
+                    "must differ from the backup password by at least {DURESS_DISTANCE} characters"
+                ));
+            }
+            if let Some(why) = password::weakness(duress, &[password, &self.data.nickname]) {
+                return Err(why);
+            }
+        }
+        let mut key =
             create_file_key(password.as_bytes(), KdfParams::DEFAULT).map_err(|e| e.to_string())?;
+        if let Some(duress) = duress {
+            set_duress(&mut key, Some(duress.as_bytes())).map_err(|e| e.to_string())?;
+        }
         let mut copy = self.data.clone();
         copy.backed_up = true;
         copy.strip_conversations();
