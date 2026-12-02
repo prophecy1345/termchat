@@ -216,7 +216,7 @@ internal fun aiNotice(baseUrl: String): Pair<String, String> {
     val first = "AI, not a person. No end-to-end encryption to the AI."
     val local = baseUrl.startsWith("http://127.0.0.1") || baseUrl.startsWith("http://localhost") || baseUrl.startsWith("http://[::1]")
     val second = if (local) {
-        "Text sent here goes to the model server on this device at $baseUrl. Check that the address really is local."
+        "What you send here goes to the model server on this device at $baseUrl. Check that the address really is local."
     } else {
         val provider = when (baseUrl) {
             "https://openrouter.ai/api/v1" -> "OpenRouter"
@@ -224,7 +224,7 @@ internal fun aiNotice(baseUrl: String): Pair<String, String> {
             "http://127.0.0.1:11434/v1" -> "Ollama"
             else -> "the chosen provider"
         }
-        "Text sent here goes to $provider at $baseUrl."
+        "What you send here goes to $provider at $baseUrl."
     }
     return first to second
 }

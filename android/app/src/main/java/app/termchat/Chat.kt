@@ -43,6 +43,7 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.graphics.asImageBitmap
+import app.termchat.engine.AiFilePreviewView
 import app.termchat.engine.ContactView
 import app.termchat.engine.age
 import app.termchat.engine.maxGroupDocumentBytes
@@ -50,8 +51,10 @@ import app.termchat.engine.MessageKey
 import app.termchat.engine.MessageView
 import app.termchat.engine.Picked
 import app.termchat.engine.Place
+import app.termchat.engine.ForwardData
 import app.termchat.engine.maxDocumentBytes
 import app.termchat.engine.reactions
+import app.termchat.engine.sizeText
 
 /** ADR-043: the largest document, as in the Rust core; a group takes less. */
 private val MAX_FILE = maxDocumentBytes().toInt()
@@ -98,6 +101,61 @@ internal fun writeDocument(context: android.content.Context, uri: android.net.Ur
 /** ADR-025: the seven reactions as arcade sprites, from the Rust core. */
 internal val REACTIONS = reactions()
 
+private data class AiFileAsk(
+    val preview: AiFilePreviewView,
+    val contact: UInt,
+    val instruction: String,
+    val usesComposer: Boolean,
+)
+
+@Composable
+private fun AiFileConfirm(m: Model, ask: AiFileAsk, clearComposer: () -> Unit, onCancel: () -> Unit, onSent: () -> Unit) {
+    val a = m.account ?: return onCancel()
+    val cancel = {
+        runCatching { a.cancelAiFile(ask.preview.token) }
+        onCancel()
+    }
+    DisposableEffect(ask.preview.token) {
+        onDispose { runCatching { a.cancelAiFile(ask.preview.token) } }
+    }
+    AlertDialog(
+        onDismissRequest = cancel,
+        containerColor = Tc.surface,
+        shape = corner,
+        title = { Text("Send file to AI", style = Tc.name) },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text("File: ${ask.preview.name}", style = Tc.mono)
+                Text("Type: ${if (ask.preview.image) "image" else "text"}", style = Tc.mono)
+                Text("Source size: ${sizeText(ask.preview.size)}", style = Tc.mono)
+                val mime = ask.preview.outputMime
+                val size = ask.preview.outputSize
+                if (mime != null && size != null) Text("Sent as: $mime, ${sizeText(size)}", style = Tc.mono)
+                Text("To: ${ask.preview.contact} at ${ask.preview.host}", style = Tc.mono)
+                Text("The file goes to that provider in plaintext; no end-to-end encryption protects it there.", style = Tc.mono.copy(color = Tc.warn))
+                Text("No byte leaves this device before you confirm.", style = Tc.small)
+            }
+        },
+        confirmButton = {
+            Flat("Send", color = Tc.lime) {
+                runCatching { a.sendAiFile(ask.contact, ask.preview.token, ask.instruction) }
+                    .onSuccess {
+                        if (ask.usesComposer) clearComposer()
+                        m.note = ""
+                        onSent()
+                    }
+                    .onFailure {
+                        m.note = it.message ?: "$it"
+                        runCatching { a.cancelAiFile(ask.preview.token) }
+                        onCancel()
+                    }
+                m.changed()
+            }
+        },
+        dismissButton = { Flat("Cancel", color = Tc.dim) { cancel() } },
+    )
+}
+
 /** What Send does (ADR-025): answer message `key`, or put new text in our message `key`. By key, since rows move as older messages expire. */
 private data class Compose(val key: MessageKey, val edit: Boolean, val label: String)
 
@@ -124,6 +182,7 @@ fun Chat(m: Model, index: UInt, ask: String? = null) {
     }
     var unsend by remember(index) { mutableStateOf<MessageKey?>(null) }
     var forwarding by remember(index) { mutableStateOf<MessageKey?>(null) }
+    var aiFile by remember(index) { mutableStateOf<AiFileAsk?>(null) }
     var reminding by remember(index) { mutableStateOf<ULong?>(null) }
     // Messages picked to delete on this device, by id and side; `null`: not picking.
     var picked by remember(index) { mutableStateOf<Set<Picked>?>(null) }
@@ -146,8 +205,27 @@ fun Chat(m: Model, index: UInt, ask: String? = null) {
         val recipient = attachmentRecipient ?: return@rememberLauncherForActivityResult
         attachmentRecipient = null
         uri ?: return@rememberLauncherForActivityResult
-        m.slow({ readDocument(context, uri).let { (name, bytes) -> a.sendFile(index, recipient, name, bytes) } }) { r ->
-            r.onSuccess { m.note = "" }.onFailure { m.note = it.message ?: "$it" }
+        val instruction = text.text
+        m.slow({
+            val (name, bytes) = readDocument(context, uri)
+            try {
+                if (c.ai) {
+                    a.prepareAiFile(index, name, bytes)
+                } else {
+                    a.sendFile(index, recipient, name, bytes)
+                    null
+                }
+            } finally {
+                bytes.fill(0)
+            }
+        }) { r ->
+            r.onSuccess { preview ->
+                if (preview != null) {
+                    aiFile = AiFileAsk(preview, index, instruction, true)
+                } else {
+                    m.note = ""
+                }
+            }.onFailure { m.note = it.message ?: "$it" }
             m.changed()
         }
     }
@@ -367,12 +445,12 @@ fun Chat(m: Model, index: UInt, ask: String? = null) {
             }
             Box(
                 Modifier.size(48.dp).border(1.dp, Tc.line, corner)
-                    .clickable(enabled = !closed && !c.request && !c.ai) {
+                    .clickable(enabled = !closed && !c.request) {
                         attachmentRecipient = c.fingerprint
                         attach.launch(arrayOf("*/*"))
                     },
                 contentAlignment = Alignment.Center,
-            ) { Paperclip(if (closed || c.request || c.ai) Tc.line else Tc.dim) }
+            ) { Paperclip(if (closed || c.request) Tc.line else Tc.dim) }
             Field(
                 text, updateText,
                 when {
@@ -421,6 +499,18 @@ fun Chat(m: Model, index: UInt, ask: String? = null) {
             picked = null
         }
         else -> ContactDialog(m, c, d) { dialog = null }
+    }
+    aiFile?.let { ask ->
+        AiFileConfirm(
+            m,
+            ask,
+            clearComposer = {
+                a.setDraft(index, "")
+                text = TextFieldValue("")
+            },
+            onCancel = { aiFile = null },
+            onSent = { aiFile = null },
+        )
     }
     forwarding?.let { at -> ForwardTo(m, Place.Chat(index), at) { forwarding = null } }
     reminding?.let { id -> RemindIn(m, Place.Chat(index), id) { reminding = null } }
@@ -874,6 +964,20 @@ internal fun ForwardTo(m: Model, from: Place, at: MessageKey, done: () -> Unit) 
     }
     val file = source?.fileName != null
     var confirmAi by remember { mutableStateOf<ContactView?>(null) }
+    var aiFile by remember { mutableStateOf<AiFileAsk?>(null) }
+    aiFile?.let { ask ->
+        AiFileConfirm(
+            m,
+            ask,
+            clearComposer = {},
+            onCancel = { aiFile = null },
+            onSent = {
+                aiFile = null
+                done()
+            },
+        )
+        return
+    }
     confirmAi?.let { ai ->
         val whereTo = runCatching { a.aiSettings(ai.index)?.baseUrl ?: "" }.getOrDefault("")
         val (first, second) = aiNotice(whereTo)
@@ -903,10 +1007,27 @@ internal fun ForwardTo(m: Model, from: Place, at: MessageKey, done: () -> Unit) 
             LazyColumn(Modifier.heightIn(max = 360.dp)) {
                 items(a.contacts().filter { !it.request }) { c ->
                     val label = if (c.ai) "${c.name} — sent to the model provider" else c.name
-                    val color = if (c.ai && file) Tc.dim else Tc.text
-                    Text(label, style = Tc.mono.copy(color = color), modifier = Modifier.fillMaxWidth().clickable {
+                    Text(label, style = Tc.mono, modifier = Modifier.fillMaxWidth().clickable {
                         if (c.ai) {
-                            if (file) m.note = "only text can go to the AI contact" else confirmAi = c
+                            if (file) {
+                                m.slow({
+                                    when (val what = a.forwardData(from, at)) {
+                                        is ForwardData.File -> {
+                                            try {
+                                                a.prepareAiFile(c.index, what.name, what.data)
+                                            } finally {
+                                                what.data.fill(0)
+                                            }
+                                        }
+                                        is ForwardData.Text -> error("nothing here to forward")
+                                    }
+                                }) { r ->
+                                    r.onSuccess { preview -> aiFile = AiFileAsk(preview, c.index, "", false) }
+                                        .onFailure { m.note = it.message ?: "$it" }
+                                }
+                            } else {
+                                confirmAi = c
+                            }
                         } else {
                             send(Place.Chat(c.index))
                         }
