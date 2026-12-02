@@ -119,7 +119,7 @@ impl Kind {
                 "The data stays as it is; only the key slot changes.\nIf you set a duress password, keep the new one far from it:\na typo that hits the duress password erases everything.   Ctrl+G: generate"
             }
             Self::SendFile => {
-                "Up to 25 MiB, end-to-end encrypted like a message. Up to 1 MiB it goes at\nonce; a larger one is offered and goes when they download it, 25 MiB in\nabout 2 min. Groups: up to 1 MiB. The relay sees roughly how big it is."
+                "In a chat or group: up to 25 MiB, end-to-end encrypted like a message. Up to\n1 MiB it goes at once; a larger one is offered. Groups: up to 1 MiB. For an\nAI contact only supported text and images are prepared, then shown for\nconfirmation before anything is sent."
             }
             Self::SaveFile => {
                 "The newest unsaved file in this chat. Files from contacts can be\nharmful: termchat never opens them, check before you do.\nAn existing file is never overwritten. Esc: keep it for later."

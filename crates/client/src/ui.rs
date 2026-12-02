@@ -95,7 +95,7 @@ fn ai_notice(base_url: &str) -> (String, String) {
         .unwrap_or(false);
     let second = if local {
         format!(
-            "Text sent here goes to the model server on this device at {base_url}. Check that the address really is local."
+            "What you send here goes to the model server on this device at {base_url}. Check that the address really is local."
         )
     } else {
         let provider = match base_url {
@@ -104,7 +104,7 @@ fn ai_notice(base_url: &str) -> (String, String) {
             x if x == termchat_engine::ai::Preset::Ollama.base_url() => "Ollama",
             _ => "the chosen provider",
         };
-        format!("Text sent here goes to {provider} at {base_url}.")
+        format!("What you send here goes to {provider} at {base_url}.")
     };
     (first, second)
 }
@@ -2107,6 +2107,38 @@ fn popup_pane(
             };
             let buttons = [("↵ introduce", true, key(KeyCode::Enter)), cancel];
             window(f, t, h, "introduce to", lines, &buttons, 56, false);
+        }
+        Popup::AiFile {
+            preview, contact, ..
+        } => {
+            let c = &m.engine.data.contacts[*contact];
+            let settings = m.engine.ai_settings_at(*contact);
+            let base_url = settings.as_ref().map(|s| s.base_url.as_str()).unwrap_or("");
+            let host = termchat_engine::Engine::validate_ai_endpoint(base_url)
+                .map(|e| e.host)
+                .unwrap_or_else(|_| base_url.into());
+            let mut lines = Vec::new();
+            let mut put = |text: String| lines.extend(plain(&text));
+            put(format!("File: {}", preview.name));
+            put(format!(
+                "Type: {}",
+                if preview.image { "image" } else { "text" }
+            ));
+            put(format!(
+                "Source size: {}",
+                termchat_engine::data::size_text(preview.size)
+            ));
+            if let (Some(mime), Some(size)) = (&preview.output_mime, preview.output_size) {
+                put(format!(
+                    "Sent as: {mime}, {}",
+                    termchat_engine::data::size_text(size as u32)
+                ));
+            }
+            put(format!("To: {} at {host}", name(m, c)));
+            put("The file goes to that provider in plaintext; no end-to-end encryption protects it there.".into());
+            put("No byte leaves this device before you confirm.".into());
+            let buttons = [("↵ send", true, key(KeyCode::Enter)), cancel];
+            window(f, t, h, "send file to AI", lines, &buttons, 64, false);
         }
         Popup::Forward { to, confirm_ai, .. } => {
             let people = m.engine.data.people();

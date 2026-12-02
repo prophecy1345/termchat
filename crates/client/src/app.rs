@@ -19,6 +19,7 @@ use crate::settings::{self, Idle, Settings};
 use crate::ui::Hits;
 use crate::{RelayEvent, theme};
 use termchat_engine::NEW_DEVICE_NICKNAME;
+use termchat_engine::engine::AiFilePreview;
 use termchat_engine::notify::SOUND_GAP;
 
 const RELEASES: &str = "https://github.com/prophecy1345/termchat/releases";
@@ -169,6 +170,13 @@ pub enum Popup {
         at: MsgKey,
         to: usize,
         confirm_ai: bool,
+    },
+    /// A locally prepared AI attachment waiting for its explicit confirmation.
+    AiFile {
+        preview: AiFilePreview,
+        contact: usize,
+        instruction: String,
+        uses_composer: bool,
     },
     /// Remove this member from the open group?
     RemoveMember(Ed25519Key),
@@ -2174,6 +2182,13 @@ impl Main {
                         Some(Popup::Form(f))
                     }
                 },
+                Action::Submit if f.kind == Kind::SendFile => match self.submit_send_file(&f) {
+                    Ok(popup) => Some(popup),
+                    Err(e) => {
+                        f.error = e;
+                        Some(Popup::Form(f))
+                    }
+                },
                 Action::Submit => match self.submit(&f) {
                     Ok(done) => Some(Popup::Notice(done)),
                     Err(e) => {
@@ -2375,6 +2390,44 @@ impl Main {
                     _ => Some(Popup::Introduce(to)),
                 }
             }
+            Popup::AiFile {
+                preview,
+                contact,
+                instruction,
+                uses_composer,
+            } => match k.code {
+                KeyCode::Enter => {
+                    match self
+                        .engine
+                        .send_ai_file(contact, preview.token, &instruction)
+                    {
+                        Ok(()) => {
+                            if uses_composer {
+                                self.input.take();
+                                if let Some(draft) = self.draft_slot() {
+                                    draft.clear();
+                                }
+                            }
+                            self.status = "file sent to the AI provider".into();
+                        }
+                        Err(e) => {
+                            self.engine.cancel_ai_file(preview.token);
+                            self.status = e;
+                        }
+                    }
+                    None
+                }
+                KeyCode::Esc => {
+                    self.engine.cancel_ai_file(preview.token);
+                    None
+                }
+                _ => Some(Popup::AiFile {
+                    preview,
+                    contact,
+                    instruction,
+                    uses_composer,
+                }),
+            },
             Popup::Forward { at, to, confirm_ai } => {
                 let n = self.engine.data.people();
                 let last = (n + self.engine.data.groups.len()).saturating_sub(1);
@@ -2394,8 +2447,24 @@ impl Main {
                         let msgs = self.messages();
                         let what = at.row(msgs).and_then(|n| msgs[n].forwardable());
                         if ai && matches!(what, Some(data::Forward::File(..))) {
-                            self.status = "only text can go to the AI contact".into();
-                            None
+                            let prepared = match what {
+                                Some(data::Forward::File(name, bytes)) => {
+                                    self.engine.prepare_ai_file(to, &name, bytes)
+                                }
+                                _ => Err("the message is gone".into()),
+                            };
+                            match prepared {
+                                Ok(preview) => Some(Popup::AiFile {
+                                    preview,
+                                    contact: to,
+                                    instruction: String::new(),
+                                    uses_composer: false,
+                                }),
+                                Err(e) => {
+                                    self.status = e;
+                                    None
+                                }
+                            }
                         } else if ai && !confirm_ai {
                             Some(Popup::Forward {
                                 at,
@@ -2651,6 +2720,26 @@ impl Main {
         self.popup = keep;
     }
 
+    fn submit_send_file(&mut self, f: &Form) -> Result<Popup, String> {
+        let (name, bytes) = data::read_document(&form::expand(&f.fields[0]))?;
+        if let Some(g) = self.group_index() {
+            self.engine.send_group_file(g, &name, bytes)?;
+        } else if self.current().is_some_and(|c| c.ai) {
+            let preview = self.engine.prepare_ai_file(self.selected, &name, bytes)?;
+            return Ok(Popup::AiFile {
+                preview,
+                contact: self.selected,
+                instruction: self.input.to_string(),
+                uses_composer: true,
+            });
+        } else {
+            self.engine.send_file(self.selected, &name, bytes)?;
+        }
+        Ok(Popup::Notice(format!(
+            "Sending {name}; progress shows in the chat."
+        )))
+    }
+
     /// Settings forms. `Ok` carries what to tell the user.
     fn submit(&mut self, f: &Form) -> Result<String, String> {
         match f.kind {
@@ -2698,14 +2787,6 @@ impl Main {
                     "Exported to {}. It is not encrypted: delete it when done.",
                     path.display()
                 ))
-            }
-            Kind::SendFile => {
-                let (name, bytes) = data::read_document(&form::expand(&f.fields[0]))?;
-                match self.group_index() {
-                    Some(g) => self.engine.send_group_file(g, &name, bytes)?,
-                    None => self.engine.send_file(self.selected, &name, bytes)?,
-                }
-                Ok(format!("Sending {name}; progress shows in the chat."))
             }
             Kind::SaveFile if self.group_index().is_some() => {
                 let g = self.group_index().ok_or("no group open")?;
@@ -2767,7 +2848,7 @@ impl Main {
                     .replace_ai_key_at(index, f.fields[0].to_string())?;
                 Ok("API key replaced.".into())
             }
-            Kind::Setup | Kind::Restore | Kind::Wipe => Ok(String::new()),
+            Kind::Setup | Kind::Restore | Kind::Wipe | Kind::SendFile => Ok(String::new()),
         }
     }
 }
