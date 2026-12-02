@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use termchat_core::proto::{Ed25519Key, Invite};
 use termchat_engine::ai::Preset as EngineAiPreset;
-use termchat_engine::data::{Contact, Group, Msg, MsgKey, Status};
+use termchat_engine::data::{Contact, Forward, Group, Msg, MsgKey, Status};
 use termchat_engine::engine::{self, Setup};
 use termchat_engine::{Engine, Happened, Unlocked};
 use tokio::runtime::Runtime;
@@ -166,6 +166,18 @@ pub struct AiSettingsView {
 }
 
 #[derive(uniffi::Record)]
+pub struct AiFilePreviewView {
+    pub token: u64,
+    pub name: String,
+    pub size: u32,
+    pub image: bool,
+    pub output_mime: Option<String>,
+    pub output_size: Option<u32>,
+    pub contact: String,
+    pub host: String,
+}
+
+#[derive(uniffi::Record)]
 pub struct ContactView {
     pub index: u32,
     pub name: String,
@@ -213,6 +225,13 @@ pub struct ExportView {
 pub enum Place {
     Chat { index: u32 },
     Group { index: u32 },
+}
+
+/// The text or still-held document a message can forward (ADR-017, ADR-059).
+#[derive(uniffi::Enum)]
+pub enum ForwardData {
+    Text { text: String },
+    File { name: String, data: Vec<u8> },
 }
 
 /// A message waiting to go later (PLAN Q4).
@@ -271,6 +290,17 @@ fn row(msgs: &[Msg], k: MessageKey) -> std::result::Result<usize, String> {
     };
     key.row(msgs)
         .ok_or_else(|| String::from("the message is gone"))
+}
+
+fn forward_at(e: &Engine, from: &Place, msg: MessageKey) -> std::result::Result<Forward, String> {
+    let at = |n: u32| usize::try_from(n).unwrap_or(usize::MAX);
+    let msgs = match from {
+        Place::Chat { index } => e.data.contacts.get(at(*index)).map(|c| &c.messages),
+        Place::Group { index } => e.data.groups.get(at(*index)).map(|g| &g.messages),
+    };
+    msgs.and_then(|m| row(m, msg).ok().map(|n| &m[n]))
+        .and_then(Msg::forwardable)
+        .ok_or_else(|| String::from("nothing here to forward"))
 }
 
 #[derive(uniffi::Record)]
@@ -1764,6 +1794,64 @@ impl Account {
         Ok(self.with(index, |e, i| e.react(i, msg as usize, reaction))??)
     }
 
+    /// Prepares one AI attachment locally; nothing leaves before `send_ai_file`.
+    pub fn prepare_ai_file(
+        &self,
+        index: u32,
+        name: String,
+        bytes: Vec<u8>,
+    ) -> Result<AiFilePreviewView> {
+        let _rt = runtime().enter();
+        let mut e = self.lock();
+        let i = usize::try_from(index).unwrap_or(usize::MAX);
+        let preview = e.prepare_ai_file(i, &name, bytes)?;
+        let c = e
+            .data
+            .contacts
+            .get(i)
+            .ok_or_else(|| String::from("no such chat"))?;
+        let settings = e
+            .ai_settings_at(i)
+            .ok_or_else(|| String::from("no such AI contact"))?;
+        let host = Engine::validate_ai_endpoint(&settings.base_url)
+            .map(|endpoint| endpoint.host)
+            .unwrap_or_else(|_| settings.base_url.clone());
+        Ok(AiFilePreviewView {
+            token: preview.token,
+            name: preview.name,
+            size: preview.size,
+            image: preview.image,
+            output_mime: preview.output_mime,
+            output_size: preview.output_size.and_then(|n| u32::try_from(n).ok()),
+            contact: e.name(c),
+            host,
+        })
+    }
+
+    /// Drops a prepared AI attachment not confirmed by the user.
+    pub fn cancel_ai_file(&self, token: u64) {
+        let _rt = runtime().enter();
+        self.lock().cancel_ai_file(token);
+    }
+
+    /// Sends a confirmed prepared AI attachment, with the visible instruction.
+    pub fn send_ai_file(&self, index: u32, token: u64, text: String) -> Result<()> {
+        let _rt = runtime().enter();
+        let mut e = self.lock();
+        let i = usize::try_from(index).unwrap_or(usize::MAX);
+        Ok(e.send_ai_file(i, token, &text)?)
+    }
+
+    /// What `forward` would send, for the explicit confirmation an AI file needs.
+    pub fn forward_data(&self, from: Place, msg: MessageKey) -> Result<ForwardData> {
+        let _rt = runtime().enter();
+        let e = self.lock();
+        Ok(match forward_at(&e, &from, msg)? {
+            Forward::Text(text) => ForwardData::Text { text },
+            Forward::File(name, data) => ForwardData::File { name, data },
+        })
+    }
+
     /// Queues a document: up to 1 MiB it goes at once (ADR-017), up to
     /// 25 MiB it is offered and goes when they ask (ADR-043).
     /// `fingerprint`: the contact's when the send began (it may run in the
@@ -1972,14 +2060,7 @@ impl Account {
         let _rt = runtime().enter();
         let mut e = self.lock();
         let at = |n: u32| usize::try_from(n).unwrap_or(usize::MAX);
-        let msgs = match from {
-            Place::Chat { index } => e.data.contacts.get(at(index)).map(|c| &c.messages),
-            Place::Group { index } => e.data.groups.get(at(index)).map(|g| &g.messages),
-        };
-        let what = msgs
-            .and_then(|m| row(m, msg).ok().map(|n| &m[n]))
-            .and_then(Msg::forwardable)
-            .ok_or_else(|| String::from("nothing here to forward"))?;
+        let what = forward_at(&e, &from, msg)?;
         Ok(match to {
             Place::Chat { index } if at(index) < e.data.people() => e.forward(at(index), what),
             Place::Group { index } if at(index) < e.data.groups.len() => {
