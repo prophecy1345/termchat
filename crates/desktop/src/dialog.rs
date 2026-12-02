@@ -338,7 +338,7 @@ impl Chat {
                 } else {
                     ui.label("This poll is gone.");
                 }
-                !ui.button("Close").clicked()
+                !close_button(ui)
             }
             Dialog::Notice(text) => {
                 ui.label(text.as_str());
@@ -418,7 +418,7 @@ impl Chat {
                             ui.end_row();
                         }
                     });
-                !ui.button("Close").clicked()
+                !close_button(ui)
             }
             Dialog::Add {
                 invite,
@@ -551,12 +551,7 @@ impl Chat {
                     None => {}
                 }
                 ui.add_space(14.0);
-                keep &= !ui
-                    .with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        ui.add(egui::Button::new("Close").min_size(egui::vec2(110.0, 32.0)))
-                            .clicked()
-                    })
-                    .inner;
+                keep &= !close_button(ui);
                 keep
             }
             Dialog::Incognito { nickname, error } => {
@@ -612,7 +607,7 @@ impl Chat {
                     if ui.button(flip).clicked() {
                         self.engine.edit(i, |c| c.verified = !c.verified);
                     }
-                    keep = !ui.button("Close").clicked();
+                    keep = !close_right(ui);
                 });
                 keep
             }
@@ -663,7 +658,7 @@ impl Chat {
                     return false;
                 }
                 ui.add_space(8.0);
-                !ui.button("Close").clicked()
+                !close_button(ui)
             }
             Dialog::Export => {
                 let export = match self.open_group() {
@@ -1112,8 +1107,7 @@ impl Chat {
                             )
                             .clicked();
                         }
-                        ui.add(egui::Button::new("Close").min_size(egui::vec2(100.0, 32.0)))
-                            .clicked()
+                        close_right(ui)
                     })
                     .inner;
                 if let Some(k) = remove {
@@ -1172,8 +1166,7 @@ impl Chat {
                 }
                 error_line(ui, p, error);
                 ui.add_space(12.0);
-                !ui.add(egui::Button::new("Close").min_size(egui::vec2(100.0, 32.0)))
-                    .clicked()
+                !close_button(ui)
             }
             Dialog::RemoveMember(who) => {
                 let Some(g) = self.open_group() else {
@@ -1286,8 +1279,7 @@ impl Chat {
                     });
                 });
                 ui.add_space(12.0);
-                !ui.add(egui::Button::new("Close").min_size(egui::vec2(100.0, 32.0)))
-                    .clicked()
+                !close_button(ui)
             }
             Dialog::Devices => {
                 ui.set_width(560.0);
@@ -1338,8 +1330,7 @@ impl Chat {
                         add = main
                             && crate::synth::button(ui, p, "Add a device", egui::vec2(170.0, 32.0))
                                 .clicked();
-                        ui.add(egui::Button::new("Close").min_size(egui::vec2(100.0, 32.0)))
-                            .clicked()
+                        close_right(ui)
                     })
                     .inner;
                 if let Some(k) = remove {
@@ -1643,6 +1634,10 @@ impl Chat {
                 });
                 ui.separator();
                 let mut next = None;
+                // One height for every tab, so Close stays in the bottom right corner.
+                // The tallest, AI, is ~390 px with its list at the 300 px cap.
+                let height = 400.0;
+                let top = ui.cursor().top();
                 match *tab {
                     0 => {
                         egui::Grid::new("settings-look")
@@ -1936,13 +1931,9 @@ impl Chat {
                         );
                     }
                 }
+                ui.add_space((height - (ui.cursor().top() - top)).max(0.0));
                 ui.add_space(14.0);
-                let close = ui
-                    .with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        ui.add(egui::Button::new("Close").min_size(egui::vec2(110.0, 32.0)))
-                            .clicked()
-                    })
-                    .inner;
+                let close = close_button(ui);
                 // The link code is made when asked for, not on every frame.
                 if let Some(Dialog::LinkCode(_)) = next {
                     next = Some(match self.engine.link_code() {
@@ -2258,7 +2249,7 @@ impl Chat {
                     .show(ui, |ui| {
                         markdown(ui, p, news());
                     });
-                !ui.button("Close").clicked()
+                !close_button(ui)
             }
             Dialog::Backup {
                 path,
@@ -2380,6 +2371,20 @@ fn section(ui: &mut egui::Ui, p: &Pal, title: &str) {
             .color(p.dim),
     );
     ui.separator();
+}
+
+/// Close in a row of its own, in the bottom right corner of a dialog.
+fn close_button(ui: &mut egui::Ui) -> bool {
+    ui.horizontal(close_right).inner
+}
+
+/// Close at the right end of the current row, after any other buttons.
+fn close_right(ui: &mut egui::Ui) -> bool {
+    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+        ui.add(egui::Button::new("Close").min_size(egui::vec2(110.0, 32.0)))
+            .clicked()
+    })
+    .inner
 }
 
 fn hint(ui: &mut egui::Ui, p: &Pal, text: &str) {
