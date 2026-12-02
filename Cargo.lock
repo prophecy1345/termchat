@@ -6875,7 +6875,7 @@ dependencies = [
 
 [[package]]
 name = "termchat"
-version = "0.54.0"
+version = "0.55.0"
 dependencies = [
  "base64 0.22.1",
  "crossterm",
@@ -6899,7 +6899,7 @@ dependencies = [
 
 [[package]]
 name = "termchat-core"
-version = "0.54.0"
+version = "0.55.0"
 dependencies = [
  "argon2",
  "chacha20poly1305",
@@ -6915,7 +6915,7 @@ dependencies = [
 
 [[package]]
 name = "termchat-desktop"
-version = "0.54.0"
+version = "0.55.0"
 dependencies = [
  "block2 0.6.2",
  "eframe",
@@ -6936,7 +6936,7 @@ dependencies = [
 
 [[package]]
 name = "termchat-engine"
-version = "0.54.0"
+version = "0.55.0"
 dependencies = [
  "arti-client",
  "base64 0.22.1",
@@ -6968,7 +6968,7 @@ dependencies = [
 
 [[package]]
 name = "termchat-ffi"
-version = "0.54.0"
+version = "0.55.0"
 dependencies = [
  "termchat-core",
  "termchat-engine",
@@ -6979,7 +6979,7 @@ dependencies = [
 
 [[package]]
 name = "termchat-proto"
-version = "0.54.0"
+version = "0.55.0"
 dependencies = [
  "base64 0.22.1",
  "postcard",
@@ -6989,7 +6989,7 @@ dependencies = [
 
 [[package]]
 name = "termchat-relay"
-version = "0.54.0"
+version = "0.55.0"
 dependencies = [
  "anyhow",
  "axum",

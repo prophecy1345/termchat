@@ -3,6 +3,15 @@
 Shown inside termchat.app: Ctrl+P, n in the terminal, Settings → What's new in
 the desktop app.
 
+## 0.55.0
+
+- Files in an AI chat: attach a UTF-8 text file up to 256 KiB or a PNG,
+  JPEG, WebP or GIF image up to 10 MiB, or forward one there. Each file asks
+  first, naming the AI contact, its host and the exact form that goes out.
+  Images are drawn again without their metadata (no location from a photo)
+  and their file names never reach the provider. The file is not stored:
+  the chat keeps only a line with its name and size. PDF is not supported.
+
 ## 0.54.0
 
 - AI contacts, off until you add one: Add → AI contact on the desktop,
@@ -11,10 +20,7 @@ the desktop app.
   or Gemini, with its own model, key and memory; up to eight. The chat says
   in one line that it is an AI, not end-to-end encrypted, and where the text
   goes. Only what you type or forward there leaves the device; keys never
-  go into backups or to linked devices. A UTF-8 text file or a PNG, JPEG,
-  WebP or GIF image can be attached only after a confirmation that names
-  the provider and exact outgoing form; attachment bytes stay in memory,
-  images are re-encoded without metadata, and their file names are not sent.
+  go into backups or to linked devices.
 
 ## 0.53.0
 

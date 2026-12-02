@@ -1,0 +1,1 @@
+Files in an AI chat: attach a text file or an image after a confirmation. Images are re-encoded without metadata; file names never reach the provider. Nothing is stored.
