@@ -10,6 +10,35 @@ pub struct AiPayload {
     pub image: Option<crate::picture::AiImage>,
 }
 
+#[derive(Default)]
+pub struct AiCancel {
+    canceled: AtomicBool,
+    handle: Mutex<Option<tokio::task::AbortHandle>>,
+}
+
+impl AiCancel {
+    fn cancel(&self) {
+        self.canceled
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        if let Some(handle) = self.handle.lock().ok().and_then(|h| h.clone()) {
+            handle.abort();
+        }
+    }
+
+    fn arm(&self, handle: tokio::task::AbortHandle) {
+        if self.canceled.load(std::sync::atomic::Ordering::SeqCst) {
+            handle.abort();
+            return;
+        }
+        if let Ok(mut slot) = self.handle.lock() {
+            *slot = Some(handle.clone());
+            if self.canceled.load(std::sync::atomic::Ordering::SeqCst) {
+                handle.abort();
+            }
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AiFilePreview {
     pub token: u64,
@@ -249,6 +278,9 @@ impl Engine {
 
     fn cancel_ai_key(&mut self, key: &Ed25519Key, why: &str) {
         self.next_ai_generation(*key);
+        if let Some(cancel) = self.ai_cancel.remove(key) {
+            cancel.cancel();
+        }
         if let Some(id) = self.ai_in_flight.remove(key) {
             self.drop_ai_payload(id);
             if let Some(i) = self.ai_index_by_key(key)
@@ -517,16 +549,30 @@ impl Engine {
         };
         let generation = self.next_ai_generation(key);
         self.ai_in_flight.insert(key, id);
+        let cancel = Arc::new(AiCancel::default());
+        self.ai_cancel.insert(key, cancel.clone());
         self.data.contacts[i].messages[row].status = Status::Sending(0);
         self.persist();
         let tx = self.ai_results_tx.clone();
         std::thread::spawn(move || {
-            let result = tokio::runtime::Builder::new_current_thread()
+            let rt = match tokio::runtime::Builder::new_current_thread()
                 .enable_all()
                 .build()
-                .map_err(|_| "AI runtime failed".to_string())
-                .and_then(|rt| rt.block_on(crate::ai::completion(request, dial)));
-            let _ = tx.send((key, generation, result));
+            {
+                Ok(rt) => rt,
+                Err(_) => {
+                    let _ = tx.send((key, generation, Err("AI runtime failed".to_string())));
+                    return;
+                }
+            };
+            rt.block_on(async move {
+                let task = tokio::spawn(async move {
+                    let result = crate::ai::completion(request, dial).await;
+                    let _ = tx.send((key, generation, result));
+                });
+                cancel.arm(task.abort_handle());
+                let _ = task.await;
+            });
         });
     }
 
@@ -538,6 +584,7 @@ impl Engine {
             let Some(id) = self.ai_in_flight.remove(&key) else {
                 continue;
             };
+            self.ai_cancel.remove(&key);
             self.drop_ai_payload(id);
             let Some(i) = self.ai_index_by_key(&key) else {
                 continue;
@@ -900,6 +947,78 @@ mod tests {
         assert!(e.prepare_ai_file(index, "b.txt", b"ok".to_vec()).is_err());
         e.cancel_ai_file(first.token);
         assert!(e.prepare_ai_file(index, "b.txt", b"ok".to_vec()).is_ok());
+        cleanup(dir);
+    }
+
+    #[tokio::test]
+    async fn canceling_an_attachment_closes_the_request() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let (ready_tx, ready_rx) = channel();
+        let (closed_tx, closed_rx) = channel();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut bytes = Vec::new();
+            let mut part = [0; 8192];
+            loop {
+                let n = stream.read(&mut part).unwrap();
+                if n == 0 {
+                    return;
+                }
+                bytes.extend_from_slice(&part[..n]);
+                if let Some(head) = bytes.windows(4).position(|w| w == b"\r\n\r\n") {
+                    let end = head + 4;
+                    let text = String::from_utf8_lossy(&bytes[..end]);
+                    let len = text
+                        .split("\r\n")
+                        .find_map(|line| line.strip_prefix("content-length: "))
+                        .and_then(|n| n.parse::<usize>().ok())
+                        .unwrap_or(0);
+                    if bytes.len() >= end + len {
+                        break;
+                    }
+                }
+            }
+            let _ = ready_tx.send(());
+            stream
+                .set_read_timeout(Some(Duration::from_secs(3)))
+                .unwrap();
+            let closed = match stream.read(&mut part) {
+                Ok(0) => true,
+                Ok(_) => false,
+                Err(e)
+                    if matches!(
+                        e.kind(),
+                        std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                    ) =>
+                {
+                    false
+                }
+                Err(_) => true,
+            };
+            let _ = closed_tx.send(closed);
+        });
+        let (mut e, dir) = offline("ai-file-cancel");
+        let index = e
+            .add_ai(&format!("http://127.0.0.1:{port}/v1"), "model")
+            .unwrap();
+        let preview = e.prepare_ai_file(index, "a.txt", b"ok".to_vec()).unwrap();
+        e.send_ai_file(index, preview.token, "").unwrap();
+        for _ in 0..100 {
+            e.tick();
+            if e.ai_in_flight_at(index) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(e.ai_in_flight_at(index));
+        ready_rx.recv_timeout(Duration::from_secs(4)).unwrap();
+        e.set_ai_enabled_at(index, false).unwrap();
+        assert!(closed_rx.recv_timeout(Duration::from_secs(4)).unwrap());
+        assert!(!e.ai_in_flight_at(index));
+        assert!(e.ai_payloads.is_empty());
+        assert!(e.ai_cancel.is_empty());
+        server.join().unwrap();
         cleanup(dir);
     }
 
