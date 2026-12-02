@@ -493,6 +493,17 @@ impl Chat {
         Some(&mut self.engine.data.contacts[i].draft)
     }
 
+    pub(crate) fn composer_text(&self) -> String {
+        self.input.clone()
+    }
+
+    pub(crate) fn clear_composer(&mut self) {
+        self.input.clear();
+        if let Some(draft) = self.draft_slot() {
+            draft.clear();
+        }
+    }
+
     /// Text being typed becomes the open chat's draft; an edit of a sent
     /// message does not.
     fn stash_draft(&mut self) {
@@ -1547,13 +1558,9 @@ impl Chat {
                     // File and the timer sit on the field's bottom edge.
                     ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
                         ui.horizontal(|ui| {
-                            let file =
-                                ui.add_enabled(!ai, egui::Button::new(file_text).corner_radius(2));
-                            let file = if ai {
-                                file.on_hover_text("Only text can go to the AI contact")
-                            } else {
-                                file.on_hover_text("Send a file, up to 25 MiB")
-                            };
+                            let file = ui
+                                .add(egui::Button::new(file_text).corner_radius(2))
+                                .on_hover_text("Send a file, up to 25 MiB");
                             if file.clicked() {
                                 self.dialog = Some(Dialog::SendFile {
                                     path: String::new(),

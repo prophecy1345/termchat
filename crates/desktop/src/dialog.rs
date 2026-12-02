@@ -3,7 +3,7 @@
 
 use eframe::egui::{self, RichText};
 use termchat_core::{fingerprint, safety_number};
-use termchat_engine::engine::{clean_text, news};
+use termchat_engine::engine::{AiFilePreview, clean_text, news};
 use termchat_engine::icons::Icon;
 use termchat_engine::settings::{LOCK_CHOICES, Settings};
 use termchat_engine::{data, themes};
@@ -74,6 +74,12 @@ pub enum Dialog {
     Forward {
         key: data::MsgKey,
         confirm_ai: Option<usize>,
+    },
+    AiFile {
+        preview: AiFilePreview,
+        contact: usize,
+        instruction: String,
+        uses_composer: bool,
     },
     AiConfig {
         index: Option<usize>,
@@ -235,6 +241,8 @@ impl Chat {
         // A body may have opened the next dialog in place of this one.
         if keep && !r.should_close() && self.dialog.is_none() {
             self.dialog = Some(d);
+        } else if let Dialog::AiFile { preview, .. } = d {
+            self.engine.cancel_ai_file(preview.token);
         }
     }
 
@@ -687,6 +695,61 @@ impl Chat {
                 }
                 false
             }
+            Dialog::AiFile {
+                preview,
+                contact,
+                instruction,
+                uses_composer,
+            } => {
+                ui.heading("Send file to AI");
+                ui.label(format!("File: {}", preview.name));
+                ui.label(format!(
+                    "Type: {}",
+                    if preview.image { "image" } else { "text" }
+                ));
+                ui.label(format!("Source size: {}", data::size_text(preview.size)));
+                if let (Some(mime), Some(size)) = (&preview.output_mime, preview.output_size) {
+                    ui.label(format!("Sent as: {mime}, {}", data::size_text(size as u32)));
+                }
+                let settings = self.engine.ai_settings_at(*contact);
+                let base_url = settings.as_ref().map(|s| s.base_url.as_str()).unwrap_or("");
+                let host = termchat_engine::Engine::validate_ai_endpoint(base_url)
+                    .map(|e| e.host)
+                    .unwrap_or_else(|_| base_url.into());
+                let contact_name = self
+                    .engine
+                    .data
+                    .contacts
+                    .get(*contact)
+                    .map(|c| self.engine.name(c))
+                    .unwrap_or_default();
+                ui.label(format!("To: {contact_name} at {host}"));
+                ui.label(
+                    RichText::new(
+                        "The file goes to that provider in plaintext; no end-to-end encryption protects it there.",
+                    )
+                    .color(p.warn),
+                );
+                ui.label("No byte leaves this device before you confirm.");
+                let token = preview.token;
+                let (go, stay) = buttons(ui, p, "Send");
+                if go {
+                    match self.engine.send_ai_file(*contact, token, instruction) {
+                        Ok(()) => {
+                            if *uses_composer {
+                                self.clear_composer();
+                            }
+                            self.status = "file sent to the AI provider".into();
+                            return false;
+                        }
+                        Err(e) => {
+                            self.status = e;
+                            return false;
+                        }
+                    }
+                }
+                stay
+            }
             Dialog::Forward { key, confirm_ai } => {
                 let from = match self.open_group() {
                     Some(g) => &self.engine.data.groups[g].messages,
@@ -703,6 +766,7 @@ impl Chat {
                 ui.heading("Forward to");
                 ui.label("It goes as a new message of yours, with no mark of where it came from.");
                 let mut to: Option<Result<usize, usize>> = None;
+                let mut ai_file = None;
                 egui::ScrollArea::vertical()
                     .max_height(320.0)
                     .show(ui, |ui| {
@@ -712,14 +776,29 @@ impl Chat {
                             if c.ai {
                                 label.push_str(" — sent to the model provider");
                             }
-                            let button = ui.add_enabled(!c.ai || !file, egui::Button::new(label));
-                            let button = if c.ai && file {
-                                button.on_hover_text("Only text can go to the AI contact")
-                            } else {
-                                button
-                            };
-                            if button.clicked() {
-                                if c.ai {
+                            if ui.button(label).clicked() {
+                                if c.ai && file {
+                                    match what {
+                                        data::Forward::File(ref name, ref bytes) => {
+                                            match self.engine.prepare_ai_file(
+                                                i,
+                                                name,
+                                                bytes.clone(),
+                                            ) {
+                                                Ok(preview) => {
+                                                    ai_file = Some(Dialog::AiFile {
+                                                        preview,
+                                                        contact: i,
+                                                        instruction: String::new(),
+                                                        uses_composer: false,
+                                                    });
+                                                }
+                                                Err(e) => self.status = e,
+                                            }
+                                        }
+                                        _ => self.status = GONE.into(),
+                                    }
+                                } else if c.ai {
                                     *confirm_ai = Some(i);
                                 } else {
                                     to = Some(Ok(i));
@@ -733,6 +812,10 @@ impl Chat {
                             }
                         }
                     });
+                if let Some(next) = ai_file {
+                    self.dialog = Some(next);
+                    return false;
+                }
                 if let Some(ai_index) = *confirm_ai {
                     let where_to = self
                         .engine
@@ -1880,10 +1963,10 @@ impl Chat {
                 }
                 ui.heading("Send a file");
                 ui.label(
-                    "Up to 25 MiB, end-to-end encrypted like a message. Up to 1 MiB it goes \
-                     at once; a larger one is offered and goes when they download it, \
-                     25 MiB in about 2 min. Groups: up to 1 MiB. The relay sees roughly \
-                     how big it is.",
+                    "In a chat or group: up to 25 MiB, end-to-end encrypted like a message. \
+                     Up to 1 MiB it goes at once; a larger one is offered. Groups: up to \
+                     1 MiB. For an AI contact only supported text and images are prepared, \
+                     then shown for confirmation before anything is sent.",
                 );
                 ui.horizontal(|ui| {
                     // The system's own Open dialog; the field stays for the keyboard.
@@ -1901,14 +1984,34 @@ impl Chat {
                 error_line(ui, p, error);
                 let (go, stay) = buttons(ui, p, "Send");
                 if go {
+                    let instruction = self.composer_text();
+                    let mut ai_file = None;
                     let sent =
                         data::read_document(&data::expand(path)).and_then(|(name, bytes)| {
                             match (group, open) {
                                 (Some(g), _) => self.engine.send_group_file(g, &name, bytes),
+                                (None, Some(i)) if self.engine.data.contacts[i].ai => {
+                                    match self.engine.prepare_ai_file(i, &name, bytes) {
+                                        Ok(preview) => {
+                                            ai_file = Some(Dialog::AiFile {
+                                                preview,
+                                                contact: i,
+                                                instruction: instruction.clone(),
+                                                uses_composer: true,
+                                            });
+                                            Ok(())
+                                        }
+                                        Err(e) => Err(e),
+                                    }
+                                }
                                 (None, Some(i)) => self.engine.send_file(i, &name, bytes),
                                 (None, None) => Err("nothing open".into()),
                             }
                         });
+                    if ai_file.is_some() {
+                        self.dialog = ai_file;
+                        return false;
+                    }
                     match sent {
                         Ok(()) => return false,
                         Err(e) => *error = e,
@@ -2389,7 +2492,7 @@ pub(crate) fn ai_notice(base_url: &str) -> (String, String) {
         .unwrap_or(false);
     let second = if local {
         format!(
-            "Text sent here goes to the model server on this device at {base_url}. Check that the address really is local."
+            "What you send here goes to the model server on this device at {base_url}. Check that the address really is local."
         )
     } else {
         let provider = match base_url {
@@ -2398,7 +2501,7 @@ pub(crate) fn ai_notice(base_url: &str) -> (String, String) {
             x if x == termchat_engine::ai::Preset::Ollama.base_url() => "Ollama",
             _ => "the chosen provider",
         };
-        format!("Text sent here goes to {provider} at {base_url}.")
+        format!("What you send here goes to {provider} at {base_url}.")
     };
     (first, second)
 }
