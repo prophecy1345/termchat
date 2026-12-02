@@ -3,6 +3,13 @@
 Shown inside termchat.app: Ctrl+P, n in the terminal, Settings → What's new in
 the desktop app.
 
+## 0.55.1
+
+- Desktop: buttons in every dialog sit on the right, the main action
+  rightmost and Close always in the bottom right corner. Settings keeps
+  one height for all tabs, so Close no longer jumps between them.
+- The AI chat's input says "Message to the AI".
+
 ## 0.55.0
 
 - Files in an AI chat: attach a UTF-8 text file up to 256 KiB or a PNG,
