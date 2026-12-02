@@ -290,14 +290,14 @@ Live use showed two problems. First, the settings form is a creation form, not a
 
 ## Amendment 2: files in the AI chat
 
-Status: **awaiting owner approval** (2026-12-02). If accepted, this amendment supersedes the part of section 3 that allows only text in an AI chat, and the Rejected item "Documents/images/audio in v1", only for one explicitly attached or forwarded text file or image as specified below. Audio, video, PDF and every other type remain rejected. It does not change the wire protocol, relay behavior, end-to-end encryption, Tor rules, provider-key storage, the response cap, the 180-second timeout, or the permanent AI warning.
+Status: **accepted** (owner, 2026-12-02). This amendment supersedes the part of section 3 that allows only text in an AI chat, and the Rejected item "Documents/images/audio in v1", only for one explicitly attached or forwarded text file or image as specified below. Audio, video, PDF and every other type remain rejected. It does not change the wire protocol, relay behavior, end-to-end encryption, Tor rules, provider-key storage, the response cap, the 180-second timeout, or the permanent AI warning.
 
 ### Boundary and consent
 
 - The AI still never reads other chats by itself. The ordinary chat's attachment control is available in the AI chat, and a file enters a request only when the user explicitly attaches it there or explicitly forwards one document or image from another chat into it. There is no "send all files" or whole-chat action.
-- One message carries at most one file.
+- One message carries at most one file. Because bytes are never persisted, one AI contact also has at most one file-bearing message waiting or in flight; another attachment is refused until that request finishes.
 - A document can be forwarded only while its bytes are still held locally. As with ordinary outgoing documents, a line without bytes cannot be forwarded; the user attaches the file again instead.
-- Every file send needs its own confirmation. The confirmation shows the file name, source byte size, detected kind, exact AI contact and host, and says that the file goes to that provider in plaintext. For an image it also shows the outbound format and exact re-encoded byte size after local preparation. No byte leaves the device before this confirmation. If the user cancels, the prepared bytes are dropped and enter neither history nor the spool. Approval is never remembered for the next file.
+- Every file send needs its own confirmation. The confirmation shows the file name, source byte size, detected kind, exact AI contact and host, and says that the file goes to that provider in plaintext. For an image it also shows the outbound format and exact re-encoded byte size after local preparation. No byte leaves the device before this confirmation. If the user cancels, the prepared bytes are dropped from memory. Approval is never remembered for the next file.
 - A visible question or instruction may be empty. termchat never invents or hides a prompt: an image-only message contains only the image part. The per-file confirmation is the protection against an accidental file-only send.
 - The confirmation and the composer repeat the warning already required for text: a disappearing local copy is still plaintext at the provider.
 
@@ -345,22 +345,20 @@ The `detail` field is omitted. termchat does not use provider file-upload APIs, 
 - the existing memory cap of 6 exchanges and 24 000 bytes is unchanged;
 - the response cap of 1 MiB and the 180-second timeout are unchanged;
 - the re-encoded image is at most **2 MiB**;
-- the whole serialized JSON request body is at most **4 MiB** after base64 encoding;
-- retained provider-ready attachment bytes, counted before base64, across all AI contacts are at most **32 MiB** in total; a new attachment over that budget is refused locally until the user deletes old local messages or clears an AI chat.
+- the whole serialized JSON request body is at most **4 MiB** after base64 encoding.
 
 A file or serialized request over a limit is rejected locally before the network. A provider can still impose a lower limit or refuse a model without image input; that is shown as the ordinary provider error, without copying the response body.
 
-The numbers are deliberately smaller than the ADR-043 document limit. 10 MiB covers an ordinary phone photo while keeping decode cost bounded; 256 KiB covers a useful log or configuration excerpt without turning every request into a book; 2 048 pixels is enough for screenshots, documents photographed for reading, and error dialogs, while larger input is often downscaled by vision systems anyway; it is deliberately below the 2 560-pixel local viewing cap because every additional pixel is transmitted and can be billed. The 2 MiB output cap becomes about 2.7 MiB in base64, so it fits the 4 MiB request cap together with the memory and instruction caps. That request cap bounds cost, memory use, Tor time, and the chance of hitting provider-specific body limits. 32 MiB permits sixteen maximum-size retained images across all AI contacts while keeping the AI-specific storage portion well below the ADR-043 spool budgets.
+The numbers are deliberately smaller than the ADR-043 document limit. 10 MiB covers an ordinary phone photo while keeping decode cost bounded; 256 KiB covers a useful log or configuration excerpt without turning every request into a book; 2 048 pixels is enough for screenshots, documents photographed for reading, and error dialogs, while larger input is often downscaled by vision systems anyway; it is deliberately below the 2 560-pixel local viewing cap because every additional pixel is transmitted and can be billed. The 2 MiB output cap becomes about 2.7 MiB in base64, so it fits the 4 MiB request cap together with the memory and instruction caps. That request cap bounds cost, memory use, Tor time, and the chance of hitting provider-specific body limits.
 
 ### Memory and local storage
 
 - File bytes belong only to the request they were attached to. Later requests never send them again. The `File:` block is request serialization only, not the visible chat text.
-- In later memory the attachment is represented by `[image: name.png]` or `[file: name.log]`, followed on the next line by the user's instruction when there is one. The marker and instruction count toward the normal memory byte cap. This keeps continuity without paying for or exposing the same bytes again, and it tells the model honestly that it no longer has the file itself.
-- The local AI history keeps the attachment as an ordinary document entry with the cleaned file name, size, detected kind and status. Because the AI contact is not a termchat recipient who can save or discard it, the entry also keeps the provider-ready bytes as the local copy: the exact text bytes, or the re-encoded image bytes. The AI attachment never retains the original image container.
-- Provider-ready text and image bytes use the ADR-043 sealed spool rather than the JSON state. They remain until the message expires or is deleted locally, the AI history is cleared, or the AI contact is deleted. WIPE and the duress password erase them with the rest of local state.
-- Backup behavior is unchanged: AI history is conversation content and is not backed up, and neither original nor re-encoded file bytes enter a backup.
-
-Keeping the provider-ready copy rather than the original gives the user a local audit copy without keeping photo metadata or extra original bytes. A history line alone would not show what was sent, because there is no receiving termchat client holding the copy. The 32 MiB budget keeps this local copy bounded.
+- In later memory an image attachment is represented by `[image]` and a text attachment by `[file: name.log]`, followed on the next line by the user's instruction when there is one. The marker and instruction count toward the normal memory byte cap. This keeps continuity without paying for or exposing the same bytes again, and it tells the model honestly that it no longer has the file itself.
+- The image file name is never sent to the provider by the attachment mechanism: the current request carries only the re-encoded image bytes, and later memory uses only `[image]`. A text file's name is already inside its `File:` block, so its marker keeps the name.
+- The local AI history keeps only a document line: cleaned file name, source byte size, detected kind and status. It never contains attachment bytes.
+- Attachment bytes are volatile memory only while the file is prepared, confirmed, waiting for its turn, or in flight. They are zeroized and dropped when the request succeeds or finally fails, and immediately when the user cancels or deletes the message or AI contact first. If the process stops before completion, the attachment cannot resume; after restart the message is marked failed locally and the user attaches the file again.
+- Backup behavior is unchanged and simple: AI history is conversation content and is not backed up, and no original or re-encoded attachment bytes are ever persisted, so neither a state file nor a backup can contain them.
 
 ### Network, providers and answers
 
@@ -386,7 +384,7 @@ The answer remains text only. termchat requests no image, audio or file output m
 | Base64 makes requests large and expensive. | High | Source, output and serialized-request caps; one file per message; resize to 2 048 pixels; file bytes are not repeated in memory; retries remain manual. |
 | File text or image content contains prompt injection. | Medium-high | Fixed system prompt marks it as data, answer remains untrusted text, no tool execution or action is possible. The user is still responsible for what they ask the model to do with it. |
 | The provider retains files under its own policy. | High but outside termchat | The confirmation says plaintext goes to the provider; local deletion cannot retract it. Local Ollama remains the privacy-preserving endpoint. |
-| Retained attachments grow local storage. | Medium | Only the provider-ready copy is kept, the AI copy drops original image bytes, retained bytes are capped at 32 MiB, expiry/deletion/WIPE removes them, backups contain neither history nor bytes. |
+| Attachment bytes accumulate in memory while waiting. | Medium | One file-bearing message per AI contact at a time, output cap of 2 MiB, bytes zeroized and dropped on completion, cancellation, deletion or restart. |
 
 ### Required tests if approved
 
@@ -396,9 +394,10 @@ The answer remains text only. termchat requests no image, audio or file output m
 - PDF and unknown binary types are rejected before any request;
 - each size limit is enforced before the network, including the 4 MiB serialized request cap;
 - a model/endpoint refusal becomes the ordinary local error without copying the provider body;
-- the next request contains `[image: name]` or `[file: name]` and never repeats the bytes;
-- deletion of the AI contact removes its attachment bytes, and a backup contains neither history nor bytes;
-- the 32 MiB retained-byte budget refuses another attachment before the network and frees space after local deletion;
+- the next request contains `[image]` or `[file: name.log]` and never repeats the bytes; neither the first nor a later request carries the image file name;
+- the state file and a backup contain no attachment bytes, before and after deletion of the AI contact;
+- a second file-bearing message for the same AI contact is refused while one is waiting or in flight;
+- after a restart before completion the attachment is marked failed locally and no network request is made;
 - malformed images, truncated images and decompression bombs are rejected under the ADR-044 limits, with fuzz coverage for the preparation path.
 
 ## Honest limits
