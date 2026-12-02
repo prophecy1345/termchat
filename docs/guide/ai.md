@@ -9,7 +9,7 @@ description: "The optional AI contact in termchat.app: OpenAI-compatible endpoin
 
 AI contacts are optional and none exists by default. Each one is a local pseudo-contact for a model endpoint you choose: a local Ollama server, OpenRouter, Gemini, or another OpenAI-compatible Chat Completions endpoint. You can keep up to eight, each with its own name, endpoint, model, key, memory boundary and history. An AI contact is **not a person**, has no termchat identity or safety number, and nothing sent to it is end-to-end encrypted by termchat.
 
-The boundary is strict: the AI never reads your other chats. Only text you type in its chat, or one text message you explicitly forward there, goes to the provider. There is no whole-chat export to AI, no automatic summary, and no document, image or audio input in this version.
+The boundary is strict: the AI never reads your other chats. Only text you type in its chat, one message you explicitly forward there, or one file you explicitly attach and confirm there goes to the provider. There is no whole-chat export to AI, no automatic summary, and no audio input in this version.
 
 ## Turning it on
 
@@ -39,6 +39,20 @@ Every request is stateless to the provider. termchat sends its fixed system prom
 
 **Clear memory** on one AI contact stops future requests to it from using earlier local messages. **Delete AI contact** removes that pseudo-contact, its local history, settings and stored key from that device, without touching another AI contact. Neither can take back what the provider already received; the provider keeps it under its own policy.
 
+## Files and images
+
+An AI contact accepts one attachment at a time, only through the attach action and its confirmation. Supported input is deliberately narrow:
+
+- UTF-8 text without NUL bytes, at most 256 KiB. It is sent inside the chat request in a marked `File:` block.
+- PNG, JPEG, WebP or GIF images, at most 10 MiB. Only the first GIF frame is used. The image is decoded by termchat's Rust decoder, orientated, limited to 2048 pixels on its longest side and encoded again as JPEG or PNG. All metadata is stripped; the source image's file name is never sent.
+- PDF and every other type are rejected before any request.
+
+Before anything is sent, the confirmation shows the file name, source size, type, exact AI contact and host, the plaintext-at-provider warning, and for an image the exact outgoing MIME type and re-encoded size. Escape or Cancel destroys the prepared bytes; nothing has left the device.
+
+The bytes are volatile. They are not written to the state file, a backup or a spool, and they are destroyed after success, failure, cancellation or deletion. If the app restarts before the answer, the attachment fails locally and must be attached again. Only one file-bearing message per AI contact may be waiting or in flight.
+
+The request does not use a provider file-upload API and does not advertise an image-detail knob. Whether a model can use images depends entirely on the endpoint and model you configured.
+
 ## Forwarding
 
 Forwarding to AI is deliberately separate:
@@ -48,7 +62,7 @@ Forwarding to AI is deliberately separate:
 3. a confirmation names the destination again;
 4. only then the text is sent.
 
-Documents and images cannot go to the AI contact. A disappearing local copy is still plain text at the provider; the provider does not inherit termchat's deletion timer.
+A text message asks for the forwarding confirmation described above. A document or image that is still held locally can be forwarded only through the same attachment confirmation as a newly picked file. A disappearing local copy is still plain text at the provider; the provider does not inherit termchat's deletion timer.
 
 ## Network and Tor
 

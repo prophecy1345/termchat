@@ -11,7 +11,10 @@ the desktop app.
   or Gemini, with its own model, key and memory; up to eight. The chat says
   in one line that it is an AI, not end-to-end encrypted, and where the text
   goes. Only what you type or forward there leaves the device; keys never
-  go into backups or to linked devices.
+  go into backups or to linked devices. A UTF-8 text file or a PNG, JPEG,
+  WebP or GIF image can be attached only after a confirmation that names
+  the provider and exact outgoing form; attachment bytes stay in memory,
+  images are re-encoded without metadata, and their file names are not sent.
 
 ## 0.53.0
 
