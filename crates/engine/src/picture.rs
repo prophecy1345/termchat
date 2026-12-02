@@ -4,7 +4,7 @@
 
 use std::io::Cursor;
 
-use image::{DynamicImage, ImageDecoder, ImageFormat, ImageReader, Limits};
+use image::{DynamicImage, ImageDecoder, ImageEncoder, ImageFormat, ImageReader, Limits};
 use zeroize::Zeroizing;
 
 /// Input: the document limit (ADR-043).
@@ -14,6 +14,9 @@ const MAX_PIXELS: u64 = 40_000_000;
 const MAX_ALLOC: u64 = 256 << 20;
 /// The longest side the apps get: enough for any screen.
 pub const MAX_SHOWN: u32 = 2_560;
+pub const AI_INPUT: usize = 10 << 20;
+pub const AI_SIDE: u32 = 2_048;
+pub const AI_OUTPUT: usize = 2 << 20;
 
 /// What the viewer draws: RGBA, 4 bytes a pixel, not premultiplied. Wiped
 /// when dropped; no `Debug`, so it never lands in a log.
@@ -43,11 +46,9 @@ fn format(bytes: &[u8]) -> Option<ImageFormat> {
     }
 }
 
-/// Decodes a received image within the limits, upright, its first frame,
-/// at most `MAX_SHOWN` on the longest side.
-pub fn decode(bytes: &[u8]) -> Result<Picture, String> {
-    const CANNOT: &str = "this image cannot be shown";
-    if bytes.len() > MAX_INPUT || !is_image(bytes) {
+fn decode_image(bytes: &[u8], input: usize, side: u32) -> Result<DynamicImage, String> {
+    const CANNOT: &str = "this image cannot be used";
+    if bytes.len() > input || !is_image(bytes) {
         return Err(CANNOT.into());
     }
     let mut limits = Limits::default();
@@ -66,17 +67,65 @@ pub fn decode(bytes: &[u8]) -> Result<Picture, String> {
     // Shrink first, then turn: `thumbnail` averages in integers, where
     // `resize` kept a float copy (~200 MB at the limits), and turning the
     // small image copies it, not the full one.
-    if img.width() > MAX_SHOWN || img.height() > MAX_SHOWN {
-        img = img.thumbnail(MAX_SHOWN, MAX_SHOWN);
+    if img.width() > side || img.height() > side {
+        img = img.thumbnail(side, side);
     }
     if let Some(o) = orientation {
         img.apply_orientation(o);
     }
+    Ok(img)
+}
+
+/// Decodes a received image within the limits, upright, its first frame,
+/// at most `MAX_SHOWN` on the longest side.
+pub fn decode(bytes: &[u8]) -> Result<Picture, String> {
+    let img =
+        decode_image(bytes, MAX_INPUT, MAX_SHOWN).map_err(|_| "this image cannot be shown")?;
     let rgba = img.into_rgba8();
     Ok(Picture {
         width: rgba.width(),
         height: rgba.height(),
         rgba: Zeroizing::new(rgba.into_raw()),
+    })
+}
+
+pub struct AiImage {
+    pub mime: &'static str,
+    pub bytes: Zeroizing<Vec<u8>>,
+}
+
+/// An AI image is newly encoded pixels only: no metadata container survives.
+pub fn prepare_ai(bytes: &[u8]) -> Result<AiImage, String> {
+    let img = decode_image(bytes, AI_INPUT, AI_SIDE)?;
+    let rgba = img.into_rgba8();
+    let opaque = rgba.pixels().all(|p| p.0[3] == u8::MAX);
+    let mut out = Vec::new();
+    if opaque {
+        let rgb = DynamicImage::ImageRgba8(rgba).into_rgb8();
+        image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 90)
+            .write_image(
+                rgb.as_raw(),
+                rgb.width(),
+                rgb.height(),
+                image::ExtendedColorType::Rgb8,
+            )
+            .map_err(|_| "this image cannot be used".to_string())?;
+    } else {
+        image::codecs::png::PngEncoder::new(&mut out)
+            .write_image(
+                rgba.as_raw(),
+                rgba.width(),
+                rgba.height(),
+                image::ExtendedColorType::Rgba8,
+            )
+            .map_err(|_| "this image cannot be used".to_string())?;
+    }
+    if out.len() > AI_OUTPUT {
+        return Err("prepared image is larger than 2 MiB".into());
+    }
+    Ok(AiImage {
+        mime: if opaque { "image/jpeg" } else { "image/png" },
+        bytes: Zeroizing::new(out),
     })
 }
 
@@ -136,6 +185,33 @@ mod tests {
         out.extend_from_slice(&ihdr);
         out.extend_from_slice(&crc.to_be_bytes());
         out
+    }
+
+    #[test]
+    fn ai_preparation_reencodes_without_metadata() {
+        let (w, h) = (3000, 1000);
+        let rgb: Vec<u8> = (0..w * h * 3).map(|n| (n % 251) as u8).collect();
+        let mut jpeg_bytes = Vec::new();
+        let mut jpeg = image::codecs::jpeg::JpegEncoder::new(&mut jpeg_bytes);
+        let mut exif = b"II*\x00\x08\x00\x00\x00\x01\x00\x12\x01\x03\x00\x01\x00\x00\x00".to_vec();
+        exif.extend([6, 0, 0, 0, 0, 0, 0, 0]);
+        jpeg.set_exif_metadata(exif).unwrap();
+        jpeg.write_image(&rgb, w, h, image::ExtendedColorType::Rgb8)
+            .unwrap();
+        let prepared = prepare_ai(&jpeg_bytes).unwrap();
+        assert_eq!(prepared.mime, "image/jpeg");
+        assert!(!prepared.bytes.windows(4).any(|w| w == b"Exif"));
+        let out = image::load_from_memory(&prepared.bytes).unwrap();
+        assert_eq!((out.width(), out.height()), (683, AI_SIDE));
+    }
+
+    #[test]
+    fn ai_preparation_keeps_alpha_as_png() {
+        let prepared = prepare_ai(&png(3, 2)).unwrap();
+        assert_eq!(prepared.mime, "image/png");
+        let out = image::load_from_memory(&prepared.bytes).unwrap();
+        assert_eq!((out.width(), out.height()), (3, 2));
+        assert!(prepare_ai(&png(1, 1)[..0]).is_err());
     }
 
     #[test]

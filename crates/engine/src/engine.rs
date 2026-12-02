@@ -34,7 +34,7 @@ pub use large::{DocumentRead, PendingOffer, SealedOffer};
 mod ai_impl;
 #[path = "notes.rs"]
 mod notes;
-pub use ai_impl::AiSettings;
+pub use ai_impl::{AiFilePreview, AiSettings};
 pub use notes::{NOTES_KEY, NoteFilter, note_shown, tags_of};
 #[path = "receipts.rs"]
 mod receipts;
@@ -368,6 +368,8 @@ pub struct Engine {
     ai_results_tx: std::sync::mpsc::Sender<(Ed25519Key, u64, Result<Vec<String>, String>)>,
     ai_in_flight: BTreeMap<Ed25519Key, u64>,
     ai_generations: BTreeMap<Ed25519Key, u64>,
+    ai_pending: BTreeMap<u64, (Ed25519Key, ai_impl::AiPayload)>,
+    ai_payloads: BTreeMap<u64, ai_impl::AiPayload>,
 }
 
 /// One connection: whose it is (one of our identities, for its invite
@@ -945,11 +947,22 @@ impl Engine {
             ai_results_tx,
             ai_in_flight: BTreeMap::new(),
             ai_generations: BTreeMap::new(),
+            ai_pending: BTreeMap::new(),
+            ai_payloads: BTreeMap::new(),
         });
         // ADR-030: states from before it held members like peers.
         let peers: BTreeSet<Ed25519Key> = engine.data.contacts.iter().map(|c| c.key).collect();
         for slot in 0..engine.cores.len() {
             engine.core_at(slot).mark_members(|k| peers.contains(k));
+        }
+        for c in &mut engine.data.contacts {
+            if c.ai {
+                for m in &mut c.messages {
+                    if m.mine && m.file.is_some() && m.status == Status::Queued {
+                        m.status = Status::Failed("attachment is gone after restart".into());
+                    }
+                }
+            }
         }
         engine.drop_unproven_devices();
         engine.ensure_notes();
@@ -3025,6 +3038,16 @@ impl Engine {
                 changed = true;
             }
         }
+        let live: BTreeSet<u64> = self
+            .data
+            .contacts
+            .iter()
+            .filter(|c| c.ai)
+            .flat_map(|c| &c.messages)
+            .filter(|m| m.file.is_some() && matches!(m.status, Status::Queued | Status::Sending(_)))
+            .filter_map(|m| m.id)
+            .collect();
+        self.ai_payloads.retain(|id, _| live.contains(id));
         changed |= self.expire_offers();
         changed |= self.expire_intros();
         if changed {
@@ -3553,6 +3576,7 @@ impl Engine {
     /// Deletes our message `m` of chat `i` for both sides (ADR-025).
     pub fn delete_message(&mut self, i: usize, m: usize) -> Result<(), String> {
         let id = self.target(i, m)?.id;
+        self.ai_payloads.remove(&id);
         self.own_change(i, m, Body::Delete { id })?;
         let messages = &mut self.data.contacts[i].messages;
         match messages[m].status {

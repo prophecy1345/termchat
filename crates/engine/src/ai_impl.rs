@@ -3,6 +3,23 @@ use crate::ai::{Dial as AiDial, Endpoint, Preset, Request};
 use crate::data::{AiConfig, AiKey, new_ai_key};
 use zeroize::Zeroize;
 
+pub struct AiPayload {
+    pub name: String,
+    pub size: u32,
+    pub text: Option<Zeroizing<String>>,
+    pub image: Option<crate::picture::AiImage>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AiFilePreview {
+    pub token: u64,
+    pub name: String,
+    pub size: u32,
+    pub image: bool,
+    pub output_mime: Option<String>,
+    pub output_size: Option<usize>,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AiSettings {
     pub enabled: bool,
@@ -207,6 +224,12 @@ impl Engine {
         }
         self.ai_in_flight.remove(&key);
         self.ai_generations.remove(&key);
+        self.ai_pending.retain(|_, (k, _)| k != &key);
+        for m in &self.data.contacts[index].messages {
+            if let Some(id) = m.id {
+                self.ai_payloads.remove(&id);
+            }
+        }
         self.data.contacts.remove(index);
         self.persist();
         Ok(())
@@ -226,14 +249,16 @@ impl Engine {
 
     fn cancel_ai_key(&mut self, key: &Ed25519Key, why: &str) {
         self.next_ai_generation(*key);
-        if let Some(id) = self.ai_in_flight.remove(key)
-            && let Some(i) = self.ai_index_by_key(key)
-            && let Some(m) = self.data.contacts[i]
-                .messages
-                .iter_mut()
-                .find(|m| m.mine && m.id == Some(id))
-        {
-            m.status = Status::Failed(why.into());
+        if let Some(id) = self.ai_in_flight.remove(key) {
+            self.drop_ai_payload(id);
+            if let Some(i) = self.ai_index_by_key(key)
+                && let Some(m) = self.data.contacts[i]
+                    .messages
+                    .iter_mut()
+                    .find(|m| m.mine && m.id == Some(id))
+            {
+                m.status = Status::Failed(why.into());
+            }
         }
     }
 
@@ -246,6 +271,126 @@ impl Engine {
 
     pub fn ai_in_flight(&self) -> bool {
         !self.ai_in_flight.is_empty()
+    }
+
+    fn ai_file_busy(&self, key: &Ed25519Key) -> bool {
+        self.ai_pending.values().any(|(k, _)| k == key)
+            || self
+                .data
+                .contacts
+                .iter()
+                .filter(|c| c.key == *key)
+                .flat_map(|c| &c.messages)
+                .any(|m| {
+                    m.file.is_some()
+                        && m.mine
+                        && matches!(m.status, Status::Queued | Status::Sending(_))
+                })
+    }
+
+    pub fn prepare_ai_file(
+        &mut self,
+        i: usize,
+        name: &str,
+        bytes: Vec<u8>,
+    ) -> Result<AiFilePreview, String> {
+        let c = self.writable(i)?;
+        if !c.ai {
+            return Err("not an AI contact".into());
+        }
+        let key = c.key;
+        if self.ai_file_busy(&key) {
+            return Err("wait until the previous attachment is answered".into());
+        }
+        let name = clean(name.trim());
+        termchat_proto::check_file_name(&name).map_err(|_| "this file name cannot be sent")?;
+        let bytes = Zeroizing::new(bytes);
+        if bytes.is_empty() {
+            return Err("the file is empty".into());
+        }
+        let size = bytes.len() as u32;
+        let mut text = None;
+        let mut image = None;
+        if crate::picture::is_image(&bytes) {
+            if bytes.len() > crate::picture::AI_INPUT {
+                return Err("images are at most 10 MiB".into());
+            }
+            image = Some(crate::picture::prepare_ai(&bytes)?);
+        } else if bytes.starts_with(b"%PDF-") {
+            return Err("PDF files are not supported yet".into());
+        } else {
+            if bytes.len() > 256 << 10 {
+                return Err("text files are at most 256 KiB".into());
+            }
+            if bytes.contains(&0) {
+                return Err("binary files are not supported".into());
+            }
+            let value = std::str::from_utf8(&bytes)
+                .map_err(|_| "only UTF-8 text files are supported".to_string())?;
+            text = Some(Zeroizing::new(value.to_string()));
+        }
+        let output_mime = image.as_ref().map(|i| i.mime.to_string());
+        let output_size = image.as_ref().map(|i| i.bytes.len());
+        let token = getrandom::u64().map_err(|e| e.to_string())?;
+        let payload = AiPayload {
+            name: name.clone(),
+            size,
+            text,
+            image,
+        };
+        self.ai_pending.insert(token, (key, payload));
+        Ok(AiFilePreview {
+            token,
+            name,
+            size,
+            image: output_mime.is_some(),
+            output_mime,
+            output_size,
+        })
+    }
+
+    pub fn cancel_ai_file(&mut self, token: u64) {
+        self.ai_pending.remove(&token);
+    }
+
+    pub fn send_ai_file(&mut self, i: usize, token: u64, text: &str) -> Result<(), String> {
+        if text.len() > proto::MAX_TEXT_BYTES {
+            return Err("message too long".into());
+        }
+        let c = self.writable(i)?;
+        let (key, expires_in) = (c.key, c.expires_in);
+        let (pending_key, payload) = self
+            .ai_pending
+            .remove(&token)
+            .ok_or("prepare the file again")?;
+        if pending_key != key {
+            self.ai_pending.insert(token, (pending_key, payload));
+            return Err("prepare the file again".into());
+        }
+        let mut file = FileMsg::new(&payload.name, payload.size, None, None)?;
+        file.picture = payload.image.is_some();
+        file.done = file.parts() as u16;
+        let id = getrandom::u64().map_err(|e| e.to_string())?;
+        let at = now();
+        self.data.contacts[i].messages.push(Msg {
+            mine: true,
+            text: text.to_string(),
+            at,
+            expires_at: expires_in.map(|s| at + u64::from(s)),
+            status: Status::Queued,
+            file: Some(file),
+            poll: None,
+            id: Some(id),
+            ..Default::default()
+        });
+        self.ai_payloads.insert(id, payload);
+        self.persist();
+        self.deliver(i);
+        Ok(())
+    }
+
+    fn drop_ai_payload(&mut self, id: u64) {
+        self.ai_payloads.remove(&id);
     }
 
     pub(super) fn start_ai(&mut self, i: usize) {
@@ -267,14 +412,32 @@ impl Engine {
         if !config.enabled {
             return;
         }
-        let Some((row, id, text)) = self.data.contacts[i]
-            .messages
-            .iter()
-            .enumerate()
-            .find(|(_, m)| m.mine && m.status == Status::Queued)
-            .map(|(n, m)| (n, m.id.unwrap_or(0), m.text.clone()))
-        else {
-            return;
+        let (row, id, text, file_name, has_file) = loop {
+            let found = self.data.contacts[i]
+                .messages
+                .iter()
+                .enumerate()
+                .find(|(_, m)| m.mine && m.status == Status::Queued)
+                .map(|(n, m)| {
+                    let file = m.file.as_ref();
+                    (
+                        n,
+                        m.id.unwrap_or(0),
+                        m.text.clone(),
+                        file.map(|f| f.name.clone()).unwrap_or_default(),
+                        file.is_some(),
+                    )
+                });
+            let Some((row, id, text, file_name, has_file)) = found else {
+                return;
+            };
+            if has_file && !self.ai_payloads.contains_key(&id) {
+                self.data.contacts[i].messages[row].status =
+                    Status::Failed("attachment is gone; attach it again".into());
+                self.persist();
+                continue;
+            }
+            break (row, id, text, file_name, has_file);
         };
         let endpoint = match crate::ai::parse_endpoint(&config.base_url) {
             Ok(endpoint) => endpoint,
@@ -285,8 +448,53 @@ impl Engine {
                 return;
             }
         };
-        let mut messages = crate::ai::memory_messages(&self.data.contacts[i].messages);
-        messages.push((true, text));
+        let mut messages: Vec<crate::ai::ChatMessage> =
+            crate::ai::memory_messages(&self.data.contacts[i].messages)
+                .into_iter()
+                .map(|(user, text)| crate::ai::ChatMessage {
+                    user,
+                    text,
+                    image: None,
+                })
+                .collect();
+        let payload = if has_file {
+            self.ai_payloads.remove(&id)
+        } else {
+            None
+        };
+        let mut current = text;
+        let mut image = None;
+        if let Some(payload) = payload {
+            if let Some(file_text) = payload.text {
+                let block = format!(
+                    "File: {file_name}
+--- begin file ---
+{}
+--- end file ---",
+                    file_text.as_str()
+                );
+                current = if current.is_empty() {
+                    block
+                } else {
+                    format!(
+                        "{current}
+
+{block}"
+                    )
+                };
+            }
+            if let Some(prepared) = payload.image {
+                image = Some(crate::ai::ImagePart {
+                    mime: prepared.mime.into(),
+                    bytes: prepared.bytes,
+                });
+            }
+        }
+        messages.push(crate::ai::ChatMessage {
+            user: true,
+            text: current,
+            image,
+        });
         let request = Request {
             endpoint,
             key: config
@@ -330,6 +538,7 @@ impl Engine {
             let Some(id) = self.ai_in_flight.remove(&key) else {
                 continue;
             };
+            self.drop_ai_payload(id);
             let Some(i) = self.ai_index_by_key(&key) else {
                 continue;
             };
@@ -583,6 +792,136 @@ mod tests {
         assert!(e.add_ai("http://127.0.0.1:11434/v1", "model").is_err());
         assert_eq!(e.data.ai_contacts.len(), 8);
         assert_eq!(e.data.contacts.iter().filter(|c| c.ai).count(), 8);
+        cleanup(dir);
+    }
+
+    fn tiny_png() -> Vec<u8> {
+        use image::ImageEncoder;
+        let mut out = Vec::new();
+        image::codecs::png::PngEncoder::new(&mut out)
+            .write_image(&[255, 0, 0, 255], 1, 1, image::ExtendedColorType::Rgba8)
+            .unwrap();
+        out
+    }
+
+    fn response_json(request: &str) -> serde_json::Value {
+        let body = request.split("\r\n\r\n").nth(1).unwrap();
+        serde_json::from_str(body).unwrap()
+    }
+
+    #[tokio::test]
+    async fn image_attachment_has_no_name_and_bytes_are_volatile() {
+        let (mut e, dir) = offline("ai-image-file");
+        let (port, rx, thread) = server_once(None);
+        let index = e
+            .add_ai(&format!("http://127.0.0.1:{port}/v1"), "vision")
+            .unwrap();
+        let preview = e
+            .prepare_ai_file(index, "secret-name.png", tiny_png())
+            .unwrap();
+        assert!(preview.image);
+        assert_eq!(preview.output_mime.as_deref(), Some("image/jpeg"));
+        e.send_ai_file(index, preview.token, "look").unwrap();
+        let raw = rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert!(!raw.contains("secret-name.png"));
+        let json = response_json(&raw);
+        let content = &json["messages"][1]["content"];
+        assert_eq!(content[0]["type"], "text");
+        assert_eq!(content[0]["text"], "look");
+        assert_eq!(content[1]["type"], "image_url");
+        assert!(
+            content[1]["image_url"]["url"]
+                .as_str()
+                .unwrap()
+                .starts_with("data:image/jpeg;base64,")
+        );
+        wait_finish(&mut e, &[index]);
+        thread.join().unwrap();
+        assert!(e.ai_payloads.is_empty());
+        assert!(e.ai_pending.is_empty());
+        let sent = e.data.contacts[index]
+            .messages
+            .iter()
+            .find(|m| m.mine)
+            .unwrap();
+        let file = sent.file.as_ref().unwrap();
+        assert!(file.picture);
+        assert!(file.complete());
+        assert!(file.data.is_none());
+        cleanup(dir);
+    }
+
+    #[tokio::test]
+    async fn text_attachment_is_a_file_block_and_not_stored() {
+        let (mut e, dir) = offline("ai-text-file");
+        let (port, rx, thread) = server_once(None);
+        let index = e
+            .add_ai(&format!("http://127.0.0.1:{port}/v1"), "model")
+            .unwrap();
+        let preview = e
+            .prepare_ai_file(index, "error.log", b"first\nsecond\n".to_vec())
+            .unwrap();
+        assert!(!preview.image);
+        assert_eq!(preview.size, 13);
+        e.send_ai_file(index, preview.token, "").unwrap();
+        let raw = rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        let json = response_json(&raw);
+        let text = json["messages"][1]["content"].as_str().unwrap();
+        assert_eq!(
+            text,
+            "File: error.log\n--- begin file ---\nfirst\nsecond\n\n--- end file ---"
+        );
+        wait_finish(&mut e, &[index]);
+        thread.join().unwrap();
+        let sent = e.data.contacts[index]
+            .messages
+            .iter()
+            .find(|m| m.mine)
+            .unwrap();
+        let file = sent.file.as_ref().unwrap();
+        assert!(!file.picture);
+        assert!(file.data.is_none());
+        assert!(e.ai_payloads.is_empty());
+        cleanup(dir);
+    }
+
+    #[tokio::test]
+    async fn attachment_input_validation_and_one_at_a_time() {
+        let (mut e, dir) = offline("ai-file-validation");
+        let index = e.add_ai("http://127.0.0.1:11434/v1", "model").unwrap();
+        assert!(
+            e.prepare_ai_file(index, "x.pdf", b"%PDF-1.7".to_vec())
+                .is_err()
+        );
+        assert!(e.prepare_ai_file(index, "x.bin", b"a\0b".to_vec()).is_err());
+        assert!(e.prepare_ai_file(index, "x.txt", vec![0xff]).is_err());
+        assert!(e.prepare_ai_file(index, "x.txt", Vec::new()).is_err());
+        let first = e.prepare_ai_file(index, "a.txt", b"ok".to_vec()).unwrap();
+        assert!(e.prepare_ai_file(index, "b.txt", b"ok".to_vec()).is_err());
+        e.cancel_ai_file(first.token);
+        assert!(e.prepare_ai_file(index, "b.txt", b"ok".to_vec()).is_ok());
+        cleanup(dir);
+    }
+
+    #[tokio::test]
+    async fn restart_marks_a_queued_attachment_failed() {
+        let (mut e, dir) = offline("ai-file-restart");
+        let index = e.add_ai("http://127.0.0.1:11434/v1", "model").unwrap();
+        e.set_ai_enabled_at(index, false).unwrap();
+        let preview = e.prepare_ai_file(index, "a.txt", b"ok".to_vec()).unwrap();
+        e.send_ai_file(index, preview.token, "").unwrap();
+        drop(e);
+        let opened =
+            Engine::unlock(&dir.join("state"), b"correct horse battery staple violin").unwrap();
+        let Unlocked::Open(e) = opened else {
+            panic!("state did not open");
+        };
+        let m = e.data.contacts[index]
+            .messages
+            .iter()
+            .find(|m| m.mine)
+            .unwrap();
+        assert!(matches!(m.status, Status::Failed(_)));
         cleanup(dir);
     }
 
