@@ -51,7 +51,7 @@ Before anything is sent, the confirmation shows the file name, source size, type
 
 The bytes are volatile. They are not written to the state file, a backup or a spool, and they are destroyed after success, failure, cancellation or deletion. If the app restarts before the answer, the attachment fails locally and must be attached again. Only one file-bearing message per AI contact may be waiting or in flight.
 
-The request does not use a provider file-upload API and does not advertise an image-detail knob. Whether a model can use images depends entirely on the endpoint and model you configured.
+The request does not use a provider file-upload API and does not advertise an image-detail knob. Whether a model can use images depends entirely on the endpoint and model you configured. Pick a vision model: OpenRouter lists them with image input ([models](https://openrouter.ai/models?input_modalities=image)), Gemini models take images through its [OpenAI-compatible endpoint](https://ai.google.dev/gemini-api/docs/openai#image-understanding), and Ollama needs a [vision model](https://docs.ollama.com/capabilities/vision) such as one of the Gemma 3 or Qwen VL families. A model without image input answers with an ordinary error.
 
 ## Forwarding
 
