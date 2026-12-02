@@ -458,7 +458,7 @@ fun Chat(m: Model, index: UInt, ask: String? = null) {
                     c.blocked -> "Blocked"
                     // ADR-023: from before anonymous queues.
                     c.needsInvite -> "Ask them for a new invite, or send yours"
-                    c.ai -> "Message to the AI provider"
+                    c.ai -> "Message to the AI"
                     else -> "Encrypted message"
                 },
                 Modifier.weight(1f).heightIn(min = 48.dp).focusRequester(focus), singleLine = false, maxLines = 6,

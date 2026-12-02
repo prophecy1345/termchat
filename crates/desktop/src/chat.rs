@@ -1640,7 +1640,7 @@ impl Chat {
                                         .min_size(egui::vec2(0.0, rows))
                                         .desired_width(f32::INFINITY)
                                         .hint_text(if ai {
-                                            "Message to the AI provider"
+                                            "Message to the AI"
                                         } else {
                                             "Encrypted message"
                                         })
@@ -2795,7 +2795,7 @@ mod tests {
         let shown = texts(&frame(&mut chat, &mut settings));
         for want in [
             "AI · NOT END-TO-END ENCRYPTED · 127.0.0.1",
-            "Message to the AI provider",
+            "Message to the AI",
         ] {
             assert!(
                 shown.contains(want),
