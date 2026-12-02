@@ -1560,7 +1560,11 @@ impl Chat {
                         ui.horizontal(|ui| {
                             let file = ui
                                 .add(egui::Button::new(file_text).corner_radius(2))
-                                .on_hover_text("Send a file, up to 25 MiB");
+                                .on_hover_text(if ai {
+                                    "A UTF-8 text file up to 256 KiB or an image up to 10 MiB"
+                                } else {
+                                    "Send a file, up to 25 MiB"
+                                });
                             if file.clicked() {
                                 self.dialog = Some(Dialog::SendFile {
                                     path: String::new(),
