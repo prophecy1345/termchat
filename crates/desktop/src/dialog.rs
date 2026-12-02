@@ -342,7 +342,7 @@ impl Chat {
             }
             Dialog::Notice(text) => {
                 ui.label(text.as_str());
-                !ui.button("OK").clicked()
+                !actions(ui, |ui| ui.button("OK").clicked())
             }
             Dialog::Jump { query, focus } => {
                 ui.heading("Go to a chat");
@@ -603,11 +603,11 @@ impl Chat {
                     false => "They match: mark verified",
                 };
                 let mut keep = true;
-                ui.horizontal(|ui| {
+                actions(ui, |ui| {
+                    keep = !close_clicked(ui);
                     if ui.button(flip).clicked() {
                         self.engine.edit(i, |c| c.verified = !c.verified);
                     }
-                    keep = !close_right(ui);
                 });
                 keep
             }
@@ -827,7 +827,7 @@ impl Chat {
                         )
                         .color(p.warn),
                     );
-                    ui.horizontal(|ui| {
+                    actions(ui, |ui| {
                         if crate::synth::button(ui, p, "Forward", egui::vec2(110.0, 32.0)).clicked()
                         {
                             to = Some(Ok(ai_index));
@@ -838,7 +838,7 @@ impl Chat {
                     });
                 }
                 ui.add_space(10.0);
-                let stay = !ui.button("Cancel").clicked();
+                let stay = !actions(ui, |ui| ui.button("Cancel").clicked());
                 let sent = match to {
                     None => return stay,
                     Some(Ok(i)) => self.engine.forward(i, what),
@@ -1096,20 +1096,19 @@ impl Chat {
                 }
                 ui.add_space(12.0);
                 let mut invite = false;
-                let close = ui
-                    .horizontal(|ui| {
-                        if group.is_admin() {
-                            invite = crate::synth::button(
-                                ui,
-                                p,
-                                "Invite a contact",
-                                egui::vec2(170.0, 32.0),
-                            )
-                            .clicked();
-                        }
-                        close_right(ui)
-                    })
-                    .inner;
+                let close = actions(ui, |ui| {
+                    let close = close_clicked(ui);
+                    if group.is_admin() {
+                        invite = crate::synth::button(
+                            ui,
+                            p,
+                            "Invite a contact",
+                            egui::vec2(170.0, 32.0),
+                        )
+                        .clicked();
+                    }
+                    close
+                });
                 if let Some(k) = remove {
                     self.dialog = Some(Dialog::RemoveMember(k));
                     return false;
@@ -1325,14 +1324,13 @@ impl Chat {
                 }
                 ui.add_space(12.0);
                 let mut add = false;
-                let close = ui
-                    .horizontal(|ui| {
-                        add = main
-                            && crate::synth::button(ui, p, "Add a device", egui::vec2(170.0, 32.0))
-                                .clicked();
-                        close_right(ui)
-                    })
-                    .inner;
+                let close = actions(ui, |ui| {
+                    let close = close_clicked(ui);
+                    add = main
+                        && crate::synth::button(ui, p, "Add a device", egui::vec2(170.0, 32.0))
+                            .clicked();
+                    close
+                });
                 if let Some(k) = remove {
                     self.dialog = Some(Dialog::RemoveDevice(k));
                     return false;
@@ -1385,7 +1383,7 @@ impl Chat {
                 ui.label("Reaching the new device… Its screen shows the fingerprint in a moment (through Tor this takes up to half a minute). Then compare.");
                 ui.add_space(10.0);
                 ui.spinner();
-                if ui.button("Cancel").clicked() {
+                if actions(ui, |ui| ui.button("Cancel").clicked()) {
                     self.engine.delete(*i);
                     self.status = "linking cancelled".into();
                     return false;
@@ -1484,7 +1482,7 @@ impl Chat {
                         Err(e) => self.status = e,
                     }
                 }
-                !ui.button("Cancel").clicked()
+                !actions(ui, |ui| ui.button("Cancel").clicked())
             }
             Dialog::ClearHistory => {
                 ui.set_width(560.0);
@@ -2060,7 +2058,7 @@ impl Chat {
                 });
                 error_line(ui, p, error);
                 let mut keep = true;
-                ui.horizontal(|ui| {
+                actions(ui, |ui| {
                     if ui.button("Save").clicked() {
                         let dir = data::expand(folder);
                         let saved = match (group, open) {
@@ -2165,7 +2163,7 @@ impl Chat {
                 error_line(ui, p, error);
                 let mut keep = true;
                 let mut lines = None;
-                ui.horizontal(|ui| {
+                actions(ui, |ui| {
                     if ui.button("Use these").clicked() {
                         lines = Some(text.as_str().to_owned());
                     }
@@ -2373,18 +2371,24 @@ fn section(ui: &mut egui::Ui, p: &Pal, title: &str) {
     ui.separator();
 }
 
-/// Close in a row of its own, in the bottom right corner of a dialog.
-fn close_button(ui: &mut egui::Ui) -> bool {
-    ui.horizontal(close_right).inner
-}
-
-/// Close at the right end of the current row, after any other buttons.
-fn close_right(ui: &mut egui::Ui) -> bool {
-    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-        ui.add(egui::Button::new("Close").min_size(egui::vec2(110.0, 32.0)))
-            .clicked()
+/// A dialog's action row, on the right where the eye goes. Right to left:
+/// the first button added is the rightmost, so the main action goes first.
+fn actions<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    ui.horizontal(|ui| {
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), add)
+            .inner
     })
     .inner
+}
+
+fn close_clicked(ui: &mut egui::Ui) -> bool {
+    ui.add(egui::Button::new("Close").min_size(egui::vec2(110.0, 32.0)))
+        .clicked()
+}
+
+/// Close alone, in the bottom right corner of a dialog.
+fn close_button(ui: &mut egui::Ui) -> bool {
+    actions(ui, close_clicked)
 }
 
 fn hint(ui: &mut egui::Ui, p: &Pal, text: &str) {
@@ -2403,7 +2407,7 @@ fn wide(ui: &mut egui::Ui, p: &Pal, text: &str) -> bool {
 /// The main button and Cancel. Returns (main clicked, keep open).
 fn buttons(ui: &mut egui::Ui, p: &Pal, main: &str) -> (bool, bool) {
     ui.add_space(10.0);
-    ui.horizontal(|ui| {
+    actions(ui, |ui| {
         let width = 24.0 + 8.0 * main.chars().count() as f32;
         let go = crate::synth::button(ui, p, main, egui::vec2(width.max(110.0), 32.0)).clicked();
         let cancel = ui
@@ -2411,7 +2415,6 @@ fn buttons(ui: &mut egui::Ui, p: &Pal, main: &str) -> (bool, bool) {
             .clicked();
         (go, !cancel)
     })
-    .inner
 }
 
 /// ADR-042: what an admin change does, for its confirmation.
