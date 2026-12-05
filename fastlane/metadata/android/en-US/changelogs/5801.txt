@@ -1,0 +1,1 @@
+Emoji in messages are drawn again, the picker closes after you choose one, and the extra line over the field is gone.

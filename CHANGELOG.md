@@ -3,6 +3,11 @@
 Shown inside termchat.app: Ctrl+P, n in the terminal, Settings → What's new in
 the desktop app.
 
+## 0.58.1
+
+- Android: emoji in messages are drawn again, the picker closes after you
+  choose one, and the extra line over the field is gone.
+
 ## 0.58.0
 
 - Emoji picker on the desktop and Android: a tab for the built-in set and
