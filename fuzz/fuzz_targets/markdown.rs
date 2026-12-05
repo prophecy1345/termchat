@@ -40,6 +40,17 @@ fuzz_target!(|text: &str| {
                     assert!(!address.is_empty());
                     checked(&label) + checked(&address)
                 }
+                Span::Emoji {
+                    reference,
+                    name,
+                    pack,
+                } => {
+                    assert!(reference.starts_with(':') && reference.ends_with(':'));
+                    assert!(!name.is_empty());
+                    checked(&reference)
+                        + checked(&name)
+                        + pack.map_or(0, |pack| checked(&pack))
+                }
             };
         }
     }

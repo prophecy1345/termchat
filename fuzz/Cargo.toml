@@ -58,3 +58,9 @@ name = "markdown"
 path = "fuzz_targets/markdown.rs"
 test = false
 doc = false
+
+[[bin]]
+name = "emoji_pack"
+path = "fuzz_targets/emoji_pack.rs"
+test = false
+doc = false
