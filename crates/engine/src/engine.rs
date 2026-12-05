@@ -2313,7 +2313,11 @@ impl Engine {
                 }
                 Happened::Wiped(note.into())
             }
-            Err(e) => Happened::Notice(format!("wipe failed: {e}")),
+            Err(e) => {
+                // Failed past the state file: a save now would bring it back.
+                self.gone = !self.path.exists();
+                Happened::Notice(format!("wipe failed: {e}"))
+            }
         };
         self.happened.push(happened);
     }
