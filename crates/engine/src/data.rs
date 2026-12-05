@@ -1956,8 +1956,11 @@ pub fn wipe(path: &Path) -> io::Result<()> {
     // `state.tmp`: the temp name before 0.48.
     let mut files = vec![path.to_path_buf(), path.with_extension("tmp"), settings];
     files.extend(tmps_of(path));
+    // One file that cannot be shredded must not spare the others; the first
+    // error is still reported (audit 2026-12-05, finding 3).
+    let mut done = Ok(());
     for p in files {
-        shred(&p)?;
+        done = done.and(shred(&p));
     }
     let list = backups(path);
     for line in fs::read_to_string(&list).unwrap_or_default().lines() {
@@ -1975,10 +1978,10 @@ pub fn wipe(path: &Path) -> io::Result<()> {
             let _ = shred(Path::new(p));
         }
     }
-    shred(&list)?;
+    done = done.and(shred(&list));
     sweep_spool(path, &BTreeSet::new());
     let _ = fs::remove_dir(spool_dir(path));
-    remove_tor_dir(path)
+    done.and(remove_tor_dir(path))
 }
 
 /// The file chosen for restore is erased only when a fresh read still has the
@@ -2021,11 +2024,24 @@ fn shred(p: &Path) -> io::Result<()> {
     if !meta.is_file() {
         return Ok(());
     }
-    let mut noise = vec![0u8; usize::try_from(meta.len()).unwrap_or(0)];
-    getrandom::fill(&mut noise).map_err(|e| io::Error::other(e.to_string()))?;
-    file.write_all(&noise)?;
-    file.sync_all()?;
-    fs::remove_file(p)
+    // A failed overwrite still unlinks the file before the error goes up.
+    let wrote = overwrite(&mut file, meta.len());
+    fs::remove_file(p).and(wrote)
+}
+
+/// Noise over `len` bytes, 1 MiB at a time: a large state must not need its
+/// whole size in memory for the wipe to run (audit 2026-12-05, finding 3).
+fn overwrite(file: &mut fs::File, len: u64) -> io::Result<()> {
+    let mut noise = vec![0u8; 1 << 20];
+    let mut left = len;
+    while left > 0 {
+        let n = noise.len().min(usize::try_from(left).unwrap_or(usize::MAX));
+        let chunk = &mut noise[..n];
+        getrandom::fill(chunk).map_err(|e| io::Error::other(e.to_string()))?;
+        file.write_all(chunk)?;
+        left -= n as u64;
+    }
+    file.sync_all()
 }
 
 /// Where backups were written or restored from, for `wipe` (ADR-003). Plain,
@@ -2480,6 +2496,24 @@ mod tests {
         for p in [first, second, bare, bare2] {
             fs::remove_file(p).unwrap();
         }
+        fs::remove_dir(&dir).unwrap();
+    }
+
+    #[test]
+    fn overwrite_covers_a_file_larger_than_its_buffer() {
+        let dir = std::env::temp_dir().join(format!("termchat-overwrite-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("big");
+        let len = (1 << 20) + 12_345;
+        fs::write(&p, vec![0u8; len]).unwrap();
+        let mut f = OpenOptions::new().write(true).open(&p).unwrap();
+        overwrite(&mut f, len as u64).unwrap();
+        let after = fs::read(&p).unwrap();
+        assert_eq!(after.len(), len);
+        // The tail past the first megabyte is noise too.
+        assert!(after[1 << 20..].iter().any(|&b| b != 0));
+        shred(&p).unwrap();
+        assert!(!p.exists());
         fs::remove_dir(&dir).unwrap();
     }
 
