@@ -45,12 +45,13 @@ Ctrl+R       rename contact (only on this device)
 Ctrl+T       disappearing messages: off/5m/1h/1d/1w
 Ctrl+E       no history: keep this chat in memory only
 Ctrl+V       mute: off/1h/1d/always (no sound; unread still counts)
+Ctrl+J       insert an emoji (packs: Ctrl+P, s, emoji tab)
 Ctrl+L       send a file (up to 25 MiB)
 Ctrl+G       save the newest received file
 Ctrl+S       search this chat (on this device only)
 Shift+Up     pick a message (or Ctrl+N): Enter answer, e edit, d delete,
              c copy text, l copy a link address, f forward, 1-7 react,
-             m remind me,
+             m remind me, p add an .emoji.txt pack, u ask for a pack,
              Space mark, x delete marked here;
              Esc back to typing
 Ctrl+P       menu: backup, password, duress, Tor, theme, mouse, wipe,
@@ -1167,6 +1168,7 @@ fn message_lines(
                 MdSpan::Italic { text } => Span::styled(text, Modifier::ITALIC),
                 MdSpan::Strike { text } => Span::styled(text, Modifier::CROSSED_OUT),
                 MdSpan::Code { text } => Span::styled(text, code),
+                MdSpan::Emoji { reference, .. } => Span::raw(reference),
                 MdSpan::Link { label, address } => {
                     line.push_span(Span::styled(label, Style::new().fg(t.accent)));
                     Span::styled(format!(" <{address}>"), Style::new().fg(t.overlay0))
@@ -1681,6 +1683,85 @@ fn popup_pane(
             let body = window(f, t, h, "remind me", lines, close, 48, false);
             for (i, (c, _)) in items.iter().enumerate() {
                 click_row(h, body, i, key(KeyCode::Char(*c)));
+            }
+        }
+
+        Popup::Emoji { filter, at } => {
+            let choices = m.emoji_filtered(filter);
+            let mut lines = vec![
+                Line::from("Type to search; Enter inserts the exact reference."),
+                field(t, filter, Some(filter.cursor_chars()), 58),
+                Line::from(""),
+            ];
+            for (i, choice) in choices.iter().take(14).enumerate() {
+                let row = if i == *at {
+                    Style::new().bg(t.selection_bg).fg(t.text)
+                } else {
+                    Style::new().fg(t.text)
+                };
+                let pack = choice.pack.as_deref().unwrap_or("built-in");
+                let shadow = if choice.shadowed { " · shadowed" } else { "" };
+                lines.push(Line::styled(
+                    format!(
+                        "{} {} — {}{}",
+                        if i == *at { "▸" } else { " " },
+                        choice.reference,
+                        pack,
+                        shadow
+                    ),
+                    row,
+                ));
+            }
+            if choices.is_empty() {
+                lines.push(Line::styled(
+                    "no matching emoji",
+                    Style::new().fg(t.subtext0),
+                ));
+            }
+            let buttons = [
+                ("↵ insert", true, key(KeyCode::Enter)),
+                ("esc close", false, esc),
+            ];
+            window(f, t, h, "emoji", lines, &buttons, 64, false);
+        }
+        Popup::AddPack(input) => {
+            let lines = vec![
+                Line::from(
+                    "Path of the .emoji.txt file. It is checked before anything is installed.",
+                ),
+                Line::from(""),
+                field(t, input, Some(input.cursor_chars()), 66),
+            ];
+            let buttons = [("↵ add pack", true, key(KeyCode::Enter)), cancel];
+            window(f, t, h, "add emoji pack", lines, &buttons, 70, false);
+        }
+        Popup::Pack { pack, at } => {
+            let info = m.engine.emoji_packs().get(*pack).cloned();
+            let items = vec![
+                ('f', "forward to the open chat".to_string()),
+                ('s', "save into ~/Downloads".to_string()),
+                ('d', "delete".to_string()),
+            ];
+            let mut lines = match &info {
+                Some(info) => vec![
+                    Line::styled(&info.name, strong),
+                    Line::from(format!(
+                        "{} · version {} · {} sprites · {}",
+                        info.author, info.version, info.sprites, info.short_hash
+                    )),
+                    Line::from(if info.valid {
+                        ""
+                    } else {
+                        "invalid: only Delete is safe"
+                    }),
+                    Line::from(""),
+                ],
+                None => vec![Line::from("pack not found")],
+            };
+            lines.extend(menu_rows(t, &items, *at, 52));
+            let body = window(f, t, h, "emoji pack", lines, close, 58, false);
+            for (i, (c, _)) in items.iter().enumerate() {
+                click_row(h, body, i + 4, key(KeyCode::Char(*c)));
             }
         }
         Popup::Settings { tab, at } => settings_pane(f, t, h, m, settings, *tab, *at),

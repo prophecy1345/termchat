@@ -26,7 +26,7 @@ mod mcp;
 mod run;
 mod unit;
 
-pub const COMMANDS: [&str; 18] = [
+pub const COMMANDS: [&str; 19] = [
     "init",
     "daemon",
     "invite",
@@ -35,6 +35,7 @@ pub const COMMANDS: [&str; 18] = [
     "groups",
     "send",
     "send-file",
+    "pack",
     "recv",
     "watch",
     "ask",
@@ -57,6 +58,7 @@ const USAGE: &str = "usage:
   termchat send CONTACT [TEXT] [--expires 30s|5m|1h|1d]   (TEXT from stdin if not given)
   termchat send (--group NAME | --group-id ID) [TEXT]
   termchat send-file CONTACT PATH
+  termchat pack check FILE             (checks an emoji pack; writes nothing)
   termchat recv [--from CONTACT] [--wait SECS] [--follow] [--json] [--save-dir DIR]
   termchat recv (--group NAME | --group-id ID) [--wait SECS | --follow] [--json]
   termchat watch send WATCHER --every SECS
@@ -343,6 +345,35 @@ fn parse(args: &[String]) -> Result<Args, Fail> {
     Ok(a)
 }
 
+fn pack_check(args: &[String]) -> Result<(), Fail> {
+    if args.len() != 3 || args.get(1).map(String::as_str) != Some("check") {
+        return fail(2, USAGE);
+    }
+    let path = args.get(2).ok_or_else(|| Fail(2, USAGE.into()))?;
+    let bytes = termchat_engine::emoji::read_pack_file(path.as_ref())
+        .map_err(|e| Fail(1, format!("cannot read {path}: {e}")))?;
+    match termchat_engine::emoji::check_pack(&bytes) {
+        Ok(pack) => {
+            let hash = termchat_engine::emoji::pack_hash(&pack);
+            println!("valid emoji pack");
+            println!("name: {}", pack.name);
+            println!("version: {}", pack.version);
+            println!("sprites: {}", pack.sprites.len());
+            println!(
+                "canonical size: {} bytes",
+                termchat_engine::emoji::canonical_size(&pack)
+            );
+            println!("short hash: {}", termchat_engine::emoji::short_hash(&hash));
+            Ok(())
+        }
+        Err(e) => {
+            println!("invalid emoji pack");
+            println!("reason: {e}");
+            Err(Fail(1, String::new()))
+        }
+    }
+}
+
 /// Runs one command; the exit code.
 pub async fn run(args: &[String]) -> i32 {
     match command(args).await {
@@ -358,6 +389,9 @@ pub async fn run(args: &[String]) -> i32 {
 }
 
 async fn command(args: &[String]) -> Result<(), Fail> {
+    if args.first().is_some_and(|c| c == "pack") {
+        return pack_check(args);
+    }
     // ADR-039: flags of its own, no identity options.
     if args.first().is_some_and(|c| c == "hook") {
         #[cfg(unix)]

@@ -104,6 +104,15 @@ pub enum Popup {
         tab: usize,
         at: usize,
     },
+    Emoji {
+        filter: Input,
+        at: usize,
+    },
+    AddPack(Input),
+    Pack {
+        pack: usize,
+        at: usize,
+    },
     Notice(String),
     /// A wipe is waiting for the relay (ADR-009).
     Leaving,
@@ -265,7 +274,14 @@ pub enum Doc {
 }
 
 /// Tabs of the settings window.
-pub const TABS: [&str; 5] = ["theme", "notifications", "interface", "security", "ai"];
+pub const TABS: [&str; 6] = [
+    "theme",
+    "notifications",
+    "interface",
+    "security",
+    "ai",
+    "emoji",
+];
 
 #[derive(Clone, Copy)]
 enum AiRow {
@@ -1083,6 +1099,12 @@ impl Main {
                     None => self.status = "no unsaved file in this group".into(),
                 }
             }
+            (true, KeyCode::Char('j')) if key.is_some() || self.group_index().is_some() => {
+                self.popup = Some(Popup::Emoji {
+                    filter: Input::default(),
+                    at: 0,
+                })
+            }
             (true, KeyCode::Char('g')) if key.is_some() => match self.engine.unsaved_file(i) {
                 Some(_) => self.popup = Some(Popup::Form(Form::new(Kind::SaveFile))),
                 None => self.status = "no unsaved file in this chat".into(),
@@ -1255,6 +1277,46 @@ impl Main {
                     self.status = "nothing here to forward: a saved document goes from disk".into()
                 }
             },
+            KeyCode::Char('p') if msg.file.is_some() => {
+                let got = match group {
+                    Some(g) => self.engine.group_file_bytes(g, at),
+                    None => self.engine.file_bytes(i, at),
+                };
+                self.status = match got {
+                    Some((_, bytes)) => match self.engine.install_emoji_pack(&bytes) {
+                        Ok((info, true)) => format!("emoji pack {} installed", info.name),
+                        Ok((info, false)) => {
+                            format!("emoji pack {} is already installed", info.name)
+                        }
+                        Err(e) => e,
+                    },
+                    None => "the document is not whole here".into(),
+                };
+            }
+            KeyCode::Char('u') if msg.file.is_none() => {
+                let text = msg.text.clone();
+                let missing = self.engine.missing_emoji_pack(&text);
+                self.status = match missing {
+                    Some(reference) => {
+                        let sent = match group {
+                            Some(g) => self.engine.ask_emoji_pack_group(
+                                g,
+                                at,
+                                reference.pack.as_deref().unwrap_or(""),
+                                &reference.name,
+                            ),
+                            None => self.engine.ask_emoji_pack(
+                                i,
+                                reference.pack.as_deref().unwrap_or(""),
+                                &reference.name,
+                            ),
+                        };
+                        sent.err()
+                            .unwrap_or_else(|| "asked for the emoji pack".into())
+                    }
+                    None => "no unknown pack reference here".into(),
+                };
+            }
             KeyCode::Char('c') if k.modifiers.is_empty() && msg.file.is_none() => {
                 copy_to_clipboard(&engine::clean_text(&msg.text));
                 self.status = "message copied".into();
@@ -1352,6 +1414,27 @@ impl Main {
         Some(format!(
             "## termchat.app {v} is out\n\n{how}\n\nWhat changed: {RELEASES}\n\n"
         ))
+    }
+
+    pub fn emoji_filtered(&self, filter: &str) -> Vec<termchat_engine::emoji::EmojiChoice> {
+        let q = filter.to_lowercase();
+        self.engine
+            .emoji_choices()
+            .into_iter()
+            .filter(|choice| {
+                q.is_empty()
+                    || choice.name.contains(&q)
+                    || choice.pack.as_deref().unwrap_or_default().contains(&q)
+            })
+            .collect()
+    }
+
+    fn pack_actions(&self) -> Vec<(char, String)> {
+        vec![
+            ('f', "forward to the open chat".into()),
+            ('s', "save into ~/Downloads".into()),
+            ('d', "delete".into()),
+        ]
     }
 
     /// Ctrl+P menu: hotkey and label.
@@ -1559,6 +1642,20 @@ impl Main {
     /// Rows of a settings tab: label and whether it is ticked.
     pub fn settings_rows(&self, s: &Settings, tab: usize) -> Vec<(String, bool)> {
         let row = |label: &str, on: bool| (label.to_string(), on);
+        if tab == 5 {
+            let mut rows = vec![row("add pack from file", false)];
+            rows.extend(self.engine.emoji_packs().iter().map(|pack| {
+                let bad = if pack.valid { "" } else { " — invalid" };
+                row(
+                    &format!(
+                        "{} — {}, v{}, {} sprites, {}{}",
+                        pack.name, pack.author, pack.version, pack.sprites, pack.short_hash, bad
+                    ),
+                    false,
+                )
+            }));
+            return rows;
+        }
         match tab {
             0 => theme::THEMES
                 .iter()
@@ -1652,6 +1749,15 @@ impl Main {
     }
 
     fn settings_act(&mut self, tab: usize, at: usize, s: &mut Settings) -> Option<Popup> {
+        if tab == 5 {
+            return match at {
+                0 => Some(Popup::AddPack(Input::default())),
+                n => Some(Popup::Pack {
+                    pack: n.saturating_sub(1),
+                    at: 0,
+                }),
+            };
+        }
         if tab == 4 {
             let rows = self.ai_rows();
             let Some((_, _, action)) = rows.get(at) else {
@@ -1906,6 +2012,102 @@ impl Main {
     fn on_popup_key(&mut self, popup: Popup, k: KeyEvent, settings: &mut Settings) {
         let i = self.selected;
         let keep = match popup {
+            Popup::Emoji { mut filter, at } => {
+                let choices = self.emoji_filtered(&filter);
+                let n = choices.len().max(1);
+                match k.code {
+                    KeyCode::Esc => None,
+                    KeyCode::Up => Some(Popup::Emoji {
+                        filter,
+                        at: (at + n - 1) % n,
+                    }),
+                    KeyCode::Down => Some(Popup::Emoji {
+                        filter,
+                        at: (at + 1) % n,
+                    }),
+                    KeyCode::Enter => {
+                        if let Some(choice) = choices.get(at) {
+                            self.input.insert(&choice.reference);
+                        }
+                        None
+                    }
+                    _ => {
+                        filter.on_key(k);
+                        let at = at.min(choices.len().saturating_sub(1));
+                        Some(Popup::Emoji { filter, at })
+                    }
+                }
+            }
+            Popup::AddPack(mut input) => match k.code {
+                KeyCode::Esc => None,
+                KeyCode::Enter => {
+                    let path = crate::data::expand(input.trim());
+                    self.status = match termchat_engine::emoji::read_pack_file(path.as_ref()) {
+                        Ok(bytes) => match self.engine.install_emoji_pack(&bytes) {
+                            Ok((info, true)) => format!("emoji pack {} installed", info.name),
+                            Ok((info, false)) => {
+                                format!("emoji pack {} is already installed", info.name)
+                            }
+                            Err(e) => e,
+                        },
+                        Err(e) => format!("cannot read pack: {e}"),
+                    };
+                    None
+                }
+                _ => {
+                    input.on_key(k);
+                    Some(Popup::AddPack(input))
+                }
+            },
+            Popup::Pack { pack, at } => {
+                let rows = self.pack_actions();
+                match pick(&rows, at, k) {
+                    Err(at) => Some(Popup::Pack { pack, at }),
+                    Ok(None) => None,
+                    Ok(Some(action)) => {
+                        let info = self.engine.emoji_packs().get(pack).cloned();
+                        if let Some(info) = info {
+                            match action {
+                                'f' => {
+                                    let sent = match self.group_index() {
+                                        Some(g) => {
+                                            self.engine.forward_emoji_pack_group(&info.hash, g)
+                                        }
+                                        None => self
+                                            .engine
+                                            .forward_emoji_pack(&info.hash, self.selected),
+                                    };
+                                    self.status =
+                                        sent.err().unwrap_or_else(|| "emoji pack forwarded".into());
+                                }
+                                's' => {
+                                    let dir = crate::data::expand("~/Downloads");
+                                    self.status = match self.engine.emoji_pack_file(&info.hash) {
+                                        Ok((name, bytes)) => {
+                                            match crate::data::save_new(&dir, &name, &bytes) {
+                                                Ok(path) => format!(
+                                                    "emoji pack saved to {}",
+                                                    path.display()
+                                                ),
+                                                Err(e) => format!("cannot save pack: {e}"),
+                                            }
+                                        }
+                                        Err(e) => e,
+                                    };
+                                }
+                                'd' => {
+                                    self.status = match self.engine.delete_emoji_pack(&info.hash) {
+                                        Ok(()) => "emoji pack deleted".into(),
+                                        Err(e) => e,
+                                    };
+                                }
+                                _ => {}
+                            }
+                        }
+                        None
+                    }
+                }
+            }
             Popup::Notice(_) => None,
             Popup::Leaving => Some(Popup::Leaving),
             Popup::WipeAnyway(_) => {
