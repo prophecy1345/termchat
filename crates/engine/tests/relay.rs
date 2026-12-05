@@ -478,6 +478,14 @@ async fn transport_refuses_plain_ws_across_a_network() {
             format!("{onion}://abcdefghijklmnopqrstuvwxyz234567abcdefghijklmnopqrstuv.onion/");
         assert!(!connect(&url), "{url}");
     }
+    // A Tor link has no TLS of its own, so `wss://` there is refused.
+    let tor = termchat_engine::Dial::Tor(std::env::temp_dir(), Default::default());
+    for url in [
+        "wss://relay.example.org/",
+        "wss://abcdefghijklmnopqrstuvwxyz234567abcdefghijklmnopqrstuv.onion/",
+    ] {
+        assert!(Relay::connect(url, tor.clone()).is_err(), "{url}");
+    }
 }
 
 #[tokio::test]

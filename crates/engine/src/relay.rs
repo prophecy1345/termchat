@@ -145,19 +145,15 @@ impl Relay {
             return Err(Error::BadUrl);
         }
         let local = matches!(bare, "localhost" | "127.0.0.1" | "::1") || onion;
+        // Over Tor the link is a bare stream with no TLS on it: `wss://`
+        // there would promise what it does not do (audit 2026-12-05, finding 5).
         match uri.scheme_str() {
-            Some("wss") => {}
+            Some("wss") if !tor => {}
             Some("ws") if local => {}
             _ => return Err(Error::BadUrl),
         }
         #[cfg(feature = "tor")]
-        let port = uri
-            .port_u16()
-            .unwrap_or(if uri.scheme_str() == Some("wss") {
-                443
-            } else {
-                80
-            });
+        let port = uri.port_u16().unwrap_or(80);
         #[cfg(not(feature = "tor"))]
         if matches!(dial, Dial::Tor(..)) {
             return Err(Error::NoTor);
