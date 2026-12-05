@@ -100,6 +100,12 @@ pub enum Dialog {
     Report(String),
     /// Settings, on tab `SETTINGS_TABS[n]`.
     Settings(u8),
+    Emoji {
+        query: String,
+    },
+    ForwardPack {
+        hash: [u8; 64],
+    },
     Backup {
         path: String,
         password: Zeroizing<String>,
@@ -250,6 +256,90 @@ impl Chat {
     fn body(&mut self, ui: &mut egui::Ui, p: &Pal, s: &mut Settings, d: &mut Dialog) -> bool {
         let open = self.open.and_then(|k| self.engine.index(&k));
         match d {
+            Dialog::Emoji { query } => {
+                ui.heading("Emoji");
+                ui.add(egui::TextEdit::singleline(query).hint_text("Search"));
+                ui.add_space(8.0);
+                let choices = self.engine.emoji_choices();
+                let q = query.to_lowercase();
+                let mut chosen = None;
+                egui::ScrollArea::vertical()
+                    .max_height(330.0)
+                    .show(ui, |ui| {
+                        let filtered = choices.iter().filter(|c| {
+                            q.is_empty()
+                                || c.name.contains(&q)
+                                || c.pack.as_deref().unwrap_or_default().contains(&q)
+                        });
+                        ui.horizontal_wrapped(|ui| {
+                            for choice in filtered {
+                                let frame = egui::Frame::new()
+                                    .stroke(egui::Stroke::new(
+                                        1.0,
+                                        if choice.shadowed { p.line } else { p.surface },
+                                    ))
+                                    .inner_margin(4)
+                                    .corner_radius(4);
+                                let response = frame
+                                    .show(ui, |ui| {
+                                        crate::markdown::emoji_grid(
+                                            ui,
+                                            p,
+                                            &choice.rows,
+                                            &choice.reference,
+                                        );
+                                    })
+                                    .response
+                                    .interact(egui::Sense::click())
+                                    .on_hover_text(&choice.reference);
+                                if response.clicked() {
+                                    chosen = Some(choice.reference.clone());
+                                }
+                            }
+                        });
+                    });
+                if let Some(reference) = chosen {
+                    self.input.push_str(&reference);
+                    self.focus_input = true;
+                    return false;
+                }
+                !close_button(ui)
+            }
+            Dialog::ForwardPack { hash } => {
+                ui.heading("Forward emoji pack");
+                ui.label("It goes as an ordinary end-to-end encrypted document.");
+                let mut target = None;
+                egui::ScrollArea::vertical()
+                    .max_height(320.0)
+                    .show(ui, |ui| {
+                        for i in 0..self.engine.data.people() {
+                            let c = &self.engine.data.contacts[i];
+                            if !c.ai && ui.button(self.engine.name(c)).clicked() {
+                                target = Some(Ok(i));
+                            }
+                        }
+                        for (g, group) in self.engine.data.groups.iter().enumerate() {
+                            if ui
+                                .button(format!("# {}", termchat_engine::clean(group.name())))
+                                .clicked()
+                            {
+                                target = Some(Err(g));
+                            }
+                        }
+                    });
+                let Some(target) = target else {
+                    return !close_button(ui);
+                };
+                let sent = match target {
+                    Ok(i) => self.engine.forward_emoji_pack(hash, i),
+                    Err(g) => self.engine.forward_emoji_pack_group(hash, g),
+                };
+                self.status = match sent {
+                    Ok(()) => "emoji pack forwarded".into(),
+                    Err(e) => e,
+                };
+                false
+            }
             Dialog::NewPoll {
                 group,
                 question,
@@ -1830,6 +1920,104 @@ impl Chat {
                             "Erases keys, contacts and history from this device. No undo.",
                         );
                     }
+
+                    5 => {
+                        ui.label("Emoji sprites are text grids coloured by the active theme. Installing a pack is always explicit.");
+                        if ui.button("Add pack").clicked()
+                            && let Some(path) = rfd::FileDialog::new()
+                                .add_filter("emoji pack", &["txt"])
+                                .pick_file()
+                        {
+                            self.status = match termchat_engine::emoji::read_pack_file(&path) {
+                                Ok(bytes) => match self.engine.install_emoji_pack(&bytes) {
+                                    Ok((info, added)) => match added {
+                                        true => format!("emoji pack {} installed", info.name),
+                                        false => {
+                                            format!("emoji pack {} is already installed", info.name)
+                                        }
+                                    },
+                                    Err(e) => e,
+                                },
+                                Err(e) => format!("cannot read pack: {e}"),
+                            };
+                        }
+                        section(ui, p, "Installed packs");
+                        let packs = self.engine.emoji_packs();
+                        if packs.is_empty() {
+                            ui.label("No custom emoji packs installed.");
+                        }
+                        egui::ScrollArea::vertical()
+                            .max_height(285.0)
+                            .show(ui, |ui| {
+                                for pack in packs {
+                                    ui.add_space(8.0);
+                                    ui.group(|ui| {
+                                        ui.label(RichText::new(&pack.name).strong());
+                                        ui.label(format!(
+                                            "{} · version {} · {} sprites · {}",
+                                            pack.author,
+                                            pack.version,
+                                            pack.sprites,
+                                            pack.short_hash
+                                        ));
+                                        if !pack.valid {
+                                            ui.label(
+                                                RichText::new(
+                                                    "Invalid: not drawn, forwarded or saved",
+                                                )
+                                                .color(p.warn),
+                                            );
+                                        }
+                                        ui.horizontal_wrapped(|ui| {
+                                            if ui
+                                                .add_enabled(
+                                                    pack.valid,
+                                                    egui::Button::new("Forward"),
+                                                )
+                                                .clicked()
+                                            {
+                                                next =
+                                                    Some(Dialog::ForwardPack { hash: pack.hash });
+                                            }
+                                            if ui
+                                                .add_enabled(pack.valid, egui::Button::new("Save"))
+                                                .clicked()
+                                                && let Some(dir) =
+                                                    rfd::FileDialog::new().pick_folder()
+                                            {
+                                                {
+                                                    self.status = match self
+                                                        .engine
+                                                        .emoji_pack_file(&pack.hash)
+                                                    {
+                                                        Ok((name, bytes)) => match data::save_new(
+                                                            &dir, &name, &bytes,
+                                                        ) {
+                                                            Ok(path) => format!(
+                                                                "emoji pack saved to {}",
+                                                                path.display()
+                                                            ),
+                                                            Err(e) => {
+                                                                format!("cannot save pack: {e}")
+                                                            }
+                                                        },
+                                                        Err(e) => e,
+                                                    };
+                                                }
+                                            }
+                                            if ui.button("Delete").clicked() {
+                                                self.status =
+                                                    match self.engine.delete_emoji_pack(&pack.hash)
+                                                    {
+                                                        Ok(()) => "emoji pack deleted".into(),
+                                                        Err(e) => e,
+                                                    };
+                                            }
+                                        });
+                                    });
+                                }
+                            });
+                    }
                     _ => {
                         let contacts = self
                             .engine
@@ -2358,12 +2546,13 @@ fn password_fields(ui: &mut egui::Ui, p: &Pal, pw: &mut Passwords, new: &str) ->
 }
 
 /// The tabs of the settings, in order.
-const SETTINGS_TABS: [&str; 5] = [
+const SETTINGS_TABS: [&str; 6] = [
     "Appearance",
     "Notifications",
     "Contacts and devices",
     "Security",
     "AI",
+    "Emoji",
 ];
 
 /// A section title in small capitals, like the Android app, and a rule.

@@ -88,6 +88,38 @@ pub(crate) fn button(ui: &mut egui::Ui, p: &Pal, icon: Icon, hint: &str) -> egui
     response.on_hover_text(hint)
 }
 
+/// ADR-061: the emoji picker button, the built-in `smile` drawn like an icon.
+pub(crate) fn emoji_button(ui: &mut egui::Ui, p: &Pal) -> egui::Response {
+    let pad = 6.0;
+    let side = f32::from(icons::SIDE) + 2.0 * pad;
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(side, side), egui::Sense::click());
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Emoji"));
+    let hot = response.hovered() || response.has_focus();
+    let colour = if hot { p.accent } else { p.text };
+    let painter = ui.painter_at(rect.expand(2.0));
+    if hot {
+        painter.rect_stroke(rect, 2, Stroke::new(1.0, colour), egui::StrokeKind::Inside);
+    }
+    let rows = termchat_engine::emoji::builtin_sprite("smile")
+        .map(|s| s.rows)
+        .unwrap_or_default();
+    let lit = rows.iter().enumerate().flat_map(|(y, row)| {
+        row.bytes()
+            .enumerate()
+            .filter(|(_, b)| *b != b'.')
+            .map(move |(x, _)| (x as u8, y as u8))
+    });
+    paint(
+        &painter,
+        rect.min + egui::vec2(pad, pad),
+        1.0,
+        lit,
+        colour,
+        false,
+    );
+    response.on_hover_text("Emoji (Ctrl+J)")
+}
+
 /// An icon, then what `after` draws: in reading order even where the
 /// layout runs right to left, as in a bubble of one's own.
 pub(crate) fn lead<R>(

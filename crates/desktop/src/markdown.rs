@@ -3,10 +3,11 @@
 use std::ops::Range;
 use std::sync::Arc;
 
-use eframe::egui::{self, FontId, Stroke, TextBuffer, TextFormat};
+use eframe::egui::{self, Color32, FontId, RichText, Stroke, TextBuffer, TextFormat};
 use egui::text::{CCursor, CCursorRange, CharIndex, LayoutJob};
+use termchat_engine::emoji::{self, Pack};
 use termchat_engine::icons::Icon;
-use termchat_engine::markdown::{Block, Span, parse};
+use termchat_engine::markdown::{Block, Span, parse_with_packs};
 
 use crate::{chat::Pal, sprites};
 
@@ -29,7 +30,8 @@ pub fn add_bold_font(fonts: &mut egui::FontDefinitions) {
     fonts.families.insert(bold_family(), family);
 }
 
-pub fn toolbar(ui: &mut egui::Ui, p: &Pal) -> Option<Icon> {
+/// The format buttons, then the emoji button: (format picked, emoji pressed).
+pub fn toolbar(ui: &mut egui::Ui, p: &Pal) -> (Option<Icon>, bool) {
     ui.horizontal_wrapped(|ui| {
         let mut picked = None;
         for (icon, hint) in [
@@ -46,7 +48,7 @@ pub fn toolbar(ui: &mut egui::Ui, p: &Pal) -> Option<Icon> {
                 picked = Some(icon);
             }
         }
-        picked
+        (picked, sprites::emoji_button(ui, p).clicked())
     })
     .inner
 }
@@ -67,12 +69,129 @@ pub struct Link {
     rects: Vec<egui::Rect>,
 }
 
+fn emoji_colour(p: &Pal, cell: char) -> Color32 {
+    match cell {
+        '1' => p.slots[9],
+        '2' => p.slots[0],
+        '3' => p.slots[13],
+        '4' => p.slots[14],
+        _ => Color32::TRANSPARENT,
+    }
+}
+
+pub(crate) fn emoji_grid(ui: &mut egui::Ui, p: &Pal, rows: &[String], reference: &str) {
+    let width = rows.first().map_or(1, String::len) as f32;
+    let height = rows.len().max(1) as f32;
+    let scale = 1.5;
+    let size = egui::vec2(width * scale, height * scale);
+    let (rect, response) = ui.allocate_exact_size(size, egui::Sense::hover());
+    if ui.is_rect_visible(rect) {
+        for (y, row) in rows.iter().enumerate() {
+            for (x, cell) in row.chars().enumerate() {
+                if cell == '.' {
+                    continue;
+                }
+                let at = egui::pos2(rect.min.x + x as f32 * scale, rect.min.y + y as f32 * scale);
+                let pixel = egui::Rect::from_min_size(at, egui::vec2(scale, scale));
+                ui.painter().rect_filled(pixel, 0.0, emoji_colour(p, cell));
+            }
+        }
+    }
+    response.on_hover_text(reference);
+}
+
+fn rich_span(text: &str, style: &TextFormat, span: &Span) -> RichText {
+    let mut rich = RichText::new(text)
+        .font(style.font_id.clone())
+        .color(style.color);
+    match span {
+        Span::Italic { .. } => rich = rich.italics(),
+        Span::Strike { .. } => rich = rich.strikethrough(),
+        Span::Code { .. } => rich = rich.background_color(style.background),
+        _ => {}
+    }
+    rich
+}
+
+fn emoji_line(
+    ui: &mut egui::Ui,
+    p: &Pal,
+    prefix: &str,
+    spans: Vec<Span>,
+    normal: &TextFormat,
+    small: &FontId,
+    packs: &[Pack],
+) -> Vec<Link> {
+    let mut links = Vec::new();
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing.x = 0.0;
+        if !prefix.is_empty() {
+            ui.label(
+                RichText::new(prefix)
+                    .font(normal.font_id.clone())
+                    .color(p.dim),
+            );
+        }
+        let mut had = false;
+        for span in spans {
+            match &span {
+                Span::Emoji { reference, .. } => {
+                    had = true;
+                    match emoji::resolve_reference(packs, reference) {
+                        Some(sprite) => emoji_grid(ui, p, &sprite.rows, reference),
+                        None => {
+                            ui.label(
+                                RichText::new(reference)
+                                    .font(normal.font_id.clone())
+                                    .color(normal.color),
+                            );
+                        }
+                    }
+                }
+                Span::Link { label, address } => {
+                    had = true;
+                    let text = format!("{label} <{address}>");
+                    let response = ui.label(
+                        RichText::new(text)
+                            .font(normal.font_id.clone())
+                            .color(p.accent)
+                            .underline(),
+                    );
+                    links.push(Link {
+                        address: address.clone(),
+                        rects: vec![response.rect],
+                    });
+                }
+                Span::Plain { text }
+                | Span::Bold { text }
+                | Span::Italic { text }
+                | Span::Strike { text }
+                | Span::Code { text } => {
+                    if !text.is_empty() {
+                        had = true;
+                        let mut style = normal.clone();
+                        if matches!(span, Span::Bold { .. }) {
+                            style.font_id = FontId::new(normal.font_id.size, bold_family());
+                        }
+                        let rich = rich_span(text, &style, &span);
+                        ui.label(rich);
+                    }
+                }
+            }
+        }
+        if !had {
+            ui.label(RichText::new(" ").font(small.clone()).color(normal.color));
+        }
+    });
+    links
+}
+
 /// Paint the engine's display blocks and return the link hit areas.
-pub fn show(ui: &mut egui::Ui, p: &Pal, text: &str, quote: bool) -> Vec<Link> {
+pub fn show(ui: &mut egui::Ui, p: &Pal, text: &str, quote: bool, packs: &[Pack]) -> Vec<Link> {
     let text_style = egui::TextStyle::Monospace.resolve(ui.style());
     let normal = TextFormat::simple(text_style.clone(), if quote { p.dim } else { p.text });
     let small = egui::TextStyle::Small.resolve(ui.style());
-    let Some(blocks) = parse(text) else {
+    let Some(blocks) = parse_with_packs(text, packs) else {
         let text = termchat_engine::engine::clean_text(text);
         let text = if quote {
             text.lines().next().unwrap_or_default()
@@ -116,6 +235,10 @@ pub fn show(ui: &mut egui::Ui, p: &Pal, text: &str, quote: bool) -> Vec<Link> {
                 continue;
             }
         };
+        if spans.iter().any(|span| matches!(span, Span::Emoji { .. })) {
+            links.extend(emoji_line(ui, p, &prefix, spans, &normal, &small, packs));
+            continue;
+        }
         let mut job = LayoutJob::default();
         let mut ranges = Vec::new();
         let mut chars = prefix.chars().count();
@@ -142,6 +265,7 @@ pub fn show(ui: &mut egui::Ui, p: &Pal, text: &str, quote: bool) -> Vec<Link> {
                     style.background = p.surface;
                     text
                 }
+                Span::Emoji { reference, .. } => reference,
                 Span::Link { label, address } => {
                     style.color = p.accent;
                     style.underline = Stroke::new(1.0, p.accent);
@@ -280,7 +404,7 @@ mod tests {
         let point = std::cell::Cell::new(None);
         let draw = |ui: &mut egui::Ui| {
             ui.set_max_width(132.0);
-            let bubble = egui::Frame::new().show(ui, |ui| show(ui, &pal, source.get(), false));
+            let bubble = egui::Frame::new().show(ui, |ui| show(ui, &pal, source.get(), false, &[]));
             let bubble_click = bubble.response.interact(egui::Sense::click()).clicked();
             let links = bubble.inner;
             assert_eq!(links.len(), 1);
@@ -334,7 +458,7 @@ mod tests {
         let text = format!("```\n{line}\n```");
         let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
             ui.set_max_width(132.0);
-            let bubble = egui::Frame::new().show(ui, |ui| show(ui, &pal, &text, false));
+            let bubble = egui::Frame::new().show(ui, |ui| show(ui, &pal, &text, false, &[]));
             assert!(bubble.inner.is_empty());
             assert!(bubble.response.rect.width() <= 132.0);
         });

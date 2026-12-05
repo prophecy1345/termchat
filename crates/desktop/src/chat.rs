@@ -174,7 +174,7 @@ pub struct Chat {
     pub(crate) open: Option<Key>,
     /// The open group, when no chat is open (ADR-027).
     pub(crate) group: Option<[u8; 16]>,
-    input: String,
+    pub(crate) input: String,
     toasts: Vec<Toast>,
     last_sound: Option<Instant>,
     last_tick: Instant,
@@ -190,7 +190,7 @@ pub struct Chat {
     /// What SEND does with the text (ADR-025).
     compose: Compose,
     /// Put the cursor in the field, at the end of its text, next frame.
-    focus_input: bool,
+    pub(crate) focus_input: bool,
     /// Set up only to be linked: show the link code once the relay is reached.
     pub(crate) linking: bool,
     /// Searching the open chat's history, on this device only: the query.
@@ -237,6 +237,9 @@ enum Act {
     /// PLAN Q4: remind us of message `id` then (Unix seconds).
     Remind(u64, u64),
     Copied(&'static str),
+    /// ADR-061: install a received `.emoji.txt`, or ask its author for one.
+    AddPack(usize),
+    AskPack(usize),
     /// Pick or unpick a message to delete on this device; starts picking.
     Pick(usize),
 }
@@ -901,6 +904,7 @@ impl Chat {
                         let view = View {
                             filter,
                             msgs: self.msgs(at),
+                            packs: &self.engine.data.drawable_packs,
                             group,
                             polls: match at {
                                 Open::Group(g) => Some((&self.engine, g)),
@@ -1046,6 +1050,33 @@ impl Chat {
         };
         match act {
             Act::Copied(what) => self.status = what.into(),
+            Act::AddPack(n) => {
+                let got = match at {
+                    Open::Chat(i) => self.engine.file_bytes(i, n),
+                    Open::Group(g) => self.engine.group_file_bytes(g, n),
+                };
+                self.status = match got.map(|(_, b)| self.engine.install_emoji_pack(&b)) {
+                    Some(Ok((info, true))) => format!("emoji pack {} installed", info.name),
+                    Some(Ok((info, false))) => {
+                        format!("emoji pack {} is already installed", info.name)
+                    }
+                    Some(Err(e)) => e,
+                    None => "the document is not whole here".into(),
+                };
+            }
+            Act::AskPack(n) => {
+                let text = msgs.get(n).map(|m| m.text.clone()).unwrap_or_default();
+                if let Some(r) = self.engine.missing_emoji_pack(&text) {
+                    let pack = r.pack.unwrap_or_default();
+                    let sent = match at {
+                        Open::Chat(i) => self.engine.ask_emoji_pack(i, &pack, &r.name),
+                        Open::Group(g) => self.engine.ask_emoji_pack_group(g, n, &pack, &r.name),
+                    };
+                    self.status = sent
+                        .err()
+                        .unwrap_or_else(|| "asked for the emoji pack".into());
+                }
+            }
             Act::Save(n) => {
                 if let Some(f) = msgs.get(n).and_then(|m| m.file.as_ref()) {
                     self.dialog = Some(Dialog::save_file(f.id));
@@ -1520,7 +1551,14 @@ impl Chat {
             });
         }
         let id = ui.make_persistent_id(("composer", self.open, self.group));
-        if let Some(icon) = markdown::toolbar(ui, p) {
+        let (format, emoji) = markdown::toolbar(ui, p);
+        let ctrl_j = ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::J));
+        if emoji || ctrl_j {
+            self.dialog = Some(Dialog::Emoji {
+                query: String::new(),
+            });
+        }
+        if let Some(icon) = format {
             let mut state = egui::TextEdit::load_state(ui.ctx(), id).unwrap_or_default();
             let selection = if self.focus_input {
                 None
@@ -1932,6 +1970,7 @@ fn group_menu(ui: &mut egui::Ui, p: &Pal, group: &Group, admin: bool) -> Option<
 /// What the history draws: a chat's messages, or a group's (ADR-027).
 struct View<'a> {
     msgs: &'a [Msg],
+    packs: &'a [termchat_engine::emoji::Pack],
     group: Option<&'a Group>,
     polls: Option<(&'a Engine, usize)>,
     /// The group's reactions by message, gathered once per frame.
@@ -2072,7 +2111,7 @@ fn messages(ui: &mut egui::Ui, p: &Pal, v: View) -> Option<Act> {
                             if let Some(q) =
                                 quoted.filter(|q| formatted && q.file.is_none() && q.poll.is_none())
                             {
-                                links.extend(markdown::show(ui, p, &q.text, true));
+                                links.extend(markdown::show(ui, p, &q.text, true, v.packs));
                             } else {
                                 let quote = match quoted {
                                     Some(q) => clean_text(&q.text)
@@ -2099,7 +2138,7 @@ fn messages(ui: &mut egui::Ui, p: &Pal, v: View) -> Option<Act> {
                         _ if !formatted || m.poll.is_some() => {
                             ui.label(RichText::new(text).monospace());
                         }
-                        _ => links.extend(markdown::show(ui, p, &m.text, false)),
+                        _ => links.extend(markdown::show(ui, p, &m.text, false, v.packs)),
                     }
                     if let Some(poll) = v.polls.and_then(|(engine, g)| engine.group_poll(g, n)) {
                         let active = poll.active && v.picked.is_none();
@@ -2181,6 +2220,15 @@ fn messages(ui: &mut egui::Ui, p: &Pal, v: View) -> Option<Act> {
                         act = Some(Act::Forward(n));
                         ui.close();
                     }
+                    if !m.mine
+                        && m.file.is_none()
+                        && termchat_engine::emoji::missing_pack_reference(&m.text, v.packs)
+                            .is_some()
+                        && ui.button("Ask for pack").clicked()
+                    {
+                        act = Some(Act::AskPack(n));
+                        ui.close();
+                    }
                     if m.expires_at.is_none()
                         && let Some(id) = m.id
                     {
@@ -2245,6 +2293,14 @@ fn messages(ui: &mut egui::Ui, p: &Pal, v: View) -> Option<Act> {
                     }
                     if unsaved && ui.link(RichText::new("Save").color(p.accent)).clicked() {
                         act = Some(Act::Save(n));
+                    }
+                    if unsaved
+                        && m.file
+                            .as_ref()
+                            .is_some_and(|f| f.name.ends_with(".emoji.txt"))
+                        && ui.link(RichText::new("Add pack").color(p.accent)).clicked()
+                    {
+                        act = Some(Act::AddPack(n));
                     }
                     if offered && ui.link(RichText::new("Download").color(p.accent)).clicked() {
                         act = Some(Act::Download(n));
