@@ -8,6 +8,8 @@ the desktop app.
 - Emoji picker on the desktop and Android: a tab for the built-in set and
   one for each installed pack, named after the pack. A long name is cut to
   eight characters with "…"; the full name shows on hover.
+- Android: the emoji button has the colour of the formatting buttons, and
+  a tap outside the picker closes it.
 
 ## 0.57.1
 

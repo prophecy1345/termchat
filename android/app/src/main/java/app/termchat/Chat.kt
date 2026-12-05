@@ -447,6 +447,7 @@ fun Chat(m: Model, index: UInt, ask: String? = null) {
                 }
             } else null,
             { emoji = !emoji },
+            { emoji = false },
         ) { mark ->
             updateText(mark.insert(text))
             focus.requestFocus()

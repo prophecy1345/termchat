@@ -197,6 +197,7 @@ fun Group(m: Model, index: UInt) {
                 }
             } else null,
             { emoji = !emoji },
+            { emoji = false },
         ) { mark ->
             updateText(mark.insert(text))
             focus.requestFocus()
