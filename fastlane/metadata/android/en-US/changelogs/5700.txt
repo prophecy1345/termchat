@@ -1,0 +1,1 @@
+Pixel emoji in the style of the reactions: 50 built-in sprites, written as :smile:, drawn in your theme colours. Your own emoji packs: a small text file sent as an encrypted document, installed only when you press Add pack. Ask for pack on a message that uses one you do not have.

@@ -3,7 +3,7 @@
 Shown inside termchat.app: Ctrl+P, n in the terminal, Settings → What's new in
 the desktop app.
 
-## Unreleased
+## 0.57.0
 
 - Pixel emoji in the style of the reactions: 50 built-in sprites, written
   as `:smile:` in a message. The desktop and Android draw them in the colours
