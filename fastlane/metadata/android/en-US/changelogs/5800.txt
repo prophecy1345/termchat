@@ -1,0 +1,1 @@
+Emoji picker: a tab for the built-in set and one for each installed pack, named after the pack. The emoji button matches the formatting buttons, and a tap outside the picker closes it.

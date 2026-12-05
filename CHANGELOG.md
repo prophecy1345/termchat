@@ -3,7 +3,7 @@
 Shown inside termchat.app: Ctrl+P, n in the terminal, Settings → What's new in
 the desktop app.
 
-## Unreleased
+## 0.58.0
 
 - Emoji picker on the desktop and Android: a tab for the built-in set and
   one for each installed pack, named after the pack. A long name is cut to
