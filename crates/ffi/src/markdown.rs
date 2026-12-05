@@ -22,12 +22,31 @@ pub enum MarkdownBlock {
 
 #[derive(uniffi::Enum)]
 pub enum MarkdownSpan {
-    Plain { text: String },
-    Bold { text: String },
-    Italic { text: String },
-    Strike { text: String },
-    Code { text: String },
-    Link { label: String, address: String },
+    Plain {
+        text: String,
+    },
+    Bold {
+        text: String,
+    },
+    Italic {
+        text: String,
+    },
+    Strike {
+        text: String,
+    },
+    Code {
+        text: String,
+    },
+    Link {
+        label: String,
+        address: String,
+    },
+    Emoji {
+        reference: String,
+        name: String,
+        pack: Option<String>,
+        rows: Vec<String>,
+    },
 }
 
 /// What a formatting button leaves in the field.
@@ -76,6 +95,54 @@ pub fn parse_markdown(text: String) -> Option<Vec<MarkdownBlock>> {
     )
 }
 
+pub fn convert_block(block: Block, packs: &[termchat_engine::emoji::Pack]) -> MarkdownBlock {
+    fn convert_span(span: Span, packs: &[termchat_engine::emoji::Pack]) -> MarkdownSpan {
+        match span {
+            Span::Emoji {
+                reference,
+                name,
+                pack,
+            } => {
+                let rows = termchat_engine::emoji::resolve_reference(packs, &reference)
+                    .map(|sprite| sprite.rows)
+                    .unwrap_or_default();
+                MarkdownSpan::Emoji {
+                    reference,
+                    name,
+                    pack,
+                    rows,
+                }
+            }
+            other => MarkdownSpan::from(other),
+        }
+    }
+    fn convert_spans(
+        spans: Vec<Span>,
+        packs: &[termchat_engine::emoji::Pack],
+    ) -> Vec<MarkdownSpan> {
+        spans
+            .into_iter()
+            .map(|span| convert_span(span, packs))
+            .collect()
+    }
+    match block {
+        Block::Line { spans } => MarkdownBlock::Line {
+            spans: convert_spans(spans, packs),
+        },
+        Block::Quote { spans } => MarkdownBlock::Quote {
+            spans: convert_spans(spans, packs),
+        },
+        Block::Bullet { spans } => MarkdownBlock::Bullet {
+            spans: convert_spans(spans, packs),
+        },
+        Block::Numbered { number, spans } => MarkdownBlock::Numbered {
+            number,
+            spans: convert_spans(spans, packs),
+        },
+        Block::Code { text } => MarkdownBlock::Code { text },
+    }
+}
+
 impl From<Block> for MarkdownBlock {
     fn from(block: Block) -> Self {
         fn convert(spans: Vec<Span>) -> Vec<MarkdownSpan> {
@@ -109,6 +176,24 @@ impl From<Span> for MarkdownSpan {
             Span::Strike { text } => Self::Strike { text },
             Span::Code { text } => Self::Code { text },
             Span::Link { label, address } => Self::Link { label, address },
+            Span::Emoji {
+                reference,
+                name,
+                pack,
+            } => {
+                let rows = match pack.as_deref() {
+                    None => termchat_engine::emoji::builtin_sprite(&name)
+                        .map(|sprite| sprite.rows)
+                        .unwrap_or_default(),
+                    Some(_) => Vec::new(),
+                };
+                Self::Emoji {
+                    reference,
+                    name,
+                    pack,
+                    rows,
+                }
+            }
         }
     }
 }

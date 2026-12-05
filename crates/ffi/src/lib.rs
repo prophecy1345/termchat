@@ -14,7 +14,9 @@ use tokio::runtime::Runtime;
 use tokio::task::JoinHandle;
 
 mod markdown;
-pub use markdown::{MarkEdit, MarkdownBlock, MarkdownSpan, apply_mark, parse_markdown};
+pub use markdown::{
+    MarkEdit, MarkdownBlock, MarkdownSpan, apply_mark, convert_block, parse_markdown,
+};
 
 uniffi::setup_scaffolding!();
 
@@ -221,6 +223,82 @@ pub struct ExportView {
 }
 
 /// A chat or a group, for `forward`.
+
+#[derive(uniffi::Record)]
+pub struct EmojiPackView {
+    pub name: String,
+    pub author: String,
+    pub version: u32,
+    pub sprites: u32,
+    pub hash: String,
+    pub short_hash: String,
+    pub canonical_size: u32,
+    pub valid: bool,
+}
+
+#[derive(uniffi::Record)]
+pub struct EmojiPackInstall {
+    pub pack: EmojiPackView,
+    pub added: bool,
+}
+
+#[derive(uniffi::Record)]
+pub struct EmojiPackFile {
+    pub name: String,
+    pub data: Vec<u8>,
+}
+
+#[derive(uniffi::Record)]
+pub struct EmojiChoiceView {
+    pub reference: String,
+    pub name: String,
+    pub pack: Option<String>,
+    pub rows: Vec<String>,
+    pub shadowed: bool,
+}
+
+#[derive(uniffi::Record)]
+pub struct EmojiSpriteView {
+    pub rows: Vec<String>,
+}
+
+fn pack_view(info: termchat_engine::emoji::PackInfo) -> EmojiPackView {
+    EmojiPackView {
+        name: info.name,
+        author: info.author,
+        version: info.version,
+        sprites: info.sprites as u32,
+        hash: hex(&info.hash),
+        short_hash: info.short_hash,
+        canonical_size: info.canonical_size as u32,
+        valid: info.valid,
+    }
+}
+
+fn pack_hash(text: &str) -> std::result::Result<[u8; 64], String> {
+    let byte = |pair: Option<&[u8]>| -> std::result::Result<u8, String> {
+        let pair = pair.ok_or_else(|| "bad emoji pack hash".to_string())?;
+        let digit = |b: u8| -> std::result::Result<u8, String> {
+            match b {
+                b'0'..=b'9' => Ok(b - b'0'),
+                b'a'..=b'f' => Ok(b - b'a' + 10),
+                b'A'..=b'F' => Ok(b - b'A' + 10),
+                _ => Err("bad emoji pack hash".into()),
+            }
+        };
+        Ok(digit(pair[0])? * 16 + digit(pair[1])?)
+    };
+    if text.len() != 128 {
+        return Err("bad emoji pack hash".into());
+    }
+    let bytes = text.as_bytes();
+    let mut out = [0; 64];
+    for (i, out) in out.iter_mut().enumerate() {
+        *out = byte(bytes.get(2 * i..2 * i + 2))?;
+    }
+    Ok(out)
+}
+
 #[derive(uniffi::Enum)]
 pub enum Place {
     Chat { index: u32 },
@@ -1096,6 +1174,108 @@ pub fn set_transport_program(path: String) {
 
 #[uniffi::export]
 impl Account {
+    pub fn parse_markdown(&self, text: String) -> Option<Vec<MarkdownBlock>> {
+        let e = self.lock();
+        Some(
+            e.parse_markdown(&text)?
+                .into_iter()
+                .map(|block| convert_block(block, &e.data.drawable_packs))
+                .collect(),
+        )
+    }
+
+    pub fn emoji_packs(&self) -> Vec<EmojiPackView> {
+        self.lock()
+            .emoji_packs()
+            .into_iter()
+            .map(pack_view)
+            .collect()
+    }
+
+    pub fn install_emoji_pack(&self, bytes: Vec<u8>) -> Result<EmojiPackInstall> {
+        let (info, added) = self.lock().install_emoji_pack(&bytes)?;
+        Ok(EmojiPackInstall {
+            pack: pack_view(info),
+            added,
+        })
+    }
+
+    pub fn delete_emoji_pack(&self, hash: String) -> Result<()> {
+        let hash = pack_hash(&hash)?;
+        Ok(self.lock().delete_emoji_pack(&hash)?)
+    }
+
+    pub fn emoji_pack_file(&self, hash: String) -> Result<EmojiPackFile> {
+        let hash = pack_hash(&hash)?;
+        let (name, data) = self.lock().emoji_pack_file(&hash)?;
+        Ok(EmojiPackFile { name, data })
+    }
+
+    pub fn forward_emoji_pack(&self, hash: String, to: Place) -> Result<()> {
+        let _rt = runtime().enter();
+        let hash = pack_hash(&hash)?;
+        let mut e = self.lock();
+        match to {
+            Place::Chat { index } => {
+                let i = usize::try_from(index).unwrap_or(usize::MAX);
+                if i >= e.data.people() {
+                    return Err("no such contact".to_string().into());
+                }
+                Ok(e.forward_emoji_pack(&hash, i)?)
+            }
+            Place::Group { index } => {
+                let g = usize::try_from(index).unwrap_or(usize::MAX);
+                if g >= e.data.groups.len() {
+                    return Err("no such group".to_string().into());
+                }
+                Ok(e.forward_emoji_pack_group(&hash, g)?)
+            }
+        }
+    }
+
+    pub fn ask_emoji_pack(&self, index: u32, pack: String, name: String) -> Result<()> {
+        let _rt = runtime().enter();
+        Ok(self.with(index, |e, i| e.ask_emoji_pack(i, &pack, &name))??)
+    }
+
+    /// ADR-061 §9: the first `:pack/name:` here with no installed pack.
+    pub fn missing_emoji_pack(&self, text: String) -> Option<String> {
+        let r = self.lock().missing_emoji_pack(&text)?;
+        Some(format!("{}/{}", r.pack?, r.name))
+    }
+
+    /// ADR-061 §9: asks the author of group message `message` directly.
+    pub fn ask_emoji_pack_group(
+        &self,
+        group: u32,
+        message: u32,
+        pack: String,
+        name: String,
+    ) -> Result<()> {
+        let m = usize::try_from(message).unwrap_or(usize::MAX);
+        Ok(self.with_group(group, |e, g| e.ask_emoji_pack_group(g, m, &pack, &name))??)
+    }
+
+    pub fn emoji_choices(&self) -> Vec<EmojiChoiceView> {
+        self.lock()
+            .emoji_choices()
+            .into_iter()
+            .map(|choice| EmojiChoiceView {
+                reference: choice.reference,
+                name: choice.name,
+                pack: choice.pack,
+                rows: choice.rows,
+                shadowed: choice.shadowed,
+            })
+            .collect()
+    }
+
+    pub fn emoji_sprite(&self, reference: String) -> Option<EmojiSpriteView> {
+        self.lock()
+            .emoji_sprite(&reference)
+            .map(|sprite| EmojiSpriteView { rows: sprite.rows })
+    }
+
     pub fn nickname(&self) -> String {
         self.lock().data.nickname.clone()
     }
