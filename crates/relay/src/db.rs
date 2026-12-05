@@ -40,6 +40,7 @@ CREATE TABLE IF NOT EXISTS queues (
 );
 CREATE INDEX IF NOT EXISTS queues_grp ON queues(grp);
 CREATE INDEX IF NOT EXISTS queues_seen ON queues(last_seen);
+CREATE INDEX IF NOT EXISTS queues_created ON queues(created_at);
 CREATE TABLE IF NOT EXISTS prekeys (
     id INTEGER PRIMARY KEY,
     queue BLOB NOT NULL REFERENCES queues(recv_id) ON DELETE CASCADE,
@@ -594,6 +595,29 @@ mod tests {
 
     fn queued(db: &Db, queue: &QueueId) -> Result<Vec<Queued>> {
         Ok(db.queued_after(queue, 0, usize::MAX)?.0)
+    }
+
+    /// Codex review 2026-12-05, 9: the young-queue recount, under the relay's
+    /// lock, reads young queues, not every stored envelope.
+    #[test]
+    fn young_recount_reads_only_young_queues() {
+        let db = Db::open(None).unwrap();
+        let plan: Vec<String> = db
+            .conn
+            .prepare(
+                "EXPLAIN QUERY PLAN SELECT COALESCE(SUM(m.size), 0) FROM messages m
+                 JOIN queues q ON q.recv_id = m.queue WHERE q.created_at > ?",
+            )
+            .unwrap()
+            .query_map([0], |r| r.get::<_, String>(3))
+            .unwrap()
+            .collect::<std::result::Result<_, _>>()
+            .unwrap();
+        assert!(
+            plan.iter().any(|l| l.contains("queues_created")),
+            "{plan:?}"
+        );
+        assert!(!plan.iter().any(|l| l.starts_with("SCAN")), "{plan:?}");
     }
 
     fn expire(db: &mut Db, now: i64, queue_ttl: i64, idle_ttl: i64) {
