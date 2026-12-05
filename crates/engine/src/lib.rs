@@ -5,6 +5,7 @@
 pub mod ai;
 pub mod contact_icons;
 pub mod data;
+pub mod emoji;
 pub mod engine;
 pub mod icons;
 pub mod markdown;

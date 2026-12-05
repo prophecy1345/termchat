@@ -129,6 +129,13 @@ pub struct Data {
     /// Provider keys never leave this device and are stripped from backups.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub ai_contacts: Vec<AiConfig>,
+    /// ADR-061: installed packs as stored, valid or not.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub emoji_packs: Vec<crate::emoji::Pack>,
+    /// The valid ones, by hash: what drawing uses, so a message never
+    /// re-checks or re-hashes packs. Rebuilt by `refresh_packs`.
+    #[serde(skip)]
+    pub drawable_packs: Vec<crate::emoji::Pack>,
 }
 
 /// ADR-059: an API key in the encrypted state. `Debug` never shows it.
@@ -1083,6 +1090,11 @@ pub fn new_ai_key(keys: &[Ed25519Key]) -> Ed25519Key {
 pub const MAX_UNSAVED: usize = 8 << 20;
 
 impl Data {
+    /// Rebuild `drawable_packs` after `emoji_packs` changed.
+    pub fn refresh_packs(&mut self) {
+        self.drawable_packs = crate::emoji::drawable(&self.emoji_packs);
+    }
+
     fn migrate_ai(&mut self) {
         if let Some(mut legacy) = self.ai.take()
             && let Some(n) = self.contacts.iter().position(|c| c.ai)

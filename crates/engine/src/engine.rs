@@ -34,6 +34,8 @@ pub use large::{DocumentRead, PendingOffer, SealedOffer};
 mod ai_impl;
 #[path = "notes.rs"]
 mod notes;
+#[path = "packs.rs"]
+mod packs;
 pub use ai_impl::{AiFilePreview, AiSettings};
 pub use notes::{NOTES_KEY, NoteFilter, note_shown, tags_of};
 #[path = "receipts.rs"]
@@ -41,6 +43,7 @@ mod receipts;
 use crate::relay::jitter;
 use crate::{Bridges, Dial, Error, Event, Relay, parse_version, password};
 pub use group::GroupScriptError;
+pub use packs::PackInstall;
 use subtle::ConstantTimeEq;
 
 /// The `Understands` level that reads answers, edits and reactions (ADR-025).
@@ -972,6 +975,15 @@ impl Engine {
                         m.status = Status::Failed("attachment is gone after restart".into());
                     }
                 }
+            }
+        }
+        engine.data.refresh_packs();
+        for pack in &engine.data.emoji_packs {
+            if !crate::emoji::pack_valid(pack) {
+                let name: String = clean(&pack.name).chars().take(32).collect();
+                engine.happened.push(Happened::Notice(format!(
+                    "emoji pack \"{name}\" is invalid and is not drawn; open emoji pack settings to delete it"
+                )));
             }
         }
         engine.drop_unproven_devices();

@@ -2,6 +2,7 @@
 
 #![forbid(unsafe_code)]
 
+use crate::emoji::{self, Pack};
 use crate::engine::clean_text;
 use crate::icons::Icon;
 use termchat_proto::MAX_TEXT_BYTES;
@@ -17,22 +18,56 @@ pub enum Block {
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Span {
-    Plain { text: String },
-    Bold { text: String },
-    Italic { text: String },
-    Strike { text: String },
-    Code { text: String },
-    Link { label: String, address: String },
+    Plain {
+        text: String,
+    },
+    Bold {
+        text: String,
+    },
+    Italic {
+        text: String,
+    },
+    Strike {
+        text: String,
+    },
+    Code {
+        text: String,
+    },
+    Link {
+        label: String,
+        address: String,
+    },
+    Emoji {
+        reference: String,
+        name: String,
+        pack: Option<String>,
+    },
 }
 
 const FENCE: &str = "```";
 
+struct EmojiState<'a> {
+    packs: &'a [Pack],
+    message: usize,
+    line: usize,
+}
+
 /// Parse a display copy of the message. On `None`, show it via `clean_text`.
 pub fn parse(text: &str) -> Option<Vec<Block>> {
+    parse_with_packs(text, &[])
+}
+
+/// The same, with the account's installed emoji packs.
+pub fn parse_with_packs(text: &str, packs: &[Pack]) -> Option<Vec<Block>> {
     if text.len() > MAX_TEXT_BYTES {
         return None;
     }
     let text = clean_text(text);
+    let mut emoji = EmojiState {
+        packs,
+        message: 0,
+        line: 0,
+    };
     let mut fences = text.split('\n').filter(|line| *line == FENCE).count();
     let mut lines = text.split('\n');
     let mut blocks = Vec::new();
@@ -44,7 +79,8 @@ pub fn parse(text: &str) -> Option<Vec<Block>> {
                 text: code.collect::<Vec<_>>().join("\n"),
             });
         } else {
-            blocks.push(block(line));
+            emoji.line = 0;
+            blocks.push(block(line, packs, &mut emoji));
         }
     }
     Some(blocks)
@@ -61,16 +97,16 @@ fn list_prefix(line: &str) -> Option<(&str, &str)> {
     Some((&line[..digits], line[digits..].strip_prefix(". ")?))
 }
 
-fn block(line: &str) -> Block {
+fn block<'a>(line: &str, packs: &'a [Pack], emoji: &mut EmojiState<'a>) -> Block {
     if let Some(body) = line.strip_prefix("> ") {
         return Block::Quote {
-            spans: inline(body),
+            spans: inline(body, packs, emoji),
         };
     }
     if let Some((number, body)) = list_prefix(line)
         && list_prefix(body).is_none()
     {
-        let spans = inline(body);
+        let spans = inline(body, packs, emoji);
         return if number.is_empty() {
             Block::Bullet { spans }
         } else {
@@ -81,7 +117,7 @@ fn block(line: &str) -> Block {
         };
     }
     Block::Line {
-        spans: inline(line),
+        spans: inline(line, packs, emoji),
     }
 }
 
@@ -96,9 +132,10 @@ enum Kind {
     Paren,
     EndParen,
     BareAddress,
+    Emoji,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum Mark {
     Bold,
     Star,
@@ -114,7 +151,80 @@ struct Token {
     close: Option<usize>,
 }
 
-fn tokens(line: &str) -> Vec<Token> {
+fn reference_parts(reference: &str) -> Option<(Option<&str>, &str)> {
+    let inner = reference.strip_prefix(':')?.strip_suffix(':')?;
+    Some(match inner.split_once('/') {
+        Some((pack, name)) => (Some(pack), name),
+        None => (None, inner),
+    })
+}
+
+fn resolved_reference(reference: &str, packs: &[Pack]) -> Option<(Option<String>, String)> {
+    let (pack, name) = reference_parts(reference)?;
+    match pack {
+        None if emoji::builtin_sprite(name).is_some() => Some((None, name.to_string())),
+        Some(pack) if emoji::resolve(packs, pack, name).is_some() => {
+            Some((Some(pack.to_string()), name.to_string()))
+        }
+        _ => None,
+    }
+}
+
+fn emoji_span(reference: &str, state: &mut EmojiState<'_>) -> Option<Span> {
+    if state.line >= emoji::MAX_LINE_EMOJI || state.message >= emoji::MAX_MESSAGE_EMOJI {
+        return None;
+    }
+    let (pack, name) = resolved_reference(reference, state.packs)?;
+    state.line += 1;
+    state.message += 1;
+    Some(Span::Emoji {
+        reference: reference.to_string(),
+        name,
+        pack,
+    })
+}
+
+fn styled_inner(text: &str, style: Mark, packs: &[Pack], state: &mut EmojiState<'_>) -> Vec<Span> {
+    let tokens = tokens(text, packs);
+    let mut spans = Vec::new();
+    let mut plain = String::new();
+    let mut start = 0;
+    let styled = |text: String| match style {
+        Mark::Bold => Span::Bold { text },
+        Mark::Star | Mark::Underscore => Span::Italic { text },
+        Mark::Strike => Span::Strike { text },
+        Mark::Code => Span::Code { text },
+    };
+    for token in tokens {
+        match token.kind {
+            Kind::Escape => {
+                plain.push_str(&text[start..token.start]);
+                plain.push_str(&text[token.start + 1..token.end]);
+                start = token.end;
+            }
+            Kind::Emoji => {
+                let reference = &text[token.start..token.end];
+                if let Some(span) = emoji_span(reference, state) {
+                    plain.push_str(&text[start..token.start]);
+                    if !plain.is_empty() {
+                        spans.push(styled(std::mem::take(&mut plain)));
+                        plain.clear();
+                    }
+                    spans.push(span);
+                    start = token.end;
+                }
+            }
+            _ => {}
+        }
+    }
+    plain.push_str(&text[start..]);
+    if !plain.is_empty() {
+        spans.push(styled(plain));
+    }
+    spans
+}
+
+fn tokens(line: &str, packs: &[Pack]) -> Vec<Token> {
     let mut chars = line.char_indices().peekable();
     let mut tokens = Vec::new();
     while let Some((start, ch)) = chars.next() {
@@ -159,6 +269,14 @@ fn tokens(line: &str) -> Vec<Token> {
             ']' => Kind::EndLabel,
             '(' => Kind::Paren,
             ')' => Kind::EndParen,
+            ':' if emoji::reference_len(rest)
+                .is_some_and(|len| resolved_reference(&rest[..len], packs).is_some()) =>
+            {
+                for _ in 1..emoji::reference_len(rest).unwrap_or(1) {
+                    chars.next();
+                }
+                Kind::Emoji
+            }
             ':' if rest.starts_with("://")
                 && line[..start].ends_with(|ch: char| ch.is_ascii_alphanumeric()) =>
             {
@@ -220,7 +338,7 @@ fn pair(tokens: &mut [Token]) {
                 parens.push(i);
                 None
             }
-            Kind::Escape | Kind::BareAddress => None,
+            Kind::Escape | Kind::BareAddress | Kind::Emoji => None,
         };
     }
 }
@@ -240,8 +358,8 @@ fn unescape(text: &str) -> String {
     out
 }
 
-fn inline(line: &str) -> Vec<Span> {
-    let mut tokens = tokens(line);
+fn inline<'a>(line: &str, packs: &'a [Pack], emoji: &mut EmojiState<'a>) -> Vec<Span> {
+    let mut tokens = tokens(line, packs);
     pair(&mut tokens);
     let mut spans = Vec::new();
     let mut plain = String::new();
@@ -249,7 +367,7 @@ fn inline(line: &str) -> Vec<Span> {
     let mut i = 0;
     while let Some(token) = tokens.get(i) {
         i += 1;
-        let (span, end) = match (token.kind, token.close) {
+        let (spans_out, end) = match (token.kind, token.close) {
             (Kind::Escape, _) => {
                 plain.push_str(&line[start..token.start]);
                 plain.push_str(&line[token.start + 1..token.end]);
@@ -258,21 +376,16 @@ fn inline(line: &str) -> Vec<Span> {
             }
             (Kind::Mark(mark), Some(end)) if token.end < tokens[end].start => {
                 let text = &line[token.end..tokens[end].start];
-                let span = match mark {
-                    Mark::Bold => Span::Bold {
-                        text: unescape(text),
-                    },
-                    Mark::Star | Mark::Underscore => Span::Italic {
-                        text: unescape(text),
-                    },
-                    Mark::Strike => Span::Strike {
-                        text: unescape(text),
-                    },
-                    Mark::Code => Span::Code {
-                        text: text.to_owned(),
-                    },
-                };
-                (span, end)
+                if mark == Mark::Code {
+                    (
+                        vec![Span::Code {
+                            text: text.to_owned(),
+                        }],
+                        end,
+                    )
+                } else {
+                    (styled_inner(text, mark, packs, emoji), end)
+                }
             }
             (Kind::Label | Kind::Image, Some(end)) => {
                 i = end + 1;
@@ -297,7 +410,14 @@ fn inline(line: &str) -> Vec<Span> {
                     label: unescape(&line[token.end..tokens[end].start]),
                     address: unescape(address),
                 };
-                (span, close)
+                (vec![span], close)
+            }
+            (Kind::Emoji, _) => {
+                let reference = &line[token.start..token.end];
+                match emoji_span(reference, emoji) {
+                    Some(span) => (vec![span], i - 1),
+                    None => continue,
+                }
             }
             (Kind::BareAddress, _) => {
                 let end = line[token.start..]
@@ -316,7 +436,7 @@ fn inline(line: &str) -> Vec<Span> {
                 text: std::mem::take(&mut plain),
             });
         }
-        spans.push(span);
+        spans.extend(spans_out);
         i = end + 1;
         start = tokens[end].end;
     }
@@ -392,6 +512,15 @@ mod tests {
         Span::Plain { text: text.into() }
     }
 
+    fn inline_text(text: &str) -> Vec<Span> {
+        let mut emoji = EmojiState {
+            packs: &[],
+            message: 0,
+            line: 0,
+        };
+        inline(text, &[], &mut emoji)
+    }
+
     #[test]
     fn inline_styles_and_full_link_address() {
         let input = r"**жирный** *star* _under_ ~~strike~~ `**x**\y` [сайт](https://example.org/wiki/A_(B)?x=1#part)";
@@ -427,7 +556,7 @@ mod tests {
             }])
         );
         assert_eq!(
-            inline(r"[a\]b](file:///a\)b)"),
+            inline_text(r"[a\]b](file:///a\)b)"),
             vec![Span::Link {
                 label: "a]b".into(),
                 address: "file:///a)b".into()
@@ -509,7 +638,7 @@ mod tests {
             );
         }
         assert_eq!(
-            inline(r"\*escaped\* \🪶 \\ C:\Users\me **\d+\***"),
+            inline_text(r"\*escaped\* \🪶 \\ C:\Users\me **\d+\***"),
             vec![
                 plain(r"*escaped* \🪶 \ C:\Users\me "),
                 Span::Bold {
@@ -518,7 +647,7 @@ mod tests {
             ]
         );
         assert_eq!(
-            inline("**one**_two_"),
+            inline_text("**one**_two_"),
             vec![
                 Span::Bold { text: "one".into() },
                 Span::Italic { text: "two".into() },
@@ -567,6 +696,128 @@ mod tests {
         let at = apply(&mut t, sel, mark);
         assert!(t.is_char_boundary(at));
         (t, at)
+    }
+
+    fn emoji(reference: &str) -> Span {
+        let inner = reference.trim_matches(':');
+        let (pack, name) = inner
+            .split_once('/')
+            .map_or((None, inner), |(p, n)| (Some(p), n));
+        Span::Emoji {
+            reference: reference.into(),
+            name: name.into(),
+            pack: pack.map(|p| p.to_string()),
+        }
+    }
+
+    fn pack() -> Pack {
+        emoji::check_pack(
+            br#"termchat-emoji-pack 1
+name: garden
+author: lin
+version: 1
+
+[berry]
+1.
+.1
+"#,
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn emoji_references_resolve_only_where_allowed() {
+        assert_eq!(
+            parse("hi :smile: and :missing:"),
+            Some(vec![Block::Line {
+                spans: vec![plain("hi "), emoji(":smile:"), plain(" and :missing:")],
+            }])
+        );
+        assert_eq!(
+            parse("`:smile:` [:smile:](https://example.org/:smile:)"),
+            Some(vec![Block::Line {
+                spans: vec![
+                    Span::Code {
+                        text: ":smile:".into()
+                    },
+                    plain(" "),
+                    Span::Link {
+                        label: ":smile:".into(),
+                        address: "https://example.org/:smile:".into()
+                    },
+                ],
+            }])
+        );
+        assert_eq!(
+            parse("```\n:smile:\n```"),
+            Some(vec![Block::Code {
+                text: ":smile:".into()
+            }])
+        );
+        assert_eq!(
+            parse(r"\:smile: :smile\: x:smile:y"),
+            Some(vec![Block::Line {
+                spans: vec![plain(":smile: :smile: x"), emoji(":smile:"), plain("y")],
+            }])
+        );
+    }
+
+    #[test]
+    fn emoji_inside_emphasis_and_custom_pack() {
+        assert_eq!(
+            parse("**hi :smile: there**"),
+            Some(vec![Block::Line {
+                spans: vec![
+                    Span::Bold { text: "hi ".into() },
+                    emoji(":smile:"),
+                    Span::Bold {
+                        text: " there".into()
+                    },
+                ],
+            }])
+        );
+        assert_eq!(
+            parse_with_packs(":garden/berry: :other/berry: :garden/missing:", &[pack()]),
+            Some(vec![Block::Line {
+                spans: vec![
+                    emoji(":garden/berry:"),
+                    plain(" :other/berry: :garden/missing:"),
+                ],
+            }])
+        );
+    }
+
+    #[test]
+    fn emoji_caps_leave_later_references_as_text() {
+        let line = ":smile:".repeat(9);
+        let Block::Line { spans } = parse(&line).unwrap().remove(0) else {
+            panic!("line");
+        };
+        assert_eq!(
+            spans
+                .iter()
+                .filter(|s| matches!(s, Span::Emoji { .. }))
+                .count(),
+            8
+        );
+        assert!(spans.iter().any(|s| *s == plain(":smile:")));
+
+        let message = (0..9)
+            .map(|_| ":smile::smile::smile::smile::smile::smile::smile::smile:")
+            .collect::<Vec<_>>()
+            .join("\n");
+        let count: usize = parse(&message)
+            .unwrap()
+            .into_iter()
+            .map(|block| match block {
+                Block::Line { spans } => spans
+                    .iter()
+                    .filter(|s| matches!(s, Span::Emoji { .. }))
+                    .count(),
+                _ => 0,
+            })
+            .sum();
+        assert_eq!(count, 64);
     }
 
     #[test]

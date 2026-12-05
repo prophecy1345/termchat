@@ -6974,6 +6974,7 @@ dependencies = [
  "termchat-core",
  "termchat-proto",
  "termchat-relay",
+ "thiserror 2.0.21",
  "tokio",
  "tokio-rustls",
  "tokio-tungstenite",

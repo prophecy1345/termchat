@@ -25,6 +25,10 @@ pub fn safety_number(a: &Ed25519Key, b: &Ed25519Key) -> String {
     format!("{} {}", fingerprint(lo), fingerprint(hi))
 }
 
+pub fn sha512(bytes: &[u8]) -> [u8; 64] {
+    Sha512::digest(bytes).into()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

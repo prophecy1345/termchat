@@ -15,7 +15,7 @@ use vodozemac::olm::{Account, AccountPickle, OlmMessage, Session, SessionConfig,
 use vodozemac::{Curve25519PublicKey, Ed25519PublicKey, Ed25519Signature};
 use zeroize::Zeroizing;
 
-pub use fingerprint::{fingerprint, safety_number};
+pub use fingerprint::{fingerprint, safety_number, sha512};
 pub use store::{
     FileKey, KdfParams, RECORD_OVERHEAD, create as create_file_key, open_record, opens_duress,
     rekey, seal_record, set_duress,
