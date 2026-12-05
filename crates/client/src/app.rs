@@ -1142,7 +1142,8 @@ impl Main {
         (0..all.len())
             .filter(|&n| {
                 let m = &all[n];
-                m.id.is_some()
+                // A document (ADR-043) has no id but can be saved as a pack (ADR-061).
+                (m.id.is_some() || m.file.is_some())
                     && !m.deleted
                     && m.status != crate::data::Status::System
                     && (!in_notes || engine::note_shown(m, &self.note_filter))
