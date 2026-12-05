@@ -3,6 +3,18 @@
 Shown inside termchat.app: Ctrl+P, n in the terminal, Settings → What's new in
 the desktop app.
 
+## Unreleased
+
+- Pixel emoji in the style of the reactions: 50 built-in sprites, written
+  as `:smile:` in a message. The desktop and Android draw them in the colours
+  of your theme; the terminal shows the text. Ctrl+J or the smile button
+  over the field.
+- Your own emoji packs: a small text file that travels as an ordinary
+  encrypted document and installs only when you press Add pack. Forward,
+  Save and Delete in the emoji settings; Ask for pack on a message that
+  uses a pack you do not have; `termchat pack check` to test a file. No
+  catalogue, no downloads, nothing installed by itself.
+
 ## 0.56.0
 
 - The relay limits incoming data in bytes, per connection and per address,

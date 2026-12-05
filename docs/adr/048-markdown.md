@@ -83,3 +83,7 @@ New wording in `CLAUDE.md` and `CONTRIBUTING`:
 ## Dependencies
 
 None new.
+
+## Amendment 1 (2026-12-05, accepted by the owner with ADR-061): emoji references
+
+`:name:` and `:pack/name:` are not a Markdown element. They are sprite references owned by [ADR-061](061-emoji-packs.md), found by this same engine parser in ordinary text, inside bold, italic, strikethrough, quotes and lists. They are not found in inline code, code blocks, link labels or link addresses, and `\:` never opens or closes one. A reference the engine cannot resolve stays plain text. The source text is still the truth for copying, forwarding and editing.

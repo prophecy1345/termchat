@@ -54,6 +54,10 @@ How:
 
 A contact on 0.8 or older cannot read these. Until their app says it can, yours sends them plain messages and offers no answers or reactions in that chat ("their app is older"). When you first update, contacts still on 0.8 see one "could not be decrypted" line and one "1 message lost": nothing is lost in fact.
 
+## Emoji
+
+Emoji are pixel sprites in the style of the reactions, written as `:smile:` in the text. The desktop and Android draw them in the colours of your theme; the terminal shows the text. Pick one with the smile button at the end of the formatting buttons, or **Ctrl+J** on the desktop and in the terminal. Your own packs, their file format and **Add pack**, **Forward**, **Save**, **Delete** and **Ask for pack**: [Emoji and packs](../emoji-packs.md).
+
 ## Group polls
 
 Open **New poll** in a private group, enter a question and two to ten options, and turn on **Multiple answers** to allow more than one choice. The question and options are fixed once the poll is sent.
