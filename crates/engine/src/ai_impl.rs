@@ -39,6 +39,14 @@ impl AiCancel {
     }
 }
 
+/// ADR-059 amendment 3: another scheme, host or port is another provider;
+/// a new path or model is not.
+fn another_provider(old: &str, new: &Endpoint) -> bool {
+    crate::ai::parse_endpoint(old).map_or(true, |o| {
+        o.https != new.https || o.port != new.port || !o.host.eq_ignore_ascii_case(&new.host)
+    })
+}
+
 /// A request must not outlive the unlocked engine: locking ends it (Codex
 /// review 2026-12-05, 4).
 impl Drop for Engine {
@@ -151,11 +159,14 @@ impl Engine {
         Ok(index)
     }
 
-    pub fn edit_ai(&mut self, index: usize, base_url: &str, model: &str) -> Result<(), String> {
+    /// `true`: another provider (ADR-059 amendment 3), so the stored key is
+    /// gone and memory starts over.
+    pub fn edit_ai(&mut self, index: usize, base_url: &str, model: &str) -> Result<bool, String> {
         let (endpoint, model) = Self::validate_ai_input(base_url, model)?;
         let at = self.ai_config_index(index).ok_or("no such AI contact")?;
         let config = &mut self.data.ai_contacts[at];
         let moved = config.base_url != endpoint.base;
+        let another = another_provider(&config.base_url, &endpoint);
         config.base_url = endpoint.base;
         config.model = model;
         // ADR-059 amendment 2: a file is confirmed for one host; at another
@@ -172,8 +183,14 @@ impl Engine {
                 }
             }
         }
+        // ADR-059 amendment 3: the old provider's key and what was said to
+        // it never reach a new one.
+        if another {
+            self.data.ai_contacts[at].key = None;
+            self.clear_ai_memory_at(index)?;
+        }
         self.persist();
-        Ok(())
+        Ok(another)
     }
 
     pub fn set_ai_enabled_at(&mut self, index: usize, enabled: bool) -> Result<(), String> {
@@ -797,10 +814,13 @@ mod tests {
             e.ai_settings_at(index).unwrap().base_url,
             "http://127.0.0.1:11434/v1"
         );
-        e.edit_ai(index, "http://localhost:11434/v1", "second")
-            .unwrap();
+        // A new path and model: the same provider.
+        assert!(
+            !e.edit_ai(index, "http://127.0.0.1:11434/api/v1", "second")
+                .unwrap()
+        );
         let settings = e.ai_settings_at(index).unwrap();
-        assert_eq!(settings.base_url, "http://localhost:11434/v1");
+        assert_eq!(settings.base_url, "http://127.0.0.1:11434/api/v1");
         assert_eq!(settings.model, "second");
         let at = e
             .data
@@ -812,6 +832,14 @@ mod tests {
             e.data.ai_contacts[at].key.as_ref().map(AiKey::as_str),
             Some("provider-secret")
         );
+        // ADR-059 amendment 3: another host is another provider.
+        prior(&mut e, index, "said before", "heard before");
+        assert!(
+            e.edit_ai(index, "http://localhost:11434/v1", "second")
+                .unwrap()
+        );
+        assert!(e.data.ai_contacts[at].key.is_none());
+        assert!(crate::ai::memory_messages(&e.data.contacts[index].messages).is_empty());
         cleanup(dir);
     }
 

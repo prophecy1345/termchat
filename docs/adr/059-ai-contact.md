@@ -402,7 +402,7 @@ The answer remains text only. termchat requests no image, audio or file output m
 
 ## Amendment 3: a new address is a new provider
 
-Status: **proposed** (2026-12-05), waits for the owner. Answers finding 2 of the Codex review of 2026-12-05. Changes the editing rule of amendment 1 for one case only. Nothing else changes: the wire protocol, relay, Tor rules, key storage, memory limits and the attachment rules of amendment 2 stay as they are.
+Status: **accepted** (owner, 2026-12-05). Answers finding 2 of the Codex review of 2026-12-05. Changes the editing rule of amendment 1 for one case only. Nothing else changes: the wire protocol, relay, Tor rules, key storage, memory limits and the attachment rules of amendment 2 stay as they are.
 
 ### Why
 

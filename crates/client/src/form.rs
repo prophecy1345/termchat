@@ -134,7 +134,7 @@ impl Kind {
                 "AI is not a person. Everything you send here goes to the provider\nat the base URL, without termchat end-to-end encryption.\nHTTPS is required except on this device's localhost. Use a key\nwith the smallest spending limit the provider offers."
             }
             Self::AiEdit => {
-                "The endpoint and model may be edited. The key, memory and local\nhistory stay as they are; the provider may keep what was already sent."
+                "A new model or path keeps the key and memory. A new host or port\nis another provider: saving removes the stored key and clears\nmemory. The provider may keep what was already sent."
             }
             Self::AiKey => {
                 "The key is stored only inside the encrypted state on this device.\nIt is never shown whole again, never backed up and never synced."

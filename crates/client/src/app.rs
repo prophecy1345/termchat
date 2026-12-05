@@ -2839,8 +2839,13 @@ impl Main {
             }
             Kind::AiEdit => {
                 let index = f.ai_index.ok_or("no such AI contact")?;
-                self.engine.edit_ai(index, &f.fields[0], &f.fields[1])?;
-                Ok("AI endpoint and model saved.".into())
+                Ok(
+                    match self.engine.edit_ai(index, &f.fields[0], &f.fields[1])? {
+                        true => "Saved. Another provider: its key is removed and memory cleared; add a key if it needs one.",
+                        false => "AI endpoint and model saved.",
+                    }
+                    .into(),
+                )
             }
             Kind::AiKey => {
                 let index = f.ai_index.ok_or("no such AI contact")?;

@@ -17,7 +17,7 @@ The boundary is strict: the AI never reads your other chats. Only text you type 
 - **Desktop:** **Settings → AI → Add AI contact**, or **Add → AI contact** at the bottom left. **Fill in** puts a preset address into the form.
 - **Android:** ⋮ → **Settings → AI**, or **Add AI contact** on the **Add contact** screen.
 
-Fill in the base URL, model and optional API key. New contacts are named after the provider or model by default; the name can be changed like any local contact name. **Edit endpoint and model** opens the current values, so a model or address can be changed without retyping everything. The key is never shown and is replaced only through its separate action. Presets are for a new contact, not a hidden overwrite of an existing one.
+Fill in the base URL, model and optional API key. New contacts are named after the provider or model by default; the name can be changed like any local contact name. **Edit endpoint and model** opens the current values, so a model or address can be changed without retyping everything. A new model or path keeps the key and memory. A new host or port is another provider: saving removes the stored key and clears memory, so the new server never gets the old key or the old conversation; add its key afterwards. The key is never shown and is replaced only through its separate action. Presets are for a new contact, not a hidden overwrite of an existing one.
 
 Presets fill only the base URL:
 

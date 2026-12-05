@@ -1214,7 +1214,8 @@ impl Account {
         Ok(self.lock().add_ai(&base_url, &model)? as u32)
     }
 
-    pub fn edit_ai(&self, index: u32, base_url: String, model: String) -> Result<()> {
+    /// `true`: another provider, its key removed and memory cleared (ADR-059 amendment 3).
+    pub fn edit_ai(&self, index: u32, base_url: String, model: String) -> Result<bool> {
         let index = usize::try_from(index).unwrap_or(usize::MAX);
         Ok(self.lock().edit_ai(index, &base_url, &model)?)
     }

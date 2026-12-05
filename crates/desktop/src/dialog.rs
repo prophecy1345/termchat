@@ -869,6 +869,13 @@ impl Chat {
                     p,
                     "HTTPS is required except on this device's localhost. Use a key with the smallest spending limit the provider offers.",
                 );
+                if index.is_some() {
+                    hint(
+                        ui,
+                        p,
+                        "A new model or path keeps the key and memory. A new host or port is another provider: saving removes the stored key and clears memory. The provider may keep what was already sent.",
+                    );
+                }
                 // A preset fills only the base URL of a new contact (ADR-059).
                 if index.is_none() {
                     ui.horizontal_wrapped(|ui| {
@@ -901,7 +908,7 @@ impl Chat {
                 let (go, stay) = buttons(ui, p, "Save");
                 if go {
                     let saved = match *index {
-                        Some(i) => self.engine.edit_ai(i, base_url, model).map(|()| i),
+                        Some(i) => self.engine.edit_ai(i, base_url, model).map(|_| i),
                         None => self.engine.add_ai(base_url, model),
                     };
                     match saved {

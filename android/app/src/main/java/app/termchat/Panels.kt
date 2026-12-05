@@ -508,12 +508,12 @@ fun Settings(m: Model, firstTab: Int = 0) = Panel(m, "Settings") {
                         }
                     }
                     "ai-edit" -> {
-                        Text("The endpoint and model may be edited. The key, memory and local history stay as they are; the provider may keep what was already sent.", style = Tc.small)
+                        Text("A new model or path keeps the key and memory. A new host or port is another provider: saving removes the stored key and clears memory. The provider may keep what was already sent.", style = Tc.small)
                         Field(f1, { f1 = it }, "Base URL", Modifier.fillMaxWidth())
                         Field(f2, { f2 = it }, "Model", Modifier.fillMaxWidth())
                         Flat("Save") {
                             runCatching { a.editAi(aiIndex, f1, f2) }
-                                .onSuccess { result = "AI endpoint and model saved"; form = null }
+                                .onSuccess { another -> result = if (another) "Saved. Another provider: its key is removed and memory cleared; add a key if it needs one." else "AI endpoint and model saved"; form = null }
                                 .onFailure { result = it.message ?: "$it" }
                             m.changed()
                         }
