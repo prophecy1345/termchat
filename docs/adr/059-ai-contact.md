@@ -400,6 +400,29 @@ The answer remains text only. termchat requests no image, audio or file output m
 - after a restart before completion the attachment is marked failed locally and no network request is made;
 - malformed images, truncated images and decompression bombs are rejected under the ADR-044 limits, with fuzz coverage for the preparation path.
 
+## Amendment 3: a new address is a new provider
+
+Status: **proposed** (2026-12-05), waits for the owner. Answers finding 2 of the Codex review of 2026-12-05. Changes the editing rule of amendment 1 for one case only. Nothing else changes: the wire protocol, relay, Tor rules, key storage, memory limits and the attachment rules of amendment 2 stay as they are.
+
+### Why
+
+Amendment 1 keeps the stored key and the chat memory when the user edits a contact. When the edit changes the address to another server, the next request sends the old provider's key and an excerpt of the old conversation to the new one. One typo or one pasted address is enough. The new server was never meant to see either.
+
+### Decision
+
+- An edit compares the old and the new address by **scheme, host and port**. A change of path or model alone is the same provider: key and memory stay, as today.
+- When scheme, host or port change, saving the edit:
+  - removes the stored key; the form says so before saving, and the user enters a key for the new provider;
+  - sets the memory cutoff, as Clear memory does: the new server gets nothing said before the edit;
+  - fails what waits in the queue, as Clear memory does; files confirmed for the old host were already dropped (Codex review 2026-12-05, finding 3).
+- The visible chat stays on the device, as after Clear memory.
+- Carrying key or memory over to another server is not offered. A user who moves on purpose pastes the key again; the history the old provider saw stays with it.
+
+### Honest limits
+
+- A provider reachable under several host names (a proxy, a mirror) counts as a new one: the user enters the key again once.
+- Data already sent to the old provider stays there, as before.
+
 ## Honest limits
 
 - A remote AI contact is not private against the model provider. The provider receives plaintext content and enough metadata to operate billing and abuse prevention.
