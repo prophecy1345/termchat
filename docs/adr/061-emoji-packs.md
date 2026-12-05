@@ -1,6 +1,6 @@
 # ADR-061: emoji and packs
 
-Status: **proposed**, waiting for the owner. Date: 2026-12-05. Русская версия: [061-emoji-packs.ru.md](061-emoji-packs.ru.md). Builds on [ADR-017](017-documents.md), [ADR-025](025-replies-edits-reactions.md), [ADR-043](043-large-documents.md), [ADR-044](044-viewing-images.md) and [ADR-048](048-markdown.md). Encryption, the relay and the wire protocol do not change.
+Status: **accepted** (owner, 2026-12-05). Date: 2026-12-05. Русская версия: [061-emoji-packs.ru.md](061-emoji-packs.ru.md). Builds on [ADR-017](017-documents.md), [ADR-025](025-replies-edits-reactions.md), [ADR-043](043-large-documents.md), [ADR-044](044-viewing-images.md) and [ADR-048](048-markdown.md). Encryption, the relay and the wire protocol do not change.
 
 ## Context
 
@@ -111,11 +111,11 @@ author: lin
 version: 1
 
 [berry]
-.....
-..222..
-.23332.
-..222..
-.....
+..2..
+.222.
+23332
+.222.
+..2..
 ```
 
 The header is exactly four lines, in this order:
@@ -175,7 +175,7 @@ The parser is linear in the input size, has no recursion and allocates only insi
 - before an installed pack is forwarded or saved;
 - when the encrypted state file is loaded. Data on disk is not trusted merely because it was checked when written.
 
-A stored pack that fails validation is ignored for rendering and removed on the next save, with a local notice. The encrypted state file is authenticated, so this case means a software bug or corruption rather than ordinary peer input.
+A stored pack that fails validation is kept as it is, not drawn and not forwarded or saved; a local notice names it and offers **Delete**. It still counts toward the limits of section 7. It is never removed without the person's action, so a later, stricter version of the checker cannot silently delete packs. The encrypted state file is authenticated, so this case means a software bug or corruption rather than ordinary peer input.
 
 `termchat pack check <file>` reads the file and runs the same function. It prints whether the file passes, the first reason it does not, and for a valid file the pack name, version, sprite count, canonical size and short hash. It writes nothing to disk.
 
