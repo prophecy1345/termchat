@@ -3,7 +3,7 @@
 Shown inside termchat.app: Ctrl+P, n in the terminal, Settings → What's new in
 the desktop app.
 
-## Unreleased
+## 0.57.1
 
 - The emoji picker floats over the smile button, five sprites in a row
   with a scroll, and no longer blocks the chat on the desktop and Android.

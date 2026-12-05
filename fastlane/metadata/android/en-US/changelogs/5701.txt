@@ -1,0 +1,1 @@
+The emoji picker floats over the smile button, five in a row with a scroll, and no longer blocks the chat. Terminal: the emoji list scrolls past the 14th line. The emoji pack guide shows how to make and add your own pack.
