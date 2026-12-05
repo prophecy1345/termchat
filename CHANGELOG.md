@@ -3,6 +3,26 @@
 Shown inside termchat.app: Ctrl+P, n in the terminal, Settings → What's new in
 the desktop app.
 
+## 0.56.0
+
+- The relay limits incoming data in bytes, per connection and per address,
+  and closes a connection that keeps writing to queues that do not exist.
+  A reconnect no longer starts a fresh budget. Over Tor only the
+  per-connection limit applies.
+- Editing an AI contact to another host or port is a new provider: the
+  stored key is removed and its memory cleared, so the new server never
+  gets the old key or conversation. A new model or path keeps both.
+- AI chat: an answer stays with its own question when another one waits;
+  Clear memory also cancels what is still queued; locking ends requests in
+  flight; a confirmed file never goes to a changed address; edits there are
+  no longer kept for sending; Android shows an answer at once in an open
+  chat.
+- A wipe overwrites large files piece by piece and goes on past a file it
+  cannot erase; when it fails late, the state is not written back.
+- Android: the backup reminder goes only once the copy is where you chose,
+  and a wipe deletes a backup only if the file there is still that backup.
+- Tor: Arti 0.49 (Arti 2.9.0) with its security fixes.
+
 ## 0.55.1
 
 - Desktop: buttons in every dialog sit on the right, the main action

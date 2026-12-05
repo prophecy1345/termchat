@@ -1,0 +1,1 @@
+Relay limits incoming data in bytes. A new host for an AI contact removes its key and memory. AI chat fixes: answers stay with their questions, Clear memory cancels queued messages, locking ends requests. Safer wipe and backup handling. Tor security update (Arti 2.9.0).
