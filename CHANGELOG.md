@@ -3,6 +3,13 @@
 Shown inside termchat.app: Ctrl+P, n in the terminal, Settings → What's new in
 the desktop app.
 
+## Unreleased
+
+- The emoji picker floats over the smile button, five sprites in a row
+  with a scroll, and no longer blocks the chat on the desktop and Android.
+- Terminal: the emoji list scrolls with the cursor past the 14th line.
+- The emoji pack guide shows how to make, check and add your own pack.
+
 ## 0.57.0
 
 - Pixel emoji in the style of the reactions: 50 built-in sprites, written

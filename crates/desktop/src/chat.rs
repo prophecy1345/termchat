@@ -195,6 +195,8 @@ pub struct Chat {
     pub(crate) linking: bool,
     /// Searching the open chat's history, on this device only: the query.
     search: Option<String>,
+    /// ADR-061: the emoji picker floating over its button: the search text.
+    emoji: Option<String>,
     /// Folded list sections: archived, contacts, groups.
     folded: [bool; 3],
     focus_search: bool,
@@ -263,6 +265,7 @@ impl Chat {
             focus_input: false,
             linking: false,
             search: None,
+            emoji: None,
             focus_search: false,
             folded: [false; 3],
             notify: false,
@@ -1477,6 +1480,108 @@ impl Chat {
         }
     }
 
+    /// ADR-061: the picker floats above its button and leaves the chat
+    /// usable. A pick inserts and keeps it open; Esc, the button or a click
+    /// elsewhere closes it.
+    fn emoji_picker(&mut self, ctx: &egui::Context, p: &Pal, anchor: egui::Rect) {
+        const CELL: f32 = 34.0;
+        const GAP: f32 = 4.0;
+        let Some(mut query) = self.emoji.take() else {
+            return;
+        };
+        let mut keep = !ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
+        let choices = self.engine.emoji_choices();
+        let mut chosen = None;
+        let area = egui::Area::new(egui::Id::unique("emoji picker"))
+            .order(egui::Order::Foreground)
+            .pivot(egui::Align2::LEFT_BOTTOM)
+            .fixed_pos(anchor.left_top() - egui::vec2(0.0, 4.0))
+            .constrain(true)
+            .show(ctx, |ui| {
+                egui::Frame::popup(ui.style())
+                    .fill(p.surface)
+                    .stroke(Stroke::new(1.0, p.line))
+                    .show(ui, |ui| {
+                        ui.set_width(5.0 * CELL + 4.0 * GAP + 12.0);
+                        ui.add(
+                            egui::TextEdit::singleline(&mut query)
+                                .hint_text("Search")
+                                .desired_width(f32::INFINITY),
+                        );
+                        ui.add_space(6.0);
+                        let q = query.to_lowercase();
+                        let shown: Vec<_> = choices
+                            .iter()
+                            .filter(|c| {
+                                q.is_empty()
+                                    || c.name.contains(&q)
+                                    || c.pack.as_deref().unwrap_or_default().contains(&q)
+                            })
+                            .collect();
+                        egui::ScrollArea::vertical()
+                            .max_height(5.0 * (CELL + GAP))
+                            .show(ui, |ui| {
+                                if shown.is_empty() {
+                                    ui.label(RichText::new("No matching emoji").color(p.dim));
+                                }
+                                for row in shown.chunks(5) {
+                                    ui.horizontal(|ui| {
+                                        ui.spacing_mut().item_spacing.x = GAP;
+                                        for choice in row {
+                                            let (rect, r) = ui.allocate_exact_size(
+                                                egui::vec2(CELL, CELL),
+                                                egui::Sense::click(),
+                                            );
+                                            let edge = if r.hovered() {
+                                                p.accent
+                                            } else if choice.shadowed {
+                                                p.line
+                                            } else {
+                                                p.surface
+                                            };
+                                            ui.painter().rect_stroke(
+                                                rect,
+                                                3,
+                                                Stroke::new(1.0, edge),
+                                                egui::StrokeKind::Inside,
+                                            );
+                                            let size = markdown::emoji_size(&choice.rows, 2.0);
+                                            let min = rect.center() - size / 2.0;
+                                            markdown::paint_emoji(
+                                                ui.painter(),
+                                                p,
+                                                &choice.rows,
+                                                min.round(),
+                                                2.0,
+                                            );
+                                            if r.on_hover_text(&choice.reference).clicked() {
+                                                chosen = Some(choice.reference.clone());
+                                            }
+                                        }
+                                    });
+                                    ui.add_space(GAP);
+                                }
+                            });
+                    });
+            });
+        let outside = ctx.input(|i| {
+            i.pointer.any_click()
+                && i.pointer
+                    .interact_pos()
+                    .is_some_and(|at| !area.response.rect.contains(at) && !anchor.contains(at))
+        });
+        if outside {
+            keep = false;
+        }
+        if let Some(reference) = chosen {
+            self.input.push_str(&reference);
+            self.focus_input = true;
+        }
+        if keep {
+            self.emoji = Some(query);
+        }
+    }
+
     fn input_row(&mut self, ui: &mut egui::Ui, p: &Pal, at: Open) {
         if self.picked.is_some() {
             return self.pick_bar(ui, p);
@@ -1531,7 +1636,9 @@ impl Chat {
             Compose::Edit(_) => Some((Icon::Edit, "Editing your message…".into())),
         };
         if let Some((icon, banner)) = banner {
-            let esc = ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
+            // An open emoji picker takes Esc first.
+            let esc = self.emoji.is_none()
+                && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
             ui.horizontal(|ui| {
                 sprites::icon(ui, icon, 1.0, p.accent);
                 // The strip itself cancels: a click, or Esc.
@@ -1553,11 +1660,13 @@ impl Chat {
         let id = ui.make_persistent_id(("composer", self.open, self.group));
         let (format, emoji) = markdown::toolbar(ui, p);
         let ctrl_j = ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::J));
-        if emoji || ctrl_j {
-            self.dialog = Some(Dialog::Emoji {
-                query: String::new(),
-            });
+        if emoji.clicked() || ctrl_j {
+            self.emoji = match self.emoji {
+                Some(_) => None,
+                None => Some(String::new()),
+            };
         }
+        self.emoji_picker(ui.ctx(), p, emoji.rect);
         if let Some(icon) = format {
             let mut state = egui::TextEdit::load_state(ui.ctx(), id).unwrap_or_default();
             let selection = if self.focus_input {

@@ -186,16 +186,22 @@ fun Group(m: Model, index: UInt) {
             PickBar(p.size, { dialog = "delete-here" }) { picked = null }
         }
         var emoji by remember { mutableStateOf(false) }
-        if (picked == null && !g.left) FormatBar(runCatching { a.emojiSprite(":smile:")?.rows }.getOrNull(), { emoji = true }) { mark ->
+        if (picked == null && !g.left) FormatBar(
+            runCatching { a.emojiSprite(":smile:")?.rows }.getOrNull(),
+            if (emoji) {
+                {
+                    EmojiPicker(runCatching { a.emojiChoices() }.getOrDefault(emptyList())) {
+                        updateText(insertEmojiReference(text, it))
+                        focus.requestFocus()
+                    }
+                }
+            } else null,
+            { emoji = !emoji },
+        ) { mark ->
             updateText(mark.insert(text))
             focus.requestFocus()
         }
         if (text.text.contains(':') && m.showFormatting) MarkdownText(text.text, parse = { a.parseMarkdown(it) })
-        if (emoji) EmojiPicker(runCatching { a.emojiChoices() }.getOrDefault(emptyList()), {
-            updateText(insertEmojiReference(text, it))
-            emoji = false
-            focus.requestFocus()
-        }) { emoji = false }
         if (picked == null) Row(Modifier.fillMaxWidth().padding(12.dp), verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             if (g.expiresIn != null) IconText("timer", span(g.expiresIn), Tc.small, Tc.lime)
             Box(

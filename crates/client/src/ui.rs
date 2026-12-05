@@ -1693,7 +1693,9 @@ fn popup_pane(
                 field(t, filter, Some(filter.cursor_chars()), 58),
                 Line::from(""),
             ];
-            for (i, choice) in choices.iter().take(14).enumerate() {
+            // The 14 rows shown follow the cursor down the list.
+            let first = at.saturating_sub(13);
+            for (i, choice) in choices.iter().enumerate().skip(first).take(14) {
                 let row = if i == *at {
                     Style::new().bg(t.selection_bg).fg(t.text)
                 } else {
@@ -1715,6 +1717,11 @@ fn popup_pane(
             if choices.is_empty() {
                 lines.push(Line::styled(
                     "no matching emoji",
+                    Style::new().fg(t.subtext0),
+                ));
+            } else {
+                lines.push(Line::styled(
+                    format!("{} of {}", at + 1, choices.len()),
                     Style::new().fg(t.subtext0),
                 ));
             }

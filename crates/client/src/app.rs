@@ -2034,7 +2034,8 @@ impl Main {
                     }
                     _ => {
                         filter.on_key(k);
-                        let at = at.min(choices.len().saturating_sub(1));
+                        let shown = self.emoji_filtered(&filter).len();
+                        let at = at.min(shown.saturating_sub(1));
                         Some(Popup::Emoji { filter, at })
                     }
                 }

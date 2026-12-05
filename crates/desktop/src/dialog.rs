@@ -100,9 +100,6 @@ pub enum Dialog {
     Report(String),
     /// Settings, on tab `SETTINGS_TABS[n]`.
     Settings(u8),
-    Emoji {
-        query: String,
-    },
     ForwardPack {
         hash: [u8; 64],
     },
@@ -256,55 +253,6 @@ impl Chat {
     fn body(&mut self, ui: &mut egui::Ui, p: &Pal, s: &mut Settings, d: &mut Dialog) -> bool {
         let open = self.open.and_then(|k| self.engine.index(&k));
         match d {
-            Dialog::Emoji { query } => {
-                ui.heading("Emoji");
-                ui.add(egui::TextEdit::singleline(query).hint_text("Search"));
-                ui.add_space(8.0);
-                let choices = self.engine.emoji_choices();
-                let q = query.to_lowercase();
-                let mut chosen = None;
-                egui::ScrollArea::vertical()
-                    .max_height(330.0)
-                    .show(ui, |ui| {
-                        let filtered = choices.iter().filter(|c| {
-                            q.is_empty()
-                                || c.name.contains(&q)
-                                || c.pack.as_deref().unwrap_or_default().contains(&q)
-                        });
-                        ui.horizontal_wrapped(|ui| {
-                            for choice in filtered {
-                                let frame = egui::Frame::new()
-                                    .stroke(egui::Stroke::new(
-                                        1.0,
-                                        if choice.shadowed { p.line } else { p.surface },
-                                    ))
-                                    .inner_margin(4)
-                                    .corner_radius(4);
-                                let response = frame
-                                    .show(ui, |ui| {
-                                        crate::markdown::emoji_grid(
-                                            ui,
-                                            p,
-                                            &choice.rows,
-                                            &choice.reference,
-                                        );
-                                    })
-                                    .response
-                                    .interact(egui::Sense::click())
-                                    .on_hover_text(&choice.reference);
-                                if response.clicked() {
-                                    chosen = Some(choice.reference.clone());
-                                }
-                            }
-                        });
-                    });
-                if let Some(reference) = chosen {
-                    self.input.push_str(&reference);
-                    self.focus_input = true;
-                    return false;
-                }
-                !close_button(ui)
-            }
             Dialog::ForwardPack { hash } => {
                 ui.heading("Forward emoji pack");
                 ui.label("It goes as an ordinary end-to-end encrypted document.");

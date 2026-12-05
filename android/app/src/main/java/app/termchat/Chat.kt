@@ -436,16 +436,22 @@ fun Chat(m: Model, index: UInt, ask: String? = null) {
         }
         val closed = c.left || c.blocked || c.needsInvite
         var emoji by remember { mutableStateOf(false) }
-        if (picked == null && !closed) FormatBar(runCatching { a.emojiSprite(":smile:")?.rows }.getOrNull(), { emoji = true }) { mark ->
+        if (picked == null && !closed) FormatBar(
+            runCatching { a.emojiSprite(":smile:")?.rows }.getOrNull(),
+            if (emoji) {
+                {
+                    EmojiPicker(runCatching { a.emojiChoices() }.getOrDefault(emptyList())) {
+                        updateText(insertEmojiReference(text, it))
+                        focus.requestFocus()
+                    }
+                }
+            } else null,
+            { emoji = !emoji },
+        ) { mark ->
             updateText(mark.insert(text))
             focus.requestFocus()
         }
         if (text.text.contains(':') && m.showFormatting) MarkdownText(text.text, parse = { a.parseMarkdown(it) })
-        if (emoji) EmojiPicker(runCatching { a.emojiChoices() }.getOrDefault(emptyList()), {
-            updateText(insertEmojiReference(text, it))
-            emoji = false
-            focus.requestFocus()
-        }) { emoji = false }
         if (picked == null) Row(Modifier.fillMaxWidth().padding(12.dp), verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             // The fading envelope cycles the disappearing timer, like Ctrl+T.
             Column(

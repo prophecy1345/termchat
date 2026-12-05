@@ -19,13 +19,9 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.InlineTextContent
 import androidx.compose.foundation.text.appendInlineContent
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -46,6 +42,14 @@ import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.withLink
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
+import androidx.compose.foundation.layout.width
+import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.IntRect
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.window.PopupProperties
+import androidx.compose.ui.window.PopupPositionProvider
+import androidx.compose.ui.window.Popup
 import androidx.compose.ui.unit.sp
 import app.termchat.engine.EmojiChoiceView
 import app.termchat.engine.MarkdownBlock
@@ -66,16 +70,26 @@ internal enum class Mark(val icon: String, val label: String) {
 }
 
 @Composable
-internal fun FormatBar(smile: List<String>? = null, emoji: () -> Unit = {}, apply: (Mark) -> Unit) {
+internal fun FormatBar(smile: List<String>? = null, picker: (@Composable () -> Unit)? = null, emoji: () -> Unit = {}, apply: (Mark) -> Unit) {
     Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp).horizontalScroll(rememberScrollState())) {
         Mark.entries.forEach { mark ->
             IconTap(mark.icon, mark.label, color = Tc.lime) { apply(mark) }
         }
-        // ADR-061: the picker, drawn with the built-in smile.
+        // ADR-061: the picker, drawn with the built-in smile, floats above it.
         if (smile != null) Box(Modifier.semantics { contentDescription = "Emoji" }.clickable(onClick = emoji).padding(10.dp)) {
             EmojiGrid(smile, Modifier.size(16.dp))
+            if (picker != null) Popup(popupPositionProvider = AboveAnchor, properties = PopupProperties(focusable = false)) { picker() }
         }
     }
+}
+
+/** Over its anchor, right edges together, inside the window. */
+private object AboveAnchor : PopupPositionProvider {
+    override fun calculatePosition(anchorBounds: IntRect, windowSize: IntSize, layoutDirection: LayoutDirection, popupContentSize: IntSize) =
+        IntOffset(
+            (anchorBounds.right - popupContentSize.width).coerceIn(0, (windowSize.width - popupContentSize.width).coerceAtLeast(0)),
+            (anchorBounds.top - popupContentSize.height).coerceAtLeast(0),
+        )
 }
 
 internal fun insertEmojiReference(text: TextFieldValue, reference: String): TextFieldValue {
@@ -85,34 +99,25 @@ internal fun insertEmojiReference(text: TextFieldValue, reference: String): Text
     return TextFieldValue(merged, TextRange(start + reference.length))
 }
 
+/** Not focusable: the chat and its field stay usable while it is open. */
 @Composable
-internal fun EmojiPicker(choices: List<EmojiChoiceView>, pick: (String) -> Unit, close: () -> Unit) {
-    var query by remember { mutableStateOf(TextFieldValue("")) }
-    val shown = choices.filter {
-        query.text.isBlank() || it.name.contains(query.text, true) || (it.pack ?: "").contains(query.text, true)
-    }
-    AlertDialog(
-        onDismissRequest = close,
-        confirmButton = { Flat("Close", color = Tc.dim) { close() } },
-        containerColor = Tc.surface,
-        title = { Text("Emoji", style = Tc.name) },
-        text = {
-            Column(Modifier.fillMaxWidth().heightIn(max = 430.dp).verticalScroll(rememberScrollState())) {
-                Field(query, { query = it }, "Search", Modifier.fillMaxWidth())
-                for (row in shown.chunked(5)) {
-                    Row(Modifier.fillMaxWidth().padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        for (choice in row) {
-                            Box(
-                                Modifier.size(42.dp).border(1.dp, if (choice.shadowed) Tc.line else Tc.surface, corner)
-                                    .clickable { pick(choice.reference) }.padding(7.dp),
-                            ) { EmojiGrid(choice.rows, Modifier.fillMaxSize()) }
-                        }
-                    }
+internal fun EmojiPicker(choices: List<EmojiChoiceView>, pick: (String) -> Unit) {
+    Column(
+        Modifier.width(246.dp).heightIn(max = 246.dp).background(Tc.surface, corner).border(1.dp, Tc.line, corner)
+            .verticalScroll(rememberScrollState()).padding(8.dp),
+    ) {
+        for (row in choices.chunked(5)) {
+            Row(horizontalArrangement = Arrangement.spacedBy(4.dp), modifier = Modifier.padding(bottom = 4.dp)) {
+                for (choice in row) {
+                    Box(
+                        Modifier.size(42.dp).border(1.dp, if (choice.shadowed) Tc.line else Tc.surface, corner)
+                            .semantics { contentDescription = choice.reference }
+                            .clickable { pick(choice.reference) }.padding(7.dp),
+                    ) { EmojiGrid(choice.rows, Modifier.fillMaxSize()) }
                 }
-                if (shown.isEmpty()) Text("No matching emoji", style = Tc.small)
             }
-        },
-    )
+        }
+    }
 }
 
 @Composable

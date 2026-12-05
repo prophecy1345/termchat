@@ -30,8 +30,8 @@ pub fn add_bold_font(fonts: &mut egui::FontDefinitions) {
     fonts.families.insert(bold_family(), family);
 }
 
-/// The format buttons, then the emoji button: (format picked, emoji pressed).
-pub fn toolbar(ui: &mut egui::Ui, p: &Pal) -> (Option<Icon>, bool) {
+/// The format buttons, then the emoji button: (format picked, emoji button).
+pub fn toolbar(ui: &mut egui::Ui, p: &Pal) -> (Option<Icon>, egui::Response) {
     ui.horizontal_wrapped(|ui| {
         let mut picked = None;
         for (icon, hint) in [
@@ -48,7 +48,7 @@ pub fn toolbar(ui: &mut egui::Ui, p: &Pal) -> (Option<Icon>, bool) {
                 picked = Some(icon);
             }
         }
-        (picked, sprites::emoji_button(ui, p).clicked())
+        (picked, sprites::emoji_button(ui, p))
     })
     .inner
 }
@@ -80,24 +80,36 @@ fn emoji_colour(p: &Pal, cell: char) -> Color32 {
 }
 
 pub(crate) fn emoji_grid(ui: &mut egui::Ui, p: &Pal, rows: &[String], reference: &str) {
-    let width = rows.first().map_or(1, String::len) as f32;
-    let height = rows.len().max(1) as f32;
     let scale = 1.5;
-    let size = egui::vec2(width * scale, height * scale);
-    let (rect, response) = ui.allocate_exact_size(size, egui::Sense::hover());
+    let (rect, response) = ui.allocate_exact_size(emoji_size(rows, scale), egui::Sense::hover());
     if ui.is_rect_visible(rect) {
-        for (y, row) in rows.iter().enumerate() {
-            for (x, cell) in row.chars().enumerate() {
-                if cell == '.' {
-                    continue;
-                }
-                let at = egui::pos2(rect.min.x + x as f32 * scale, rect.min.y + y as f32 * scale);
-                let pixel = egui::Rect::from_min_size(at, egui::vec2(scale, scale));
-                ui.painter().rect_filled(pixel, 0.0, emoji_colour(p, cell));
-            }
-        }
+        paint_emoji(ui.painter(), p, rows, rect.min, scale);
     }
     response.on_hover_text(reference);
+}
+
+pub(crate) fn emoji_size(rows: &[String], scale: f32) -> egui::Vec2 {
+    let width = rows.first().map_or(1, String::len) as f32;
+    egui::vec2(width * scale, rows.len().max(1) as f32 * scale)
+}
+
+pub(crate) fn paint_emoji(
+    painter: &egui::Painter,
+    p: &Pal,
+    rows: &[String],
+    min: egui::Pos2,
+    scale: f32,
+) {
+    for (y, row) in rows.iter().enumerate() {
+        for (x, cell) in row.chars().enumerate() {
+            if cell == '.' {
+                continue;
+            }
+            let at = egui::pos2(min.x + x as f32 * scale, min.y + y as f32 * scale);
+            let pixel = egui::Rect::from_min_size(at, egui::vec2(scale, scale));
+            painter.rect_filled(pixel, 0.0, emoji_colour(p, cell));
+        }
+    }
 }
 
 fn rich_span(text: &str, style: &TextFormat, span: &Span) -> RichText {
