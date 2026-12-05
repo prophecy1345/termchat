@@ -112,6 +112,16 @@ fun Group(m: Model, index: UInt) {
                         "delete" -> unsend = key
                         "copy" -> copySensitive(context, msg.text)
                         "forward" -> forwarding = key
+                        "ask-pack" -> a.missingEmojiPack(msg.text)?.split('/')?.let { (p, n) ->
+                            runCatching { a.askEmojiPackGroup(index, at, p, n) }
+                                .onSuccess { m.note = "asked the author for the emoji pack" }.onFailure(fail)
+                            m.changed()
+                        }
+                        "add-pack" -> msg.fileId?.let { id ->
+                            runCatching { a.installEmojiPack(a.groupFileBytes(index, id) ?: error("this file is gone")) }
+                                .onSuccess { m.note = if (it.added) "emoji pack installed" else "emoji pack is already installed" }.onFailure(fail)
+                            m.changed()
+                        }
                         "remind" -> reminding = msg.id
                         "voters" -> {
                             val poll = msg.poll
@@ -144,7 +154,7 @@ fun Group(m: Model, index: UInt) {
                             m.changed()
                         }
                     }
-                }, group = true, view = { viewing = msg.fileId }, picking = picked != null, marked = msg.id?.let { Picked(it, msg.mine) in picked.orEmpty() } ?: false, formatted = m.showFormatting) { keep ->
+                }, group = true, view = { viewing = msg.fileId }, picking = picked != null, marked = msg.id?.let { Picked(it, msg.mine) in picked.orEmpty() } ?: false, formatted = m.showFormatting, parse = { a.parseMarkdown(it) }, askPack = !msg.mine && msg.fileName == null && a.missingEmojiPack(msg.text) != null) { keep ->
                     val id = msg.fileId
                     if (id != null) if (keep) {
                         saving = id
@@ -175,10 +185,17 @@ fun Group(m: Model, index: UInt) {
         picked?.let { p ->
             PickBar(p.size, { dialog = "delete-here" }) { picked = null }
         }
-        if (picked == null && !g.left) FormatBar { mark ->
+        var emoji by remember { mutableStateOf(false) }
+        if (picked == null && !g.left) FormatBar(runCatching { a.emojiSprite(":smile:")?.rows }.getOrNull(), { emoji = true }) { mark ->
             updateText(mark.insert(text))
             focus.requestFocus()
         }
+        if (text.text.contains(':') && m.showFormatting) MarkdownText(text.text, parse = { a.parseMarkdown(it) })
+        if (emoji) EmojiPicker(runCatching { a.emojiChoices() }.getOrDefault(emptyList()), {
+            updateText(insertEmojiReference(text, it))
+            emoji = false
+            focus.requestFocus()
+        }) { emoji = false }
         if (picked == null) Row(Modifier.fillMaxWidth().padding(12.dp), verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             if (g.expiresIn != null) IconText("timer", span(g.expiresIn), Tc.small, Tc.lime)
             Box(

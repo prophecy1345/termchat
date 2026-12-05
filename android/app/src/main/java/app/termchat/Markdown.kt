@@ -1,19 +1,40 @@
 package app.termchat
 
 import android.widget.Toast
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.InlineTextContent
+import androidx.compose.foundation.text.appendInlineContent
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.LinkAnnotation
+import androidx.compose.ui.text.Placeholder
+import androidx.compose.ui.text.PlaceholderVerticalAlign
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextLinkStyles
 import androidx.compose.ui.text.TextRange
@@ -25,6 +46,8 @@ import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.withLink
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import app.termchat.engine.EmojiChoiceView
 import app.termchat.engine.MarkdownBlock
 import app.termchat.engine.MarkdownSpan
 import app.termchat.engine.applyMark
@@ -43,18 +66,86 @@ internal enum class Mark(val icon: String, val label: String) {
 }
 
 @Composable
-internal fun FormatBar(apply: (Mark) -> Unit) {
+internal fun FormatBar(smile: List<String>? = null, emoji: () -> Unit = {}, apply: (Mark) -> Unit) {
     Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp).horizontalScroll(rememberScrollState())) {
         Mark.entries.forEach { mark ->
             IconTap(mark.icon, mark.label, color = Tc.lime) { apply(mark) }
+        }
+        // ADR-061: the picker, drawn with the built-in smile.
+        if (smile != null) Box(Modifier.semantics { contentDescription = "Emoji" }.clickable(onClick = emoji).padding(10.dp)) {
+            EmojiGrid(smile, Modifier.size(16.dp))
+        }
+    }
+}
+
+internal fun insertEmojiReference(text: TextFieldValue, reference: String): TextFieldValue {
+    val start = text.selection.min
+    val end = text.selection.max
+    val merged = text.text.replaceRange(start, end, reference)
+    return TextFieldValue(merged, TextRange(start + reference.length))
+}
+
+@Composable
+internal fun EmojiPicker(choices: List<EmojiChoiceView>, pick: (String) -> Unit, close: () -> Unit) {
+    var query by remember { mutableStateOf(TextFieldValue("")) }
+    val shown = choices.filter {
+        query.text.isBlank() || it.name.contains(query.text, true) || (it.pack ?: "").contains(query.text, true)
+    }
+    AlertDialog(
+        onDismissRequest = close,
+        confirmButton = { Flat("Close", color = Tc.dim) { close() } },
+        containerColor = Tc.surface,
+        title = { Text("Emoji", style = Tc.name) },
+        text = {
+            Column(Modifier.fillMaxWidth().heightIn(max = 430.dp).verticalScroll(rememberScrollState())) {
+                Field(query, { query = it }, "Search", Modifier.fillMaxWidth())
+                for (row in shown.chunked(5)) {
+                    Row(Modifier.fillMaxWidth().padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        for (choice in row) {
+                            Box(
+                                Modifier.size(42.dp).border(1.dp, if (choice.shadowed) Tc.line else Tc.surface, corner)
+                                    .clickable { pick(choice.reference) }.padding(7.dp),
+                            ) { EmojiGrid(choice.rows, Modifier.fillMaxSize()) }
+                        }
+                    }
+                }
+                if (shown.isEmpty()) Text("No matching emoji", style = Tc.small)
+            }
+        },
+    )
+}
+
+@Composable
+internal fun EmojiGrid(rows: List<String>, modifier: Modifier = Modifier) {
+    Canvas(modifier) {
+        val width = rows.firstOrNull()?.length ?: 1
+        val height = rows.size.coerceAtLeast(1)
+        val px = minOf(size.width / width, size.height / height)
+        rows.forEachIndexed { y, row ->
+            row.forEachIndexed { x, cell ->
+                if (cell != '.') {
+                    val slot = when (cell) {
+                        '1' -> 9
+                        '2' -> 0
+                        '3' -> 13
+                        '4' -> 14
+                        else -> return@forEachIndexed
+                    }
+                    drawRect(
+                        Tc.slots.getOrNull(slot) ?: Tc.text,
+                        Offset(x * px, y * px),
+                        Size(px, px),
+                    )
+                }
+            }
         }
     }
 }
 
 /** Only the Rust engine interprets source text. Link clicks always copy plain text. */
 @Composable
-internal fun MarkdownText(text: String, quote: Boolean = false, links: Boolean = true) {
-    val blocks = remember(text) { parseMarkdown(text) }
+internal fun MarkdownText(text: String, quote: Boolean = false, links: Boolean = true, parse: (String) -> List<MarkdownBlock>? = { parseMarkdown(it) }) {
+    val blocks = remember(text) { parse(text) }
     val normal = if (quote) Tc.mono.copy(color = Tc.dim) else Tc.mono
     if (blocks == null) {
         Text(if (quote) text.lineSequence().first() else text, style = normal)
@@ -82,10 +173,26 @@ internal fun MarkdownText(text: String, quote: Boolean = false, links: Boolean =
                     is MarkdownBlock.Numbered -> "${block.number}. " to block.spans
                     is MarkdownBlock.Code -> error("code blocks handled above")
                 }
-                Text(buildAnnotatedString {
+                val inline = mutableMapOf<String, InlineTextContent>()
+                val annotated = buildAnnotatedString {
                     withStyle(SpanStyle(color = dim)) { append(prefix) }
-                    spans.forEach { span ->
+                    spans.forEachIndexed { n, span ->
                         when (span) {
+                            is MarkdownSpan.Emoji -> {
+                                if (span.rows.isNotEmpty()) {
+                                    val id = "emoji$n"
+                                    appendInlineContent(id, span.reference)
+                                    val w = (span.rows.firstOrNull()?.length ?: 1) * 1.5f
+                                    val h = span.rows.size.coerceAtLeast(1) * 1.5f
+                                    inline[id] = InlineTextContent(
+                                        Placeholder(w.sp, h.sp, PlaceholderVerticalAlign.TextCenter),
+                                    ) {
+                                        EmojiGrid(span.rows)
+                                    }
+                                } else {
+                                    append(span.reference)
+                                }
+                            }
                             is MarkdownSpan.Plain -> append(span.text)
                             is MarkdownSpan.Bold -> withStyle(SpanStyle(fontWeight = FontWeight.Bold)) { append(span.text) }
                             is MarkdownSpan.Italic -> withStyle(SpanStyle(fontStyle = FontStyle.Italic)) { append(span.text) }
@@ -108,7 +215,8 @@ internal fun MarkdownText(text: String, quote: Boolean = false, links: Boolean =
                         }
                     }
                     if (length == 0) append(" ")
-                }, style = normal)
+                }
+                Text(annotated, style = normal, inlineContent = inline)
             }
         }
     }

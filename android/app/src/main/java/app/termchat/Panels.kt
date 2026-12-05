@@ -32,6 +32,7 @@ import androidx.compose.ui.unit.dp
 import app.termchat.engine.AiPreset
 import app.termchat.engine.backupId
 import app.termchat.engine.changelog
+import app.termchat.engine.Place
 import com.google.zxing.BarcodeFormat
 import com.google.zxing.qrcode.QRCodeWriter
 import com.journeyapps.barcodescanner.ScanContract
@@ -281,6 +282,27 @@ fun Settings(m: Model, firstTab: Int = 0) = Panel(m, "Settings") {
     }
 
     val allow = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { ok -> m.notifyOn(ok) }
+    var savePack by remember { mutableStateOf<ByteArray?>(null) }
+    val savePackTo = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/plain")) { uri ->
+        val bytes = savePack
+        savePack = null
+        if (uri != null && bytes != null) {
+            result = runCatching { context.contentResolver.openOutputStream(uri, "wt")!!.use { it.write(bytes) } }
+                .fold({ "emoji pack saved" }, { it.message ?: "$it" })
+        }
+    }
+    val addPack = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        uri ?: return@rememberLauncherForActivityResult
+        m.slow({
+            context.contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: throw java.io.IOException("cannot read pack")
+        }) { r ->
+            result = r.fold(
+                { bytes -> runCatching { a.installEmojiPack(bytes) }.fold({ if (it.added) "emoji pack installed" else "emoji pack is already installed" }, { it.message ?: "$it" }) },
+                { it.message ?: "$it" },
+            )
+            m.changed()
+        }
+    }
     val activity = LocalContext.current as android.app.Activity
     val startPush = {
         UnifiedPush.tryUseCurrentOrDefaultDistributor(activity) { ok ->
@@ -294,7 +316,7 @@ fun Settings(m: Model, firstTab: Int = 0) = Panel(m, "Settings") {
     // Tabs: the page grew too long to scroll (owner, 2026-11-28).
     var tab by rememberSaveable(firstTab) { mutableIntStateOf(firstTab) }
     // Two rows of two: four tabs in a row do not fit a phone in monospace.
-    listOf("Appearance", "Notifications", "Security", "About", "AI").withIndex().chunked(2).forEach { pair ->
+    listOf("Appearance", "Notifications", "Security", "About", "AI", "Emoji").withIndex().chunked(2).forEach { pair ->
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             pair.forEach { (i, name) ->
                 val on = i == tab
@@ -410,6 +432,57 @@ fun Settings(m: Model, firstTab: Int = 0) = Panel(m, "Settings") {
     if (tab == 3) {
     MenuRow("What's new") { m.screen = Screen.News }
     MenuRow("termchat.app ${app.termchat.engine.version()}", "Your fingerprint ${a.fingerprint()}") {}
+    }
+    if (tab == 5) {
+    Text("Packs travel as encrypted documents and install only after you choose Add pack.", style = Tc.small)
+    Flat("Add pack") { addPack.launch(arrayOf("*/*")) }
+    val packs = runCatching { a.emojiPacks() }.getOrDefault(emptyList())
+    var packAction by remember { mutableStateOf<app.termchat.engine.EmojiPackView?>(null) }
+    var forwardHash by remember { mutableStateOf<String?>(null) }
+    for (pack in packs) {
+        MenuRow(
+            "${pack.name} ${if (pack.valid) "" else "— invalid"}",
+            "${pack.author} · version ${pack.version} · ${pack.sprites} sprites · ${pack.shortHash}",
+        ) { packAction = pack }
+    }
+    packAction?.let { pack ->
+        AlertDialog(onDismissRequest = { packAction = null }, containerColor = Tc.surface, confirmButton = {}, text = {
+            Column {
+                Flat("Forward", enabled = pack.valid) {
+                    forwardHash = pack.hash
+                    packAction = null
+                }
+                Flat("Save", enabled = pack.valid) {
+                    runCatching { a.emojiPackFile(pack.hash) }
+                        .onSuccess { savePack = it.data; savePackTo.launch(it.name) }
+                        .onFailure { result = it.message ?: "$it" }
+                    packAction = null
+                }
+                Flat("Delete", color = Tc.danger) {
+                    runCatching { a.deleteEmojiPack(pack.hash) }.onSuccess { result = "emoji pack deleted" }.onFailure { result = it.message ?: "$it" }
+                    packAction = null
+                    m.changed()
+                }
+                Flat("Close", color = Tc.dim) { packAction = null }
+            }
+        })
+    }
+    forwardHash?.let { hash ->
+        AlertDialog(onDismissRequest = { forwardHash = null }, containerColor = Tc.surface, confirmButton = {}, text = {
+            Column {
+                Text("Forward emoji pack", style = Tc.name)
+                for (c in a.contacts().filter { !it.ai }) Flat(c.name) {
+                    runCatching { a.forwardEmojiPack(hash, Place.Chat(c.index)) }.onSuccess { result = "emoji pack forwarded" }.onFailure { result = it.message ?: "$it" }
+                    forwardHash = null
+                }
+                for (g in a.groups()) Flat("# ${g.name}") {
+                    runCatching { a.forwardEmojiPack(hash, Place.Group(g.index)) }.onSuccess { result = "emoji pack forwarded" }.onFailure { result = it.message ?: "$it" }
+                    forwardHash = null
+                }
+                Flat("Close", color = Tc.dim) { forwardHash = null }
+            }
+        })
+    }
     }
     if (tab == 4) {
     Text("AI is not a person. Everything sent there goes to the provider, without termchat end-to-end encryption.", style = Tc.small.copy(color = Tc.warn))

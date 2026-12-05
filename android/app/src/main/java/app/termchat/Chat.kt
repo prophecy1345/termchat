@@ -47,6 +47,7 @@ import app.termchat.engine.AiFilePreviewView
 import app.termchat.engine.ContactView
 import app.termchat.engine.age
 import app.termchat.engine.maxGroupDocumentBytes
+import app.termchat.engine.MarkdownBlock
 import app.termchat.engine.MessageKey
 import app.termchat.engine.MessageView
 import app.termchat.engine.Picked
@@ -55,6 +56,7 @@ import app.termchat.engine.ForwardData
 import app.termchat.engine.maxDocumentBytes
 import app.termchat.engine.reactions
 import app.termchat.engine.sizeText
+import app.termchat.engine.parseMarkdown
 
 /** ADR-043: the largest document, as in the Rust core; a group takes less. */
 private val MAX_FILE = maxDocumentBytes().toInt()
@@ -315,6 +317,18 @@ fun Chat(m: Model, index: UInt, ask: String? = null) {
                         "delete" -> unsend = key
                         "copy" -> copySensitive(context, msg.text)
                         "forward" -> forwarding = key
+                        "ask-pack" -> a.missingEmojiPack(msg.text)?.split('/')?.let { (p, n) ->
+                            runCatching { a.askEmojiPack(index, p, n) }
+                                .onSuccess { m.note = "asked for the emoji pack" }
+                                .onFailure { m.note = it.message ?: "$it" }
+                            m.changed()
+                        }
+                        "add-pack" -> msg.fileId?.let { id ->
+                            runCatching { a.installEmojiPack(a.fileBytes(index, c.fingerprint, id) ?: error("this file is gone")) }
+                                .onSuccess { m.note = if (it.added) "emoji pack installed" else "emoji pack is already installed" }
+                                .onFailure { m.note = it.message ?: "$it" }
+                            m.changed()
+                        }
                         "remind" -> reminding = msg.id
                         "pick" -> msg.id?.let { id ->
                             val p = Picked(id, msg.mine)
@@ -336,7 +350,7 @@ fun Chat(m: Model, index: UInt, ask: String? = null) {
                     m.changed()
                 }
                 val marked = msg.id?.let { Picked(it, msg.mine) in picked.orEmpty() } ?: false
-                Bubble(msg, c.rich, act, download = download, view = { viewing = msg.fileId }, star = if (c.notes) ({ runCatching { a.toggleStar(at) }.onFailure { m.note = it.message ?: "$it" }; m.changed() }) else null, picking = picked != null, marked = marked, formatted = m.showFormatting && query == null, answer = { line -> runCatching { a.send(index, line) }.onFailure { m.note = it.message ?: "$it" }; m.changed() }, secret = { code, value -> runCatching { a.sendSecret(index, code, value) }.onFailure { m.note = it.message ?: "$it" }; m.changed() }) { keep ->
+                Bubble(msg, c.rich, act, download = download, view = { viewing = msg.fileId }, star = if (c.notes) ({ runCatching { a.toggleStar(at) }.onFailure { m.note = it.message ?: "$it" }; m.changed() }) else null, picking = picked != null, marked = marked, formatted = m.showFormatting && query == null, parse = { a.parseMarkdown(it) }, askPack = !msg.mine && msg.fileName == null && a.missingEmojiPack(msg.text) != null, answer = { line -> runCatching { a.send(index, line) }.onFailure { m.note = it.message ?: "$it" }; m.changed() }, secret = { code, value -> runCatching { a.sendSecret(index, code, value) }.onFailure { m.note = it.message ?: "$it" }; m.changed() }) { keep ->
                     val id = msg.fileId
                     if (id != null) if (keep) {
                         saving = id
@@ -421,10 +435,17 @@ fun Chat(m: Model, index: UInt, ask: String? = null) {
             PickBar(p.size, { dialog = "delete-here" }) { picked = null }
         }
         val closed = c.left || c.blocked || c.needsInvite
-        if (picked == null && !closed) FormatBar { mark ->
+        var emoji by remember { mutableStateOf(false) }
+        if (picked == null && !closed) FormatBar(runCatching { a.emojiSprite(":smile:")?.rows }.getOrNull(), { emoji = true }) { mark ->
             updateText(mark.insert(text))
             focus.requestFocus()
         }
+        if (text.text.contains(':') && m.showFormatting) MarkdownText(text.text, parse = { a.parseMarkdown(it) })
+        if (emoji) EmojiPicker(runCatching { a.emojiChoices() }.getOrDefault(emptyList()), {
+            updateText(insertEmojiReference(text, it))
+            emoji = false
+            focus.requestFocus()
+        }) { emoji = false }
         if (picked == null) Row(Modifier.fillMaxWidth().padding(12.dp), verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             // The fading envelope cycles the disappearing timer, like Ctrl+T.
             Column(
@@ -666,7 +687,7 @@ private fun Header(m: Model, c: ContactView, ask: (String) -> Unit) {
 }
 
 @Composable
-internal fun Bubble(msg: MessageView, rich: Boolean, act: (String) -> Unit, group: Boolean = false, download: () -> Unit = {}, view: () -> Unit = {}, star: (() -> Unit)? = null, picking: Boolean = false, marked: Boolean = false, formatted: Boolean, answer: (String) -> Unit = {}, secret: (code: String, value: String) -> Unit = { _, _ -> }, file: (save: Boolean) -> Unit) {
+internal fun Bubble(msg: MessageView, rich: Boolean, act: (String) -> Unit, group: Boolean = false, download: () -> Unit = {}, view: () -> Unit = {}, star: (() -> Unit)? = null, picking: Boolean = false, marked: Boolean = false, formatted: Boolean, parse: (String) -> List<MarkdownBlock>? = { parseMarkdown(it) }, askPack: Boolean = false, answer: (String) -> Unit = {}, secret: (code: String, value: String) -> Unit = { _, _ -> }, file: (save: Boolean) -> Unit) {
     if (msg.system) {
         Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
             val box = Modifier.border(1.dp, Tc.line, corner).padding(horizontal = 12.dp, vertical = 6.dp)
@@ -705,7 +726,7 @@ internal fun Bubble(msg: MessageView, rich: Boolean, act: (String) -> Unit, grou
                     if (formatted && msg.quoteMarkdown) {
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             PixelIcon("reply", Tc.dim)
-                            MarkdownText(it, quote = true, links = !picking)
+                            MarkdownText(it, quote = true, links = !picking, parse = parse)
                         }
                     } else {
                         IconText("reply", it.lineSequence().first(), gone, Tc.dim)
@@ -717,7 +738,7 @@ internal fun Bubble(msg: MessageView, rich: Boolean, act: (String) -> Unit, grou
                         PixelIcon("document", Tc.lime, 14.dp)
                         Text(msg.text, style = Tc.mono)
                     }
-                    formatted && msg.poll == null -> MarkdownText(msg.text, links = !picking)
+                    formatted && msg.poll == null -> MarkdownText(msg.text, links = !picking, parse = parse)
                     else -> Text(msg.text, style = Tc.mono)
                 }
                 msg.poll?.let { PollChoices(it, msg.mine, picking, act) }
@@ -746,6 +767,7 @@ internal fun Bubble(msg: MessageView, rich: Boolean, act: (String) -> Unit, grou
                 star?.let { go -> if (msg.mine && !msg.deleted) DropdownMenuItem({ Text(if (msg.myReaction != null) "Unstar" else "Star", style = Tc.mono) }, { menu = false; go() }) }
                 if (msg.fileName == null) item("Copy", "copy")
                 if (msg.forwardable) item("Forward", "forward")
+                if (askPack) item("Ask for pack", "ask-pack")
                 if (msg.remindable && msg.id != null) item("Remind me", "remind")
                 if (rich && msg.pointable && msg.mine) {
                     if (msg.poll == null) item("Edit", "edit")
@@ -758,6 +780,7 @@ internal fun Bubble(msg: MessageView, rich: Boolean, act: (String) -> Unit, grou
             Row(Modifier.padding(top = 6.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 // ADR-044: decoded only on this tap, by the Rust engine.
                 if (msg.filePicture) Flat("View", color = Tc.lime) { view() }
+                if (msg.fileName?.endsWith(".emoji.txt") == true) Flat("Add pack", color = Tc.lime) { act("add-pack") }
                 Flat("Save", color = Tc.lime) { file(true) }
                 Flat("Discard", color = Tc.dim) { file(false) }
             }
