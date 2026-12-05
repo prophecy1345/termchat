@@ -7,6 +7,7 @@ import android.net.Uri
 import android.os.Handler
 import android.os.Looper
 import android.provider.DocumentsContract
+import android.util.Base64
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -14,6 +15,7 @@ import androidx.compose.runtime.setValue
 import app.termchat.engine.Account
 import app.termchat.engine.Event
 import app.termchat.engine.Listener
+import app.termchat.engine.backupId
 import java.io.File
 import kotlin.concurrent.thread
 
@@ -333,10 +335,29 @@ class Model(private val context: Context) : Listener {
     // from here. Kept beside the state, plain, like the engine's own list.
     private val safList get() = File(dir, "backups-saf")
 
-    fun rememberBackup(uri: Uri) {
+    /** `id uri` per line: [id] is the backup's own (`backupId`), so a wipe
+     *  erases only that copy, never what replaced it at the same URI. */
+    fun rememberBackup(uri: Uri, id: ByteArray?) {
+        val line = id?.let { b64(it) + " " + uri } ?: uri.toString()
         val known = safList.takeIf { it.exists() }?.readLines().orEmpty()
-        if (uri.toString() !in known) safList.appendText(uri.toString() + "\n")
+        if (line !in known) safList.appendText(line + "\n")
     }
+
+    private fun b64(b: ByteArray) = Base64.encodeToString(b, Base64.NO_WRAP)
+
+    /** The id of the document at [uri], from its first bytes: the header is enough. */
+    private fun idAt(uri: Uri): ByteArray? = runCatching {
+        context.contentResolver.openInputStream(uri)?.use { s ->
+            val head = ByteArray(4096)
+            var n = 0
+            while (n < head.size) {
+                val r = s.read(head, n, head.size - n)
+                if (r < 0) break
+                n += r
+            }
+            backupId(head.copyOf(n))
+        }
+    }.getOrNull()
 
     fun eraseBackup(uri: Uri) {
         runCatching { DocumentsContract.deleteDocument(context.contentResolver, uri) }
@@ -345,7 +366,12 @@ class Model(private val context: Context) : Listener {
     private fun eraseBackups() {
         val list = safList.takeIf { it.exists() } ?: return
         for (line in list.readLines()) {
-            runCatching { DocumentsContract.deleteDocument(context.contentResolver, Uri.parse(line)) }
+            val parts = line.split(' ', limit = 2)
+            val uri = Uri.parse(parts.last())
+            // Only the copy we wrote (Codex review 2026-12-05, 1). A line from
+            // before 0.56 has no id and goes as it did then.
+            val ours = parts.size == 1 || idAt(uri)?.let { b64(it) } == parts[0]
+            if (ours) runCatching { DocumentsContract.deleteDocument(context.contentResolver, uri) }
         }
         // Overwritten first, like the engine's own files.
         list.writeBytes(ByteArray(list.length().toInt()))

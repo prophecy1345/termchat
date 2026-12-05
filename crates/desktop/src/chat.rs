@@ -2787,7 +2787,7 @@ mod tests {
         chat.dialog = None;
         let ai = chat
             .engine
-            .configure_ai("http://127.0.0.1:11434/v1", "test-model")
+            .add_ai("http://127.0.0.1:11434/v1", "test-model")
             .unwrap();
         let ai_key = chat.engine.data.contacts[ai].key;
         chat.select(ai_key);

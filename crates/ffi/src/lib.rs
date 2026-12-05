@@ -751,7 +751,11 @@ impl Account {
                     }
                     ticks = ticks.wrapping_add(1);
                     if ticks.is_multiple_of(5) {
+                        // An AI answer in the open chat raises no event, yet
+                        // the chat changed (Codex review 2026-12-05, 5).
+                        let finished = e.ai_finished;
                         e.tick();
+                        changed |= e.ai_finished != finished;
                     }
                     let happened = std::mem::take(&mut e.happened);
                     let events: Vec<Event> = happened.into_iter().map(|h| event(&e, h)).collect();
@@ -2151,10 +2155,23 @@ impl Account {
         self.with(index, |e, i| e.report(i, text))
     }
 
+    /// Writes a temporary file the app then copies where the user chose:
+    /// the backup counts as made only once `backup_saved` says it got there
+    /// (Codex review 2026-12-05, 8).
     pub fn backup(&self, path: String, password: String, duress: Option<String>) -> Result<()> {
-        Ok(self
-            .lock()
-            .backup(Path::new(&path), &password, duress.as_deref())?)
+        let mut e = self.lock();
+        let before = e.data.backed_up;
+        let written = e.backup(Path::new(&path), &password, duress.as_deref());
+        e.data.backed_up = before;
+        e.persist();
+        Ok(written?)
+    }
+
+    /// The copy of `backup` reached the place the user picked.
+    pub fn backup_saved(&self) {
+        let mut e = self.lock();
+        e.data.backed_up = true;
+        e.persist();
     }
 
     pub fn change_password(&self, current: String, new: String) -> Result<()> {

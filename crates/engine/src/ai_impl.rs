@@ -39,6 +39,16 @@ impl AiCancel {
     }
 }
 
+/// A request must not outlive the unlocked engine: locking ends it (Codex
+/// review 2026-12-05, 4).
+impl Drop for Engine {
+    fn drop(&mut self) {
+        for cancel in self.ai_cancel.values() {
+            cancel.cancel();
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AiFilePreview {
     pub token: u64,
@@ -85,10 +95,6 @@ impl Engine {
             .collect()
     }
 
-    pub fn ai(&self) -> Option<usize> {
-        self.ai_contacts().first().map(|(i, _)| *i)
-    }
-
     pub fn ai_settings_at(&self, index: usize) -> Option<AiSettings> {
         let at = self.ai_config_index(index)?;
         self.data.ai_contacts.get(at).map(|c| AiSettings {
@@ -97,10 +103,6 @@ impl Engine {
             model: c.model.clone(),
             key_stored: c.key.is_some(),
         })
-    }
-
-    pub fn ai_settings(&self) -> Option<AiSettings> {
-        self.ai().and_then(|i| self.ai_settings_at(i))
     }
 
     pub fn preset_url(preset: Preset) -> &'static str {
@@ -153,14 +155,25 @@ impl Engine {
         let (endpoint, model) = Self::validate_ai_input(base_url, model)?;
         let at = self.ai_config_index(index).ok_or("no such AI contact")?;
         let config = &mut self.data.ai_contacts[at];
+        let moved = config.base_url != endpoint.base;
         config.base_url = endpoint.base;
         config.model = model;
+        // ADR-059 amendment 2: a file is confirmed for one host; at another
+        // address it waits for a new confirmation (Codex review 2026-12-05, 3).
+        if moved {
+            let key = self.data.contacts[index].key;
+            self.ai_pending.retain(|_, (k, _)| *k != key);
+            for m in &mut self.data.contacts[index].messages {
+                if m.mine && m.file.is_some() && m.status == Status::Queued {
+                    m.status = Status::Failed("the AI address changed; attach it again".into());
+                    if let Some(id) = m.id {
+                        self.ai_payloads.remove(&id);
+                    }
+                }
+            }
+        }
         self.persist();
         Ok(())
-    }
-
-    pub fn configure_ai(&mut self, base_url: &str, model: &str) -> Result<usize, String> {
-        self.add_ai(base_url, model)
     }
 
     pub fn set_ai_enabled_at(&mut self, index: usize, enabled: bool) -> Result<(), String> {
@@ -183,11 +196,6 @@ impl Engine {
         Ok(())
     }
 
-    pub fn set_ai_enabled(&mut self, enabled: bool) -> Result<(), String> {
-        let index = self.ai().ok_or("AI is not configured")?;
-        self.set_ai_enabled_at(index, enabled)
-    }
-
     pub fn replace_ai_key_at(&mut self, index: usize, mut key: String) -> Result<(), String> {
         if key.trim().is_empty() {
             key.zeroize();
@@ -201,21 +209,11 @@ impl Engine {
         Ok(())
     }
 
-    pub fn replace_ai_key(&mut self, key: String) -> Result<(), String> {
-        let index = self.ai().ok_or("AI is not configured")?;
-        self.replace_ai_key_at(index, key)
-    }
-
     pub fn remove_ai_key_at(&mut self, index: usize) -> Result<(), String> {
         let at = self.ai_config_index(index).ok_or("no such AI contact")?;
         self.data.ai_contacts[at].key = None;
         self.persist();
         Ok(())
-    }
-
-    pub fn remove_ai_key(&mut self) -> Result<(), String> {
-        let index = self.ai().ok_or("AI is not configured")?;
-        self.remove_ai_key_at(index)
     }
 
     pub fn clear_ai_memory_at(&mut self, index: usize) -> Result<(), String> {
@@ -227,16 +225,20 @@ impl Engine {
             .map(|c| c.key)
             .ok_or("no such AI contact")?;
         self.cancel_ai_key(&key, "cancelled");
+        // What waits behind the cutoff does not go after it either (Codex
+        // review 2026-12-05, 4).
+        self.ai_pending.retain(|_, (k, _)| *k != key);
         for m in &mut self.data.contacts[index].messages {
             m.ai_before_clear = true;
+            if m.mine && m.status == Status::Queued {
+                m.status = Status::Failed("cancelled".into());
+                if let Some(id) = m.id {
+                    self.ai_payloads.remove(&id);
+                }
+            }
         }
         self.persist();
         Ok(())
-    }
-
-    pub fn clear_ai_memory(&mut self) -> Result<(), String> {
-        let index = self.ai().ok_or("no AI contact")?;
-        self.clear_ai_memory_at(index)
     }
 
     pub fn delete_ai_at(&mut self, index: usize) -> Result<(), String> {
@@ -262,12 +264,6 @@ impl Engine {
         self.data.contacts.remove(index);
         self.persist();
         Ok(())
-    }
-
-    pub fn delete_ai(&mut self) {
-        if let Some(index) = self.ai() {
-            let _ = self.delete_ai_at(index);
-        }
     }
 
     fn next_ai_generation(&mut self, key: Ed25519Key) -> u64 {
@@ -299,10 +295,6 @@ impl Engine {
             .contacts
             .get(index)
             .is_some_and(|c| self.ai_in_flight.contains_key(&c.key))
-    }
-
-    pub fn ai_in_flight(&self) -> bool {
-        !self.ai_in_flight.is_empty()
     }
 
     fn ai_file_busy(&self, key: &Ed25519Key) -> bool {
@@ -585,6 +577,7 @@ impl Engine {
                 continue;
             };
             self.ai_cancel.remove(&key);
+            self.ai_finished = self.ai_finished.wrapping_add(1);
             self.drop_ai_payload(id);
             let Some(i) = self.ai_index_by_key(&key) else {
                 continue;
@@ -599,16 +592,28 @@ impl Engine {
                         self.data.contacts[i].messages[row].status = Status::Sent;
                     }
                     let unread = self.open != Some(key);
+                    // Before any question queued meanwhile, so memory pairs
+                    // the answer with its own question (Codex review
+                    // 2026-12-05, 6).
+                    let messages = &mut self.data.contacts[i].messages;
+                    let mut at = row
+                        .and_then(|r| {
+                            let later = messages.iter().skip(r + 1).position(|m| m.mine);
+                            later.map(|p| r + 1 + p)
+                        })
+                        .unwrap_or(messages.len());
+                    let first = at;
                     for text in parts {
                         let mut answer = Msg::default();
                         answer.mine = false;
                         answer.text = text;
                         answer.at = now();
                         answer.status = Status::Received;
-                        self.data.contacts[i].messages.push(answer);
-                        if unread {
-                            self.data.contacts[i].unread += 1;
-                        }
+                        messages.insert(at, answer);
+                        at += 1;
+                    }
+                    if unread {
+                        self.data.contacts[i].unread += at - first;
                     }
                     if unread {
                         self.happened.push(Happened::Alert {
@@ -807,6 +812,111 @@ mod tests {
             e.data.ai_contacts[at].key.as_ref().map(AiKey::as_str),
             Some("provider-secret")
         );
+        cleanup(dir);
+    }
+
+    /// An AI contact that sends nothing, so a test drives every step itself.
+    fn idle_ai(e: &mut Engine) -> (usize, Ed25519Key) {
+        let index = e.add_ai("http://127.0.0.1:11434/v1", "m").unwrap();
+        let key = e.data.contacts[index].key;
+        for c in &mut e.data.ai_contacts {
+            c.enabled = false;
+        }
+        (index, key)
+    }
+
+    fn mine(text: &str, id: u64, status: Status) -> Msg {
+        let mut m = Msg::default();
+        m.mine = true;
+        m.text = text.into();
+        m.id = Some(id);
+        m.status = status;
+        m
+    }
+
+    /// Codex review 2026-12-05, 6.
+    #[tokio::test]
+    async fn an_answer_stays_with_its_question_when_another_waits() {
+        let (mut e, dir) = offline("ai-pair");
+        let (i, key) = idle_ai(&mut e);
+        e.data.contacts[i]
+            .messages
+            .push(mine("A", 1, Status::Sending(0)));
+        e.data.contacts[i]
+            .messages
+            .push(mine("B", 2, Status::Queued));
+        e.ai_in_flight.insert(key, 1);
+        let generation = e.next_ai_generation(key);
+        e.ai_results_tx
+            .send((key, generation, Ok(vec!["answer A".into()])))
+            .unwrap();
+        e.finish_ai();
+        let messages = &e.data.contacts[i].messages;
+        let texts: Vec<&str> = messages.iter().map(|m| m.text.as_str()).collect();
+        assert_eq!(texts, ["A", "answer A", "B"]);
+        assert_eq!(
+            crate::ai::memory_messages(messages),
+            [(true, "A".to_string()), (false, "answer A".to_string())]
+        );
+        assert_eq!(e.ai_finished, 1);
+        cleanup(dir);
+    }
+
+    /// Codex review 2026-12-05, 4.
+    #[tokio::test]
+    async fn clearing_memory_stops_what_waits() {
+        let (mut e, dir) = offline("ai-clear-queue");
+        let (i, _) = idle_ai(&mut e);
+        e.data.contacts[i]
+            .messages
+            .push(mine("before", 1, Status::Queued));
+        e.clear_ai_memory_at(i).unwrap();
+        assert!(matches!(
+            e.data.contacts[i].messages[0].status,
+            Status::Failed(_)
+        ));
+        cleanup(dir);
+    }
+
+    /// Codex review 2026-12-05, 3: a file confirmed for one host does not go
+    /// to another; a new model alone keeps it.
+    #[tokio::test]
+    async fn a_new_address_drops_a_confirmed_file() {
+        let (mut e, dir) = offline("ai-moved");
+        let (i, _) = idle_ai(&mut e);
+        let mut m = mine("look", 7, Status::Queued);
+        m.file = Some(FileMsg::default());
+        e.data.contacts[i].messages.push(m);
+        let payload = || AiPayload {
+            name: "a.txt".into(),
+            size: 1,
+            text: Some(Zeroizing::new("x".into())),
+            image: None,
+        };
+        e.ai_payloads.insert(7, payload());
+        e.edit_ai(i, "http://127.0.0.1:11434/v1", "other").unwrap();
+        assert_eq!(e.data.contacts[i].messages[0].status, Status::Queued);
+        e.edit_ai(i, "http://localhost:11434/v1", "other").unwrap();
+        assert!(matches!(
+            e.data.contacts[i].messages[0].status,
+            Status::Failed(_)
+        ));
+        assert!(e.ai_payloads.is_empty());
+        cleanup(dir);
+    }
+
+    /// Codex review 2026-12-05, 7: an edit in an AI chat queues nothing.
+    #[tokio::test]
+    async fn an_ai_edit_leaves_no_outbox() {
+        let (mut e, dir) = offline("ai-edit-outbox");
+        let (i, _) = idle_ai(&mut e);
+        e.data.contacts[i]
+            .messages
+            .push(mine("old", 3, Status::Sent));
+        e.edit_message(i, 0, "new").unwrap();
+        e.react(i, 0, Some(0)).unwrap();
+        assert_eq!(e.data.contacts[i].messages[0].text, "new");
+        assert!(e.data.contacts[i].outbox.is_empty());
         cleanup(dir);
     }
 

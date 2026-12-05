@@ -371,6 +371,8 @@ pub struct Engine {
     ai_generations: BTreeMap<Ed25519Key, u64>,
     ai_pending: BTreeMap<u64, (Ed25519Key, ai_impl::AiPayload)>,
     ai_payloads: BTreeMap<u64, ai_impl::AiPayload>,
+    /// AI requests finished, for apps that redraw only on a change.
+    pub ai_finished: u64,
 }
 
 /// One connection: whose it is (one of our identities, for its invite
@@ -951,14 +953,20 @@ impl Engine {
             ai_generations: BTreeMap::new(),
             ai_pending: BTreeMap::new(),
             ai_payloads: BTreeMap::new(),
+            ai_finished: 0,
         });
         // ADR-030: states from before it held members like peers.
         let peers: BTreeSet<Ed25519Key> = engine.data.contacts.iter().map(|c| c.key).collect();
         for slot in 0..engine.cores.len() {
             engine.core_at(slot).mark_members(|k| peers.contains(k));
         }
+        let mut ai_outbox = false;
         for c in &mut engine.data.contacts {
             if c.ai {
+                // Edits to an AI chat never go anywhere: their text must not
+                // linger (Codex review 2026-12-05, 7).
+                ai_outbox |= !c.outbox.is_empty();
+                c.outbox.clear();
                 for m in &mut c.messages {
                     if m.mine && m.file.is_some() && m.status == Status::Queued {
                         m.status = Status::Failed("attachment is gone after restart".into());
@@ -969,7 +977,7 @@ impl Engine {
         engine.drop_unproven_devices();
         engine.ensure_notes();
         // ADR-051 amendment 1, addition: late answers kept before it.
-        if engine.data.redact_secrets() {
+        if engine.data.redact_secrets() | ai_outbox {
             engine.persist();
         }
         engine.start_links(true)?;
@@ -3550,7 +3558,8 @@ impl Engine {
             return Err("only your own messages can be changed".into());
         }
         let c = &mut self.data.contacts[i];
-        if c.messages[m].status != Status::Queued {
+        // An AI provider gets no edits; the message keeps the new text.
+        if c.messages[m].status != Status::Queued && !c.ai {
             c.outbox.push(body);
         }
         Ok(())
@@ -3648,7 +3657,9 @@ impl Engine {
         let target = self.target(i, m)?;
         let c = &mut self.data.contacts[i];
         c.messages[m].my_reaction = reaction;
-        c.outbox.push(Body::React { target, reaction });
+        if !c.ai {
+            c.outbox.push(Body::React { target, reaction });
+        }
         self.persist();
         self.deliver(i);
         Ok(())

@@ -126,6 +126,7 @@ fun Start(m: Model) {
             Field(restorePassword, { restorePassword = it }, "Backup password", Modifier.fillMaxWidth(), secret = true)
             Flat(if (m.busy) "…" else "Restore backup", enabled = !m.busy && restorePassword.isNotEmpty()) {
                 val pw = restorePassword
+                var restoredId: ByteArray? = null
                 m.slow({
                     val tmp = File(context.cacheDir, "restore")
                     try {
@@ -134,6 +135,7 @@ fun Start(m: Model) {
                         val bytes = input.use { it.readBytes() }
                         tmp.writeBytes(bytes)
                         val opened = backupId(bytes)
+                        restoredId = opened
                         val restored = restore(m.dir, tmp.absolutePath, pw, m)
                         if (restored == null) {
                             val again = context.contentResolver.openInputStream(uri)?.use { backupId(it.readBytes()) }
@@ -151,7 +153,7 @@ fun Start(m: Model) {
                         if (a == null) {
                             m.wiped("")
                         } else {
-                            m.rememberBackup(uri)
+                            m.rememberBackup(uri, restoredId)
                             m.opened(a)
                         }
                     }.onFailure { error = it.message ?: "$it" }
