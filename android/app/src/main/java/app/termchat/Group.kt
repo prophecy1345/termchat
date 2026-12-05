@@ -192,6 +192,7 @@ fun Group(m: Model, index: UInt) {
                 {
                     EmojiPicker(runCatching { a.emojiChoices() }.getOrDefault(emptyList())) {
                         updateText(insertEmojiReference(text, it))
+                        emoji = false
                         focus.requestFocus()
                     }
                 }
@@ -202,7 +203,6 @@ fun Group(m: Model, index: UInt) {
             updateText(mark.insert(text))
             focus.requestFocus()
         }
-        if (text.text.contains(':') && m.showFormatting) MarkdownText(text.text, parse = { a.parseMarkdown(it) })
         if (picked == null) Row(Modifier.fillMaxWidth().padding(12.dp), verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             if (g.expiresIn != null) IconText("timer", span(g.expiresIn), Tc.small, Tc.lime)
             Box(

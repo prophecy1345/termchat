@@ -220,7 +220,7 @@ internal fun MarkdownText(text: String, quote: Boolean = false, links: Boolean =
                                     inline[id] = InlineTextContent(
                                         Placeholder(w.sp, h.sp, PlaceholderVerticalAlign.TextCenter),
                                     ) {
-                                        EmojiGrid(span.rows)
+                                        EmojiGrid(span.rows, Modifier.fillMaxSize())
                                     }
                                 } else {
                                     append(span.reference)

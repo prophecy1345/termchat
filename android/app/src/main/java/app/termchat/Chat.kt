@@ -442,6 +442,7 @@ fun Chat(m: Model, index: UInt, ask: String? = null) {
                 {
                     EmojiPicker(runCatching { a.emojiChoices() }.getOrDefault(emptyList())) {
                         updateText(insertEmojiReference(text, it))
+                        emoji = false
                         focus.requestFocus()
                     }
                 }
@@ -452,7 +453,6 @@ fun Chat(m: Model, index: UInt, ask: String? = null) {
             updateText(mark.insert(text))
             focus.requestFocus()
         }
-        if (text.text.contains(':') && m.showFormatting) MarkdownText(text.text, parse = { a.parseMarkdown(it) })
         if (picked == null) Row(Modifier.fillMaxWidth().padding(12.dp), verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             // The fading envelope cycles the disappearing timer, like Ctrl+T.
             Column(
