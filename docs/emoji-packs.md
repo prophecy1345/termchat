@@ -53,11 +53,95 @@ termchat pack check garden.emoji.txt
 
 A valid file prints its metadata, canonical size and short hash. An invalid file prints the first precise reason and exits nonzero.
 
+## Make your own pack
+
+1. Create a text file whose name ends in `.emoji.txt`, for example `weather.emoji.txt`, in any plain-text editor. Save it as UTF-8.
+2. Write the four header lines, one blank line, then the sprites. This pack has four sprites and uses all four colours:
+
+```text
+termchat-emoji-pack 1
+name: weather
+author: your nickname
+version: 1
+
+[sun]
+....3....
+.3.....3.
+...333...
+..3...3..
+3.3...3.3
+..3...3..
+...333...
+.3.....3.
+....3....
+
+[cloud]
+.........
+...111...
+..1...11.
+.1......1
+1.......1
+.1111111.
+
+[drop]
+...2...
+..2.2..
+.2...2.
+2.....2
+2..1..2
+.2...2.
+..222..
+
+[hot]
+.111.
+.1.1.
+.1.1.
+.141.
+.141.
+14441
+14441
+.111.
+```
+
+3. Check it:
+
+```sh
+termchat pack check weather.emoji.txt
+```
+
+```text
+valid emoji pack
+name: weather
+version: 1
+sprites: 4
+canonical size: 354 bytes
+short hash: bdeed70c
+```
+
+A mistake is reported with its line. If one row of `cloud` has a column too few:
+
+```text
+invalid emoji pack
+reason: line 23: grid rows are 8 columns, not 9
+```
+
+4. Install it on your own device (below), then write `:weather/sun:` in a message. Send the file to friends who should see the same sprites.
+
+When you change a pack, raise `version`. A friend who adds the new file gets it beside the old one; they can delete the old one in emoji settings.
+
+Tips: draw on a grid of 9 to 11 cells, keep one cell of space around the shape, and use `2`, `3` or `4` only for one accent. `1` follows the theme's text colour, so the sprite stays readable on light and dark themes.
+
 ## Installing, sharing and deleting
 
 Packs travel only as ordinary end-to-end encrypted documents. There is no catalogue, no public pack server, no URL download and no automatic installation.
 
-To install one, press **Add pack** under a received `.emoji.txt` document, or open emoji settings, choose **Add pack** and select the file. Installing the same canonical pack again changes nothing. A different pack with the same name installs beside it; references are resolved by the pack's hash, and ambiguous choices are marked in the picker.
+To install one:
+
+- **Desktop:** click **Add pack** under a received `.emoji.txt` document. A file on disk: **Settings → Emoji → Add pack**, then pick the file.
+- **Android:** tap **Add pack** under a received `.emoji.txt` document. A file on the phone: **Settings → Emoji → Add pack**, then pick the file.
+- **Terminal:** pick the document with Shift+Up (or Ctrl+N) and press `p`. A file on disk: Ctrl+P, `s`, the emoji tab, **add pack from file**, then type the path.
+
+To write an emoji, press the smile button at the end of the formatting bar or Ctrl+J. On the desktop and Android the picker floats over that button, five sprites in a row, and the chat stays usable while it is open; type in its field on the desktop to search. In the terminal, type to search and press Enter. Installing the same canonical pack again changes nothing. A different pack with the same name installs beside it; references are resolved by the pack's hash, and ambiguous choices are marked in the picker.
 
 **Forward** sends the canonical pack file into the current chat or group. **Save** writes the canonical file where you choose. **Delete** removes only the local copy. After deletion, old messages show textual references again.
 

@@ -1293,6 +1293,26 @@ version: 1
     }
 
     #[test]
+    fn packs_in_the_docs_are_valid() {
+        for doc in [
+            include_str!("../../../docs/emoji-packs.md"),
+            include_str!("../../../docs/emoji-packs.ru.md"),
+        ] {
+            let mut found = 0;
+            for block in doc.split("```text\n").skip(1) {
+                let Some((body, _)) = block.split_once("```") else {
+                    continue;
+                };
+                if body.starts_with("termchat-emoji-pack") {
+                    assert!(check_pack(body.as_bytes()).is_ok(), "{body}");
+                    found += 1;
+                }
+            }
+            assert_eq!(found, 2);
+        }
+    }
+
+    #[test]
     fn builtins_are_fifty_valid_original_shapes() {
         assert_eq!(BUILTIN_NAMES.len(), 50);
         assert_eq!(BUILTIN_NAMES.iter().collect::<BTreeSet<_>>().len(), 50);
