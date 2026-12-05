@@ -3,6 +3,12 @@
 Shown inside termchat.app: Ctrl+P, n in the terminal, Settings → What's new in
 the desktop app.
 
+## Unreleased
+
+- Emoji picker on the desktop and Android: a tab for the built-in set and
+  one for each installed pack, named after the pack. A long name is cut to
+  eight characters with "…"; the full name shows on hover.
+
 ## 0.57.1
 
 - The emoji picker floats over the smile button, five sprites in a row

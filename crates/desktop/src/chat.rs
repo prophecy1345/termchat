@@ -195,8 +195,9 @@ pub struct Chat {
     pub(crate) linking: bool,
     /// Searching the open chat's history, on this device only: the query.
     search: Option<String>,
-    /// ADR-061: the emoji picker floating over its button: the search text.
-    emoji: Option<String>,
+    /// ADR-061: the emoji picker floating over its button: the search
+    /// text and the tab (0 built-in, then one per pack).
+    emoji: Option<(String, usize)>,
     /// Folded list sections: archived, contacts, groups.
     folded: [bool; 3],
     focus_search: bool,
@@ -1486,11 +1487,21 @@ impl Chat {
     fn emoji_picker(&mut self, ctx: &egui::Context, p: &Pal, anchor: egui::Rect) {
         const CELL: f32 = 34.0;
         const GAP: f32 = 4.0;
-        let Some(mut query) = self.emoji.take() else {
+        let Some((mut query, mut tab)) = self.emoji.take() else {
             return;
         };
         let mut keep = !ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
         let choices = self.engine.emoji_choices();
+        let mut tabs: Vec<Option<&str>> = Vec::new();
+        for choice in &choices {
+            let pack = choice.pack.as_deref();
+            if !tabs.contains(&pack) {
+                tabs.push(pack);
+            }
+        }
+        if tab >= tabs.len() {
+            tab = 0;
+        }
         let mut chosen = None;
         let area = egui::Area::new(egui::Id::unique("emoji picker"))
             .order(egui::Order::Foreground)
@@ -1509,13 +1520,36 @@ impl Chat {
                                 .desired_width(f32::INFINITY),
                         );
                         ui.add_space(6.0);
+                        if tabs.len() > 1 {
+                            egui::ScrollArea::horizontal()
+                                .id_salt("emoji tabs")
+                                .show(ui, |ui| {
+                                    ui.horizontal(|ui| {
+                                        for (n, pack) in tabs.iter().enumerate() {
+                                            let label = termchat_engine::emoji::tab_label(*pack);
+                                            let r = ui.add_sized(
+                                                [64.0, 22.0],
+                                                egui::Button::selectable(tab == n, label),
+                                            );
+                                            if r.on_hover_text(pack.unwrap_or("built-in")).clicked()
+                                            {
+                                                tab = n;
+                                            }
+                                        }
+                                    });
+                                });
+                            ui.add_space(4.0);
+                        }
+                        // A search looks in every pack; otherwise the tab's.
                         let q = query.to_lowercase();
                         let shown: Vec<_> = choices
                             .iter()
-                            .filter(|c| {
-                                q.is_empty()
-                                    || c.name.contains(&q)
-                                    || c.pack.as_deref().unwrap_or_default().contains(&q)
+                            .filter(|c| match q.is_empty() {
+                                true => c.pack.as_deref() == tabs[tab],
+                                false => {
+                                    c.name.contains(&q)
+                                        || c.pack.as_deref().unwrap_or_default().contains(&q)
+                                }
                             })
                             .collect();
                         egui::ScrollArea::vertical()
@@ -1578,7 +1612,7 @@ impl Chat {
             self.focus_input = true;
         }
         if keep {
-            self.emoji = Some(query);
+            self.emoji = Some((query, tab));
         }
     }
 
@@ -1663,7 +1697,7 @@ impl Chat {
         if emoji.clicked() || ctrl_j {
             self.emoji = match self.emoji {
                 Some(_) => None,
-                None => Some(String::new()),
+                None => Some((String::new(), 0)),
             };
         }
         self.emoji_picker(ui.ctx(), p, emoji.rect);

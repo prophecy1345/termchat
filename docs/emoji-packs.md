@@ -141,7 +141,7 @@ To install one:
 - **Android:** tap **Add pack** under a received `.emoji.txt` document. A file on the phone: **Settings → Emoji → Add pack**, then pick the file.
 - **Terminal:** pick the document with Shift+Up (or Ctrl+N) and press `p`. A file on disk: Ctrl+P, `s`, the emoji tab, **add pack from file**, then type the path.
 
-To write an emoji, press the smile button at the end of the formatting bar or Ctrl+J. On the desktop and Android the picker floats over that button, five sprites in a row, and the chat stays usable while it is open; type in its field on the desktop to search. In the terminal, type to search and press Enter. Installing the same canonical pack again changes nothing. A different pack with the same name installs beside it; references are resolved by the pack's hash, and ambiguous choices are marked in the picker.
+To write an emoji, press the smile button at the end of the formatting bar or Ctrl+J. On the desktop and Android the picker floats over that button, five sprites in a row, and the chat stays usable while it is open. Each installed pack has its own tab, named after the pack; a name longer than eight characters is cut and ends in "…". On the desktop, typing in the picker's field searches every pack at once. In the terminal, type to search and press Enter. Installing the same canonical pack again changes nothing. A different pack with the same name installs beside it; references are resolved by the pack's hash, and ambiguous choices are marked in the picker.
 
 **Forward** sends the canonical pack file into the current chat or group. **Save** writes the canonical file where you choose. **Delete** removes only the local copy. After deletion, old messages show textual references again.
 

@@ -458,6 +458,17 @@ pub fn resolve(packs: &[Pack], pack: &str, name: &str) -> Option<Sprite> {
         .cloned()
 }
 
+/// A picker tab's label: `built-in`, or the pack's name cut to a fixed
+/// width, the rest shown as "…".
+pub fn tab_label(pack: Option<&str>) -> String {
+    const WIDTH: usize = 8;
+    let name = pack.unwrap_or("built-in");
+    match name.chars().count() > WIDTH {
+        true => name.chars().take(WIDTH - 1).chain(['…']).collect(),
+        false => name.into(),
+    }
+}
+
 pub fn pack_file_name(pack: &str) -> String {
     format!("{pack}.emoji.txt")
 }
@@ -1290,6 +1301,14 @@ version: 1
             check_pack(&bytes),
             Err(PackError::TooLarge { .. })
         ));
+    }
+
+    #[test]
+    fn tab_labels_have_a_fixed_width() {
+        assert_eq!(tab_label(None), "built-in");
+        assert_eq!(tab_label(Some("garden")), "garden");
+        assert_eq!(tab_label(Some("weathers")), "weathers");
+        assert_eq!(tab_label(Some("weather_icons")), "weather…");
     }
 
     #[test]

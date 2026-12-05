@@ -536,6 +536,12 @@ pub struct Reaction {
 }
 
 /// How long ago, short: "now", "5m", "2h", "3d".
+/// ADR-061: an emoji picker tab's label, cut to a fixed width.
+#[uniffi::export]
+pub fn emoji_tab_label(pack: Option<String>) -> String {
+    termchat_engine::emoji::tab_label(pack.as_deref())
+}
+
 #[uniffi::export]
 pub fn age(at: u64) -> String {
     engine::age(at)

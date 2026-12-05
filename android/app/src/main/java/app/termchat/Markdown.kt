@@ -42,6 +42,11 @@ import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.withLink
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
+import app.termchat.engine.emojiTabLabel
+import androidx.compose.ui.Alignment
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.foundation.layout.width
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.IntSize
@@ -106,7 +111,21 @@ internal fun EmojiPicker(choices: List<EmojiChoiceView>, pick: (String) -> Unit)
         Modifier.width(246.dp).heightIn(max = 246.dp).background(Tc.surface, corner).border(1.dp, Tc.line, corner)
             .verticalScroll(rememberScrollState()).padding(8.dp),
     ) {
-        for (row in choices.chunked(5)) {
+        // ADR-061: built-in, then one tab per pack; the label has a fixed width.
+        val tabs = choices.map { it.pack }.distinct()
+        var tab by remember { mutableStateOf(0) }
+        val shownPack = tabs.getOrNull(tab)
+        if (tabs.size > 1) Row(Modifier.horizontalScroll(rememberScrollState()).padding(bottom = 6.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            tabs.forEachIndexed { n, pack ->
+                Box(
+                    Modifier.width(72.dp).border(1.dp, if (n == tab) Tc.lime else Tc.line, corner)
+                        .semantics { contentDescription = pack ?: "built-in" }
+                        .clickable { tab = n }.padding(vertical = 6.dp),
+                    contentAlignment = Alignment.Center,
+                ) { Text(emojiTabLabel(pack), style = Tc.small, color = if (n == tab) Tc.lime else Tc.dim, maxLines = 1) }
+            }
+        }
+        for (row in choices.filter { it.pack == shownPack }.chunked(5)) {
             Row(horizontalArrangement = Arrangement.spacedBy(4.dp), modifier = Modifier.padding(bottom = 4.dp)) {
                 for (choice in row) {
                     Box(
