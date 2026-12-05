@@ -51,6 +51,11 @@ pub struct Limits {
     /// own, yet each one is a database write; the burst must cover a whole
     /// queue (`queue_envelopes`) being acknowledged after a reconnect.
     pub frames_per_connection: Rate,
+    /// ADR-060: bytes of every frame on a connection, whatever it is.
+    pub bytes_per_connection: Rate,
+    /// ADR-060: bytes from one IP over all its connections; a reconnect does
+    /// not refill it. Not over Tor: one origin there is every Tor user.
+    pub bytes_per_ip: Rate,
     pub queues_per_ip: Rate,
     /// All onion connections arrive from 127.0.0.1, so they share one budget (ADR-004).
     pub onion_connections: usize,
@@ -119,6 +124,15 @@ impl Default for Limits {
             frames_per_connection: Rate {
                 burst: 2000.0,
                 per_sec: 20.0,
+            },
+            // ADR-060: a document goes at about 0.55 MiB/s, 2 MiB at once.
+            bytes_per_connection: Rate {
+                burst: (4 << 20) as f64,
+                per_sec: (1 << 20) as f64,
+            },
+            bytes_per_ip: Rate {
+                burst: (16 << 20) as f64,
+                per_sec: (4 << 20) as f64,
             },
             queues_per_ip: Rate::per(20.0, HOUR),
             onion_connections: 2000,
@@ -200,6 +214,7 @@ pub async fn serve_with_metrics(
         mem: HashMap::new(),
         connections: HashMap::new(),
         creations: HashMap::new(),
+        ingress: HashMap::new(),
         puzzles: Puzzles::default(),
         next_conn: 0,
         stats: Stats::default(),
@@ -268,6 +283,8 @@ struct Relay {
     mem: HashMap<QueueId, QueueMem>,
     connections: HashMap<Origin, usize>,
     creations: HashMap<Origin, Bucket>,
+    /// ADR-060: bytes per direct IP; forgotten once full again.
+    ingress: HashMap<IpAddr, Bucket>,
     puzzles: Puzzles,
     next_conn: u64,
     stats: Stats,
@@ -317,6 +334,9 @@ impl QueueMem {
 /// Per-connection limits; they die with the connection.
 struct ConnLimits {
     frames: Bucket,
+    bytes: Bucket,
+    /// ADR-060: `Send` frames to queues that do not exist.
+    unknown_sends: usize,
     claims: Bucket,
     reports: Bucket,
     /// ADR-054: per queue written to, the `client_id` refused for now and
@@ -327,6 +347,9 @@ struct ConnLimits {
 /// ADR-054: queues held at once per connection; past this a refusal holds
 /// nothing, and an honest client keeps one frame in flight there anyway.
 const MAX_HELD: usize = 64;
+
+/// ADR-060: an honest client stops sending to a queue it heard is gone.
+const MAX_UNKNOWN_SENDS: usize = 32;
 
 /// At most one wake-up per queue in this time (ADR-012).
 const PUSH_GAP: Duration = Duration::from_secs(30);
@@ -453,6 +476,10 @@ async fn cleanup(shared: Arc<Shared>) {
                 b.refill(rate, now);
                 b.tokens < rate.burst
             });
+            relay.ingress.retain(|_, b| {
+                b.refill(limits.bytes_per_ip, now);
+                b.tokens < limits.bytes_per_ip.burst
+            });
             relay.mem.retain(|_, q| !q.rested(limits, now));
             // Queues read over a long-lived connection count as seen.
             let online: Vec<QueueId> = relay.online.keys().copied().collect();
@@ -532,11 +559,23 @@ async fn connection(shared: Arc<Shared>, mut ws: WebSocket, origin: Origin) {
     let limits = &shared.config.limits;
     let allowed = {
         let mut relay = shared.lock();
+        // ADR-060: a reconnect does not refill the IP's byte budget; one
+        // that cannot pay for a largest frame takes no new connection.
+        let spent = match origin {
+            Origin::Ip(ip) => relay.ingress.get_mut(&ip).is_some_and(|b| {
+                b.refill(limits.bytes_per_ip, Instant::now());
+                b.tokens < MAX_FRAME_BYTES as f64
+            }),
+            Origin::Onion => false,
+        };
+        if spent {
+            over_budget(&mut relay, origin);
+        }
         let n = relay.connections.entry(origin).or_default();
-        let ok = *n < limits.connections(origin);
+        let ok = !spent && *n < limits.connections(origin);
         if ok {
             *n += 1;
-            relay.stats.connections[usize::from(origin == Origin::Onion)] += 1;
+            relay.stats.connections[via(origin)] += 1;
         }
         ok
     };
@@ -602,6 +641,8 @@ async fn serve_client(
     let now = Instant::now();
     let mut mine = ConnLimits {
         frames: Bucket::full(limits.frames_per_connection, now),
+        bytes: Bucket::full(limits.bytes_per_connection, now),
+        unknown_sends: 0,
         claims: Bucket::full(limits.claims_per_connection, now),
         reports: Bucket::full(limits.reports_per_connection, now),
         held: HashMap::new(),
@@ -618,8 +659,10 @@ async fn serve_client(
                 conn.asleep.store(false, Ordering::Relaxed);
                 match msg {
                     Some(Ok(Message::Binary(bytes))) => {
+                        let size = bytes.len();
                         let frame = ClientFrame::decode(&bytes).map_err(ErrorCode::from)?;
-                        let (replies, backlog) = handle(shared, conn, &mut mine, origin, frame)?;
+                        let (replies, backlog) =
+                            handle(shared, conn, &mut mine, origin, frame, size)?;
                         for reply in replies {
                             send(shared, ws, &reply).await?;
                         }
@@ -687,12 +730,21 @@ fn handle(
     mine: &mut ConnLimits,
     origin: Origin,
     frame: ClientFrame,
+    size: usize,
 ) -> Result<(Vec<ServerFrame>, Backlog), ErrorCode> {
     let limits = &shared.config.limits;
     let now = Instant::now();
     // Flooding frames closes the connection.
     if !mine.frames.take(limits.frames_per_connection, now) {
         return Err(ErrorCode::RateLimited);
+    }
+    if !mine
+        .bytes
+        .take_n(limits.bytes_per_connection, size as f64, now)
+    {
+        let mut relay = shared.lock();
+        relay.stats.ingress[via(origin)] += size as u64;
+        return Err(over_budget(&mut relay, origin));
     }
     // Checked before the lock: Equi-X takes this connection's time, not the relay's.
     let paid = match &frame {
@@ -705,6 +757,16 @@ fn handle(
     };
     let mut relay = shared.lock();
     let relay = &mut *relay;
+    relay.stats.ingress[via(origin)] += size as u64;
+    if let Origin::Ip(ip) = origin
+        && !relay
+            .ingress
+            .entry(ip)
+            .or_insert_with(|| Bucket::full(limits.bytes_per_ip, now))
+            .take_n(limits.bytes_per_ip, size as f64, now)
+    {
+        return Err(over_budget(relay, origin));
+    }
     let unknown = |client_id| Ok((vec![error(client_id, ErrorCode::UnknownQueue)], None));
     // The owner's frames: a wrong token gets the same answer as no queue.
     let owned = |relay: &Relay, recv_id: &QueueId, token: &QueueToken| -> Result<bool, ErrorCode> {
@@ -831,7 +893,7 @@ fn handle(
             // ADR-027: a group's message goes to each reader's queue. One
             // reader with a full queue does not hold up the others.
             let Some(group) = db(relay.db.group_of(&send_id, unix_now()))? else {
-                return unknown(Some(client_id));
+                return unknown_send(relay, mine, origin, client_id);
             };
             let g = relay
                 .mem
@@ -853,7 +915,7 @@ fn handle(
             match (stored, refused) {
                 (true, _) => reply(vec![ServerFrame::Accepted { client_id }]),
                 (false, Some(code)) => reply(vec![error(Some(client_id), code)]),
-                (false, None) => unknown(Some(client_id)),
+                (false, None) => unknown_send(relay, mine, origin, client_id),
             }
         }
 
@@ -1119,6 +1181,33 @@ fn put(
     Ok(None)
 }
 
+/// ADR-060: a `Send` to a queue that does not exist; the connection goes
+/// once it has sent `MAX_UNKNOWN_SENDS` of them.
+fn unknown_send(
+    relay: &mut Relay,
+    mine: &mut ConnLimits,
+    origin: Origin,
+    client_id: u64,
+) -> Result<(Vec<ServerFrame>, Backlog), ErrorCode> {
+    relay.stats.unknown_sends += 1;
+    mine.unknown_sends += 1;
+    if mine.unknown_sends >= MAX_UNKNOWN_SENDS {
+        return Err(over_budget(relay, origin));
+    }
+    Ok((vec![error(Some(client_id), ErrorCode::UnknownQueue)], None))
+}
+
+/// ADR-060: counts a connection closed or refused over a budget.
+fn over_budget(relay: &mut Relay, origin: Origin) -> ErrorCode {
+    relay.stats.over_budget[via(origin)] += 1;
+    ErrorCode::RateLimited
+}
+
+/// Index of the direct/onion pair in `Stats`.
+fn via(origin: Origin) -> usize {
+    usize::from(origin == Origin::Onion)
+}
+
 fn error(client_id: Option<u64>, code: ErrorCode) -> ServerFrame {
     ServerFrame::Error { client_id, code }
 }
@@ -1141,6 +1230,10 @@ struct Stats {
     envelopes: u64,
     envelope_bytes: u64,
     errors: [u64; ERROR_NAMES.len()],
+    /// ADR-060, each direct, onion.
+    ingress: [u64; 2],
+    over_budget: [u64; 2],
+    unknown_sends: u64,
 }
 
 const ERROR_NAMES: [&str; 8] = [
@@ -1238,6 +1331,26 @@ async fn metrics(State(shared): State<Arc<Shared>>) -> impl IntoResponse {
         "counter",
         "Bytes of accepted envelopes, padded.",
         one(s.envelope_bytes),
+    );
+    let [d, o] = s.ingress;
+    put(
+        "ingress_bytes_total",
+        "counter",
+        "Bytes of binary frames received.",
+        via(d, o),
+    );
+    put(
+        "unknown_sends_total",
+        "counter",
+        "Send frames to a queue that does not exist.",
+        one(s.unknown_sends),
+    );
+    let [d, o] = s.over_budget;
+    put(
+        "closed_over_budget_total",
+        "counter",
+        "Connections closed or refused over a byte or unknown-send budget.",
+        via(d, o),
     );
     let errors = ERROR_NAMES.iter().zip(s.errors);
     put(

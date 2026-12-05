@@ -1,6 +1,6 @@
 # ADR-060: Relay ingress budget in bytes
 
-Status: **proposed** (2026-12-05), waits for the owner. Русская версия: [060-relay-ingress-budget.ru.md](060-relay-ingress-budget.ru.md). Answers finding 1 of the audit of 2026-12-05. Builds on [ADR-005](005-relay-storage.md), [ADR-047](047-faster-documents.md), [ADR-052](052-relay-metrics.md), [ADR-054](054-frames-in-flight.md) and [ADR-056](056-queue-puzzle.md).
+Status: **accepted** (owner, 2026-12-05). Русская версия: [060-relay-ingress-budget.ru.md](060-relay-ingress-budget.ru.md). Answers finding 1 of the audit of 2026-12-05. Builds on [ADR-005](005-relay-storage.md), [ADR-047](047-faster-documents.md), [ADR-052](052-relay-metrics.md), [ADR-054](054-frames-in-flight.md) and [ADR-056](056-queue-puzzle.md).
 
 ## Context
 
@@ -32,7 +32,7 @@ A bucket per IP in the relay's memory, charged by every connection from that IP:
 
 - burst 16 MiB, then 4 MiB/s.
 
-A reconnect does not refill it. While it is empty, frames from that IP close the connection and new connections from it are refused. Like the per-IP queue budget today, an entry is forgotten once its bucket is full again (the 10-minute cleanup), so the map does not grow forever. Nothing about it is written to disk or exposed in metrics beyond the totals below.
+A reconnect does not refill it. While it holds less than one largest frame (72 KiB), frames from that IP close the connection and new connections from it are refused. Like the per-IP queue budget today, an entry is forgotten once its bucket is full again (the 10-minute cleanup), so the map does not grow forever. Nothing about it is written to disk or exposed in metrics beyond the totals below.
 
 ### 3. No shared byte budget over Tor
 

@@ -162,7 +162,9 @@ termchat-relay --listen 127.0.0.1:8090 --metrics-listen 127.0.0.1:9464
 
 `GET http://127.0.0.1:9464/metrics` gives relay-wide numbers only: open and
 total connections (direct and onion), queues with a reader online, bytes
-waiting on disk, envelopes and bytes accepted, and error frames by code. No
+waiting on disk, envelopes and bytes accepted, error frames by code, bytes
+received, sends to unknown queues, and connections closed over a byte budget
+(ADR-060). No
 queue IDs, no IP addresses. The relay refuses any address that is not
 loopback; reach it from another machine through an SSH tunnel.
 

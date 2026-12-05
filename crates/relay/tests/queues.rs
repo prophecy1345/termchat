@@ -573,6 +573,70 @@ async fn queue_creation_is_limited_per_ip() {
     assert_eq!(b.recv().await, err(None, ErrorCode::RateLimited));
 }
 
+/// ADR-060: bytes, not only frames, close a connection.
+#[tokio::test]
+async fn a_connection_over_its_bytes_is_closed() {
+    let url = start(Limits {
+        bytes_per_connection: Rate {
+            burst: 1000.0,
+            per_sec: 0.001,
+        },
+        ..Limits::default()
+    })
+    .await;
+    let mut owner = Ws::new(&url).await;
+    let q = owner.create().await;
+    let mut w = Ws::new(&url).await;
+    let mut n = 0;
+    loop {
+        n += 1;
+        match w.put(n, q.send_id, 1).await {
+            ServerFrame::Accepted { .. } => assert!(n < 20, "never closed"),
+            other => break assert_eq!(other, err(None, ErrorCode::RateLimited)),
+        }
+    }
+    // Another connection has its own budget.
+    Ws::new(&url).await.create().await;
+}
+
+/// ADR-060: the IP's budget is not refilled by a reconnect.
+#[tokio::test]
+async fn an_ip_over_its_bytes_cannot_reconnect() {
+    let url = start(Limits {
+        // One `CreateQueue` (a single byte), not two. Not full after it,
+        // so the cleanup does not forget it.
+        bytes_per_ip: Rate {
+            burst: 1.5,
+            per_sec: 0.001,
+        },
+        ..Limits::default()
+    })
+    .await;
+    let mut a = Ws::new(&url).await;
+    a.create().await;
+    a.send(ClientFrame::CreateQueue).await;
+    assert_eq!(a.recv().await, err(None, ErrorCode::RateLimited));
+    let mut b = Ws::raw(&url).await;
+    assert_eq!(b.recv().await, err(None, ErrorCode::RateLimited));
+}
+
+/// ADR-060: a connection that keeps sending to queues that do not exist goes.
+#[tokio::test]
+async fn sends_to_unknown_queues_close_the_connection() {
+    let url = start(Limits::default()).await;
+    let mut w = Ws::new(&url).await;
+    for n in 1..32 {
+        assert_eq!(
+            w.put(n, [9; 16], 1).await,
+            err(Some(n), ErrorCode::UnknownQueue)
+        );
+    }
+    assert_eq!(
+        w.put(32, [9; 16], 1).await,
+        err(None, ErrorCode::RateLimited)
+    );
+}
+
 #[tokio::test]
 async fn a_lagging_reader_is_cut_off_and_finds_everything_queued() {
     let fast = Rate {
@@ -582,6 +646,8 @@ async fn a_lagging_reader_is_cut_off_and_finds_everything_queued() {
     let url = start(Limits {
         sends_per_queue: fast,
         parts_per_queue: fast,
+        bytes_per_connection: Rate::per(64e6, 1.0),
+        bytes_per_ip: Rate::per(64e6, 1.0),
         ..Limits::default()
     })
     .await;
@@ -1015,6 +1081,8 @@ async fn metrics_count_without_naming_anyone() {
         "termchat_relay_envelope_bytes_total 64",
         "termchat_relay_errors_total{code=\"rate_limited\"} 1",
         "termchat_relay_errors_total{code=\"queue_full\"} 0",
+        "termchat_relay_unknown_sends_total 0",
+        "termchat_relay_closed_over_budget_total{via=\"direct\"} 0",
         concat!(
             "termchat_relay_build_info{version=\"",
             env!("CARGO_PKG_VERSION"),

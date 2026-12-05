@@ -490,6 +490,9 @@ fingerprint as one specific person: ~2^99 tries.
 | `Send` of a body over 8 KiB (the 16 KiB and 64 KiB buckets: mostly document chunks) into one queue | a budget of its own: 60 in a burst, then 10 a second (ADR-043 amendment 1, ADR-047) |
 | Connections per IP | 50 (CGNAT: many people behind one IP) |
 | Any frame, per connection | token bucket: 2000 in a burst (a whole queue acknowledged after a reconnect), then 20 per second; past it the connection is closed |
+| Bytes of any frame, per connection | token bucket: 4 MiB in a burst, then 1 MiB per second; past it the connection is closed (ADR-060) |
+| Bytes from one IP, all its connections | token bucket: 16 MiB in a burst, then 4 MiB per second, not refilled by a reconnect; past it the connection is closed and new ones refused. Not over onion (ADR-060) |
+| `Send` to a queue that does not exist, per connection | the 32nd closes the connection (ADR-060) |
 | New queues per IP | 20 per hour (over onion: a shared budget of 200 per hour, ADR-004; past it, a puzzle of 6 Equi-X solutions per queue, `--puzzle-effort`, ADR-056) |
 | One-time keys per queue | an invite queue gets 50 (`Account::max_number_of_one_time_keys()`), a contact's queue 2; the relay stores at most the 100 newest |
 | `PublishKeys` per queue | 30 per hour |
