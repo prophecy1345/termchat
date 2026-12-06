@@ -382,6 +382,27 @@ fn row(msgs: &[Msg], k: MessageKey) -> std::result::Result<usize, String> {
         .ok_or_else(|| String::from("the message is gone"))
 }
 
+/// ADR-064: the pin of `msgs` as a view, or none while it hides.
+fn pin_view(msgs: &[Msg], pin: Option<termchat_engine::data::Pin>) -> Option<PinView> {
+    let row = termchat_engine::data::pinned_row(msgs, pin.as_ref()?)?;
+    let m = &msgs[row];
+    let threads = engine::threads(msgs);
+    let key_of = |r: usize| MessageKey {
+        id: msgs[r].id,
+        mine: msgs[r].mine,
+        at: msgs[r].at,
+    };
+    Some(PinView {
+        key: key_of(row),
+        thread_root: threads.root(row).filter(|&root| root != row).map(key_of),
+        text: engine::clean_text(
+            &m.file
+                .as_ref()
+                .map_or_else(|| m.text.clone(), |f| f.label()),
+        ),
+    })
+}
+
 fn forward_at(e: &Engine, from: &Place, msg: MessageKey) -> std::result::Result<Forward, String> {
     let at = |n: u32| usize::try_from(n).unwrap_or(usize::MAX);
     let msgs = match from {
@@ -450,6 +471,17 @@ pub struct MessageView {
     /// Send secret and a No that sends "no CODE". Empty otherwise.
     pub secret_code: String,
     pub poll: Option<PollView>,
+}
+
+/// ADR-064: the pinned message of a chat or a group, for the bar above the
+/// messages. Absent while the target is unknown, deleted or cleared.
+#[derive(uniffi::Record)]
+pub struct PinView {
+    /// The pinned message, for scrolling to it.
+    pub key: MessageKey,
+    /// It is a thread's reply: tapping opens the thread at it (ADR-064).
+    pub thread_root: Option<MessageKey>,
+    pub text: String,
 }
 
 #[derive(uniffi::Record)]
@@ -1894,6 +1926,34 @@ impl Account {
         })??)
     }
 
+    /// ADR-064: the group's pinned message for the bar, if any shows.
+    pub fn group_pinned(&self, group: u32) -> Result<Option<PinView>> {
+        self.with_group(group, |e, g| {
+            pin_view(&e.data.groups[g].messages, e.data.groups[g].pin)
+        })
+    }
+
+    /// ADR-064: we are the main admin and in the group.
+    pub fn can_pin_group(&self, group: u32) -> Result<bool> {
+        self.with_group(group, |e, g| e.can_pin_group(g))
+    }
+
+    /// ADR-064: a pin target exists, even while the bar hides: offer Unpin.
+    pub fn group_has_pin(&self, group: u32) -> Result<bool> {
+        self.with_group(group, |e, g| e.group_has_pin(g))
+    }
+
+    pub fn pin_group_message(&self, group: u32, msg: MessageKey) -> Result<()> {
+        Ok(self.with_group(group, |e, g| {
+            let m = row(&e.data.groups[g].messages, msg)?;
+            e.pin_group_message(g, m)
+        })??)
+    }
+
+    pub fn unpin_group(&self, group: u32) -> Result<()> {
+        Ok(self.with_group(group, |e, g| e.unpin_group(g))??)
+    }
+
     /// The admin moves the group's timer on: off, 5m, 1h, 1d, 1w.
     pub fn next_group_timer(&self, group: u32) -> Result<Option<u32>> {
         Ok(self.with_group(group, |e, g| e.cycle_group_timer(g))??)
@@ -2093,6 +2153,34 @@ impl Account {
     }
 
     /// New text for our message `msg` (ADR-025).
+    /// ADR-064: the chat's pinned message for the bar, if any shows.
+    pub fn pinned(&self, index: u32) -> Result<Option<PinView>> {
+        self.with(index, |e, i| {
+            pin_view(&e.data.contacts[i].messages, e.data.contacts[i].pin)
+        })
+    }
+
+    /// ADR-064: their app reads pins and the chat is writable.
+    pub fn can_pin(&self, index: u32) -> Result<bool> {
+        self.with(index, |e, i| e.can_pin(i))
+    }
+
+    /// ADR-064: a pin target exists, even while the bar hides: offer Unpin.
+    pub fn has_pin(&self, index: u32) -> Result<bool> {
+        self.with(index, |e, i| e.has_pin(i))
+    }
+
+    pub fn pin_message(&self, index: u32, msg: MessageKey) -> Result<()> {
+        Ok(self.with(index, |e, i| {
+            let m = row(&e.data.contacts[i].messages, msg)?;
+            e.pin_message(i, m)
+        })??)
+    }
+
+    pub fn unpin(&self, index: u32) -> Result<()> {
+        Ok(self.with(index, |e, i| e.unpin(i))??)
+    }
+
     pub fn edit_message(&self, index: u32, msg: MessageKey, text: String) -> Result<()> {
         Ok(self.with(index, |e, i| {
             let m = row(&e.data.contacts[i].messages, msg)?;
