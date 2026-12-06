@@ -213,6 +213,7 @@ pub struct Hits {
     /// Buttons and menu rows: a click is the key they stand for.
     pub keys: Vec<(Rect, KeyEvent)>,
     pub polls: Vec<(Rect, PollTarget)>,
+    pub threads: Vec<(Rect, usize)>,
 }
 
 fn key(code: KeyCode) -> KeyEvent {
@@ -450,7 +451,7 @@ fn unlock(f: &mut Frame, t: &Palette, h: &mut Hits, u: &Unlock) {
 fn main(f: &mut Frame, t: &Palette, h: &mut Hits, m: &Main, settings: &Settings) {
     let area = f.area();
     let [body, bar] = Layout::vertical([Constraint::Min(1), Constraint::Length(1)]).areas(area);
-    let chat = match area.width >= settings.sidebar + CHAT_MIN {
+    let chat = match m.thread.is_none() && area.width >= settings.sidebar + CHAT_MIN {
         true => {
             let [list, chat] =
                 Layout::horizontal([Constraint::Length(settings.sidebar), Constraint::Min(1)])
@@ -849,7 +850,25 @@ fn chat_pane(
     let mut prev: Option<&crate::data::Msg> = None;
     let mut picked_line = None;
     let in_notes = m.current().is_some_and(|c| c.notes);
-    for (n, msg) in msgs.iter().enumerate() {
+    let thread_root = m
+        .thread
+        .and_then(|key| key.row(msgs))
+        .and_then(|row| m.threads.as_ref()?.root(row));
+    let visible: Vec<(usize, &crate::data::Msg)> = match thread_root {
+        Some(root) => std::iter::once(root)
+            .chain(
+                m.threads
+                    .as_ref()
+                    .map_or(&[][..], |index| index.replies(root))
+                    .iter()
+                    .copied(),
+            )
+            .filter_map(|n| msgs.get(n).map(|msg| (n, msg)))
+            .collect(),
+        None => msgs.iter().enumerate().collect(),
+    };
+    let mut thread_links = Vec::new();
+    for (n, msg) in visible {
         // ADR-046 amendment 1: only the notes the filter shows.
         if in_notes && !crate::engine::note_shown(msg, &m.note_filter) {
             continue;
@@ -934,6 +953,12 @@ fn chat_pane(
         if msg.deleted {
             let gone = muted.add_modifier(Modifier::ITALIC);
             lines.push(Line::styled("message deleted", gone).style(row));
+            if m.thread.is_none()
+                && let Some(line) = thread_line(t, m.threads.as_ref(), n, width)
+            {
+                thread_links.push((lines.len(), n));
+                lines.push(line);
+            }
             continue;
         }
         let (mut body, code_last) = match file {
@@ -1019,6 +1044,12 @@ fn chat_pane(
             };
             lines.push(Line::styled(fit(link, width), Style::new().fg(t.accent)));
         }
+        if m.thread.is_none()
+            && let Some(line) = thread_line(t, m.threads.as_ref(), n, width)
+        {
+            thread_links.push((lines.len(), n));
+            lines.push(line);
+        }
     }
 
     // Bottom-anchored: `scroll` counts rows up from the newest one.
@@ -1029,13 +1060,28 @@ fn chat_pane(
     };
     // A picked message is always in view.
     let picked_row = picked_line.map(|at| rows(&lines[..at]));
+    thread_links.sort();
+    let mut all_links = poll_links
+        .iter()
+        .map(|(row, target)| (*row, Some(*target), None))
+        .collect::<Vec<_>>();
+    all_links.extend(thread_links.iter().map(|(row, n)| (*row, None, Some(*n))));
+    all_links.sort_by_key(|(row, _, _)| *row);
     let mut last = 0;
-    let mut poll_row = 0;
-    for (at, _) in &mut poll_links {
-        poll_row += rows(&lines[last..*at]);
-        last = *at;
-        *at = poll_row;
+    let mut link_row = 0;
+    let mut converted_threads = Vec::new();
+    let mut poll_positions = Vec::new();
+    for (at, poll, thread) in all_links {
+        link_row += rows(&lines[last..at]);
+        last = at;
+        if let Some(target) = poll {
+            poll_positions.push((link_row, target));
+        }
+        if let Some(n) = thread {
+            converted_threads.push((link_row, n));
+        }
     }
+    let poll_links = poll_positions;
     let text = Paragraph::new(lines).wrap(Wrap { trim: false });
     let total = text.line_count(pane.width);
     let max = total.saturating_sub(usize::from(pane.height));
@@ -1059,6 +1105,14 @@ fn chat_pane(
                 .push((Rect::new(pane.x, pane.y + y, pane.width, 1), target));
         }
     }
+    for (row, target) in converted_threads {
+        if let Some(y) = row.checked_sub(top).and_then(|n| u16::try_from(n).ok())
+            && y < pane.height.saturating_sub(u16::from(m.picked.is_some()))
+        {
+            h.threads
+                .push((Rect::new(pane.x, pane.y + y, pane.width, 1), target));
+        }
+    }
     if max > 0 {
         scrollbar(f, t, history.inner(Margin::new(0, 1)), max, top);
     }
@@ -1072,10 +1126,10 @@ fn chat_pane(
                 " c copy · l link · e edit · d delete · s star · f forward · m remind · space mark · x delete here · esc "
             }
             true => {
-                " c copy · l link · ↵ answer · e edit · d delete · 1–7 react · m remind · space mark · x delete here · esc "
+                " c copy · l link · ↵ answer · t thread · e edit · d delete · 1–7 react · m remind · space mark · x delete here · esc "
             }
             false => {
-                " c copy · l link · ↵ answer · 1–7 react · m remind · space mark · x delete here · esc "
+                " c copy · l link · ↵ answer · t thread · 1–7 react · m remind · space mark · x delete here · esc "
             }
         };
         let hint = Span::styled(hint, Style::new().bg(t.panel_bg).fg(t.accent));
@@ -1195,6 +1249,22 @@ fn reaction(t: &Palette, r: u8) -> Span<'static> {
     Span::styled(glyph, Style::new().fg(colour).add_modifier(Modifier::BOLD))
 }
 
+fn thread_line(
+    t: &Palette,
+    index: Option<&crate::engine::ThreadIndex>,
+    row: usize,
+    width: usize,
+) -> Option<Line<'static>> {
+    let summary = index?.summary(row)?;
+    let text = format!(
+        "{} repl{} · last {}",
+        summary.count,
+        if summary.count == 1 { "y" } else { "ies" },
+        crate::engine::age(summary.last_at)
+    );
+    Some(Line::styled(fit(&text, width), Style::new().fg(t.accent)))
+}
+
 fn input_bar(
     f: &mut Frame,
     t: &Palette,
@@ -1221,6 +1291,7 @@ fn input_bar(
                 });
             format!("↳ answering: {}", quoted.unwrap_or_default())
         }),
+        Compose::Thread(_) => Some("↳ replying in thread".into()),
         Compose::Edit(_) => Some("✎ editing your message".into()),
     };
     if let Some(banner) = banner {

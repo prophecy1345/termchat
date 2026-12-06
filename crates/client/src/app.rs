@@ -10,7 +10,8 @@ use termchat_core::proto::{Ed25519Key, MAX_POLL_OPTIONS, REACTIONS, Ref};
 
 use crate::data::{self, Contact, Group, Msg, MsgKey};
 use crate::engine::{
-    self, Engine, Happened, IntroAnswer, NoteFilter, PendingIntro, Setup, Unlocked, next_timer,
+    self, Engine, Happened, IntroAnswer, NoteFilter, PendingIntro, Setup, ThreadIndex, Unlocked,
+    next_timer,
 };
 use crate::form::{self, Action, Form, Kind};
 use crate::input::Input;
@@ -252,6 +253,8 @@ pub enum Compose {
     New,
     /// An answer to this message; `theirs`: the contact's.
     Reply(Ref),
+    /// An answer to the root of the open thread, by key.
+    Thread(MsgKey),
     /// New text for our message with this id.
     Edit(u64),
 }
@@ -326,6 +329,8 @@ pub struct Main {
     /// ADR-046 amendment 1: which notes Notes shows.
     pub note_filter: NoteFilter,
     pub compose: Compose,
+    pub thread: Option<MsgKey>,
+    pub threads: Option<ThreadIndex>,
     pub idle: Idle,
     path: PathBuf,
     /// Everything was erased; the app returns to the first-run screen with this note.
@@ -611,6 +616,12 @@ impl App {
             m.open_poll(*target);
             return;
         }
+        if e.kind == left
+            && let Some((_, target)) = hits.threads.iter().find(|(r, _)| r.contains(at))
+        {
+            m.open_thread(*target);
+            return;
+        }
         match e.kind {
             MouseEventKind::Down(MouseButton::Left) if hits.list.contains(at) => {
                 m.select(m.from_row(row(hits.list)))
@@ -764,6 +775,8 @@ impl Main {
             marked: Vec::new(),
             note_filter: NoteFilter::All,
             compose: Compose::New,
+            thread: None,
+            threads: None,
             idle: Idle::default(),
             path: path.to_owned(),
             wiped: None,
@@ -788,8 +801,48 @@ impl Main {
         }
     }
 
+    fn close_thread(&mut self) {
+        if matches!(self.compose, Compose::Thread(_)) {
+            self.compose = Compose::New;
+        }
+        self.thread = None;
+    }
+
+    fn refresh_threads(&mut self) {
+        self.threads = match self.group_index() {
+            Some(g) => self.engine.group_threads(g),
+            None => self.engine.chat_threads(self.selected),
+        };
+        let Some(key) = self.thread else {
+            return;
+        };
+        let valid = key
+            .row(self.messages())
+            .and_then(|row| self.threads.as_ref()?.root(row))
+            .is_some();
+        if !valid {
+            self.close_thread();
+        }
+    }
+
+    pub fn open_thread(&mut self, at: usize) {
+        let Some(root) = self.threads.as_ref().and_then(|index| index.root(at)) else {
+            self.status = "no thread here".into();
+            return;
+        };
+        let Some(msg) = self.messages().get(root) else {
+            return;
+        };
+        let key = MsgKey::of(msg);
+        self.thread = Some(key);
+        self.compose = Compose::Thread(key);
+        self.picked = None;
+        self.scroll = 0;
+    }
+
     /// Takes in what the engine reported since the last call.
     fn absorb(&mut self) {
+        self.refresh_threads();
         // An open group is read as it comes.
         self.engine.open_group = self.current_group().map(|g| g.id);
         if let Some(g) = self.group_index() {
@@ -994,6 +1047,7 @@ impl Main {
                      Ctrl+L send a file, Ctrl+G save one"
                     .into()
             }
+            (false, KeyCode::Esc) if self.thread.is_some() => self.close_thread(),
             (false, KeyCode::Esc) if self.compose != Compose::New => {
                 if matches!(self.compose, Compose::Edit(_)) {
                     self.input = Input::default();
@@ -1212,6 +1266,7 @@ impl Main {
             KeyCode::Char('r' | '1'..='9') | KeyCode::Enter if note => {}
             KeyCode::Up => self.picked = Some(all[pos.saturating_sub(1)]),
             KeyCode::Down => self.picked = all.get(pos + 1).copied(),
+            KeyCode::Char('t') if k.modifiers.is_empty() && !note => self.open_thread(at),
             KeyCode::Char('m') if k.modifiers.is_empty() => match id {
                 // The engine refuses it: the reminder would outlive the timer.
                 Some(_) if msg.expires_at.is_some() => {
@@ -1391,6 +1446,7 @@ impl Main {
         self.picked = None;
         self.marked.clear();
         self.compose = Compose::New;
+        self.thread = None;
         match i.checked_sub(n) {
             Some(g) => self.engine.data.groups[g].unread = 0,
             None => self.engine.data.contacts[i].unread = 0,
@@ -1990,6 +2046,11 @@ impl Main {
                 (Some(at), None) => self.engine.reply(i, at, &text),
                 (None, _) => Err(gone.into()),
             },
+            (Compose::Thread(key), g) => match (key.row(self.messages()), g) {
+                (Some(at), Some(g)) => self.engine.reply_group_in_thread(g, at, &text),
+                (Some(at), None) => self.engine.reply_in_thread(i, at, &text),
+                (None, _) => Err(gone.into()),
+            },
             (Compose::Edit(id), g) => match (self.locate(Ref { id, theirs: false }), g) {
                 (Some(at), Some(g)) => self.engine.edit_group_message(g, at, &text),
                 (Some(at), None) => self.engine.edit_message(i, at, &text),
@@ -1998,7 +2059,9 @@ impl Main {
         };
         match sent {
             Ok(()) => {
-                self.compose = Compose::New;
+                if !matches!(self.compose, Compose::Thread(_)) || self.thread.is_none() {
+                    self.compose = Compose::New;
+                }
                 if let Some(draft) = self.draft_slot() {
                     draft.clear();
                 }
@@ -3287,6 +3350,43 @@ mod tests {
         main.on_key(y, true, &mut Settings::default());
         assert_eq!(main.status, "");
         assert_eq!(main.engine.data.groups[0].messages.len(), before - 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn esc_closes_a_thread_but_keeps_the_draft() {
+        let dir = std::env::temp_dir().join(format!("termchat-thread-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap_or_default();
+        let setup = termchat_engine::Setup {
+            relay_url: "ws://127.0.0.1:9/",
+            onion_url: None,
+            tor: false,
+            nickname: "alice",
+            password: "correct horse battery staple violin",
+        };
+        let Ok(engine) = Engine::setup(&dir.join("state"), &setup) else {
+            panic!("setup");
+        };
+        let mut main = Main::new(engine, &dir);
+        assert!(main.engine.create_group("team").is_ok());
+        main.selected = main.engine.data.people();
+        assert!(main.engine.send_group(0, "root").is_ok());
+        assert!(main.engine.reply_group(0, 0, "answer").is_ok());
+        main.absorb();
+        main.open_thread(0);
+        assert!(main.thread.is_some());
+        assert!(matches!(main.compose, Compose::Thread(_)));
+        main.input.insert("half typed");
+        main.popup = None;
+        main.on_key(
+            KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE),
+            false,
+            &mut Settings::default(),
+        );
+        assert!(main.thread.is_none());
+        assert!(matches!(main.compose, Compose::New));
+        assert_eq!(&*main.input, "half typed");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
