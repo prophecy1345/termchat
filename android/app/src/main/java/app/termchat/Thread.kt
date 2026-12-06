@@ -9,6 +9,8 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.TextFieldValue
@@ -128,8 +130,28 @@ fun ThreadScreen(m: Model, thread: Screen.Thread) {
                 }
             }
         }
+        // The same formatting and emoji as the group's field, for this field.
+        val focus = remember(thread.root) { FocusRequester() }
+        var emoji by remember { mutableStateOf(false) }
+        FormatBar(
+            runCatching { a.emojiSprite(":smile:")?.rows }.getOrNull(),
+            if (emoji) {
+                {
+                    EmojiPicker(runCatching { a.emojiChoices() }.getOrDefault(emptyList())) {
+                        updateText(insertEmojiReference(text, it))
+                        emoji = false
+                        focus.requestFocus()
+                    }
+                }
+            } else null,
+            { emoji = !emoji },
+            { emoji = false },
+        ) { mark ->
+            updateText(mark.insert(text))
+            focus.requestFocus()
+        }
         Row(Modifier.fillMaxWidth().padding(12.dp), verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            Field(text, updateText, "Answer in the thread", Modifier.weight(1f).heightIn(min = 48.dp), singleLine = false, maxLines = 6)
+            Field(text, updateText, "Answer in the thread", Modifier.weight(1f).heightIn(min = 48.dp).focusRequester(focus), singleLine = false, maxLines = 6)
             Flat(if (edit != null) "Save" else "Send", enabled = text.text.isNotBlank(), color = Tc.lime, modifier = Modifier.height(48.dp)) {
                 runCatching {
                     val ed = edit
