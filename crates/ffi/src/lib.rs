@@ -1067,12 +1067,15 @@ fn msg_view(
             .collect();
     }
     let quoted = m.reply_to.and_then(|r| {
-        // In a group the id alone names it.
+        // In a group the author bound on arrival names it (ADR-062).
         quotes
             .get(&r.id)?
             .iter()
             .map(|&row| &all[row])
-            .find(|q| group.is_some() || q.mine != r.theirs)
+            .find(|q| match group {
+                Some(_) => m.quotes_in_group(q),
+                None => q.mine != r.theirs,
+            })
     });
     let thread_root = threads.and_then(|index| index.root(row));
     let thread_summary = thread_root
@@ -2654,9 +2657,10 @@ mod tests {
             m.status = Status::Received;
             m.id = Some(id);
             m.reply_to = reply_to;
+            m.author = (!mine).then_some([1; 32]);
             m
         };
-        let msgs = vec![
+        let mut msgs = vec![
             msg(1, false, 10, None),
             msg(
                 2,
@@ -2677,6 +2681,7 @@ mod tests {
                 }),
             ),
         ];
+        termchat_engine::data::bind_quotes(&mut msgs);
         let index = threads(&msgs);
         let quotes = quote_rows(&msgs);
         let root = msg_view(&msgs[0], 0, &msgs, &quotes, None, [0; 32], Some(&index));

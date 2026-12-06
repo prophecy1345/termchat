@@ -2505,9 +2505,11 @@ fn messages(ui: &mut egui::Ui, p: &Pal, v: View) -> Option<Act> {
                     // In a thread every answer is to its first message: no quote.
                     if let Some(r) = m.reply_to.filter(|_| !in_panel) {
                         let quoted = v.msgs.iter().find(|q| {
-                            q.id == Some(r.id)
-                                && (v.group.is_some() || q.mine != r.theirs)
-                                && !q.deleted
+                            !q.deleted
+                                && match v.group {
+                                    Some(_) => m.quotes_in_group(q),
+                                    None => q.id == Some(r.id) && q.mine != r.theirs,
+                                }
                         });
                         sprites::lead(ui, Icon::Reply, 1.0, p.dim, |ui| {
                             if let Some(q) =

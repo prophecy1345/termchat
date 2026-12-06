@@ -665,6 +665,7 @@ impl Engine {
             poll.expires_in = expires_in;
         }
         let group_local = poll.is_none();
+        let reply_author = reply_to.and_then(|r| crate::data::bind_quote(&group.messages, r.id));
         self.data.groups[g].messages.push(Msg {
             mine: true,
             text: text.to_string(),
@@ -675,6 +676,7 @@ impl Engine {
             poll,
             id: Some(id),
             reply_to,
+            reply_author,
             group_local,
             ..Default::default()
         });
@@ -1912,6 +1914,8 @@ impl Engine {
                 {
                     return;
                 }
+                let reply_author =
+                    reply_to.and_then(|r| crate::data::bind_quote(&group.messages, r.id));
                 group.messages.push(Msg {
                     mine,
                     text,
@@ -1923,6 +1927,7 @@ impl Engine {
                     author: (!mine).then_some(sender),
                     id: Some(id),
                     reply_to,
+                    reply_author,
                     unfetched: !mine,
                     group_unfetched: !mine,
                     ..Default::default()

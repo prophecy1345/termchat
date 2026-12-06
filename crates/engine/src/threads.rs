@@ -121,23 +121,25 @@ fn resolve_roots(messages: &[Msg]) -> Vec<Option<usize>> {
     roots
 }
 
-/// Row by message id; an id seen twice in the group names nothing.
-fn lookup(messages: &[Msg]) -> HashMap<u64, Option<usize>> {
-    let mut out = HashMap::new();
+/// Rows by message id; which of them an answer means is bound on arrival
+/// (ADR-062).
+fn lookup(messages: &[Msg]) -> HashMap<u64, Vec<usize>> {
+    let mut out: HashMap<u64, Vec<usize>> = HashMap::new();
     for (row, m) in messages.iter().enumerate() {
-        let Some(id) = m.id.filter(|_| threadable(m)) else {
-            continue;
-        };
-        out.entry(id)
-            .and_modify(|hit: &mut Option<usize>| *hit = None)
-            .or_insert(Some(row));
+        if let Some(id) = m.id.filter(|_| threadable(m)) {
+            out.entry(id).or_default().push(row);
+        }
     }
     out
 }
 
-fn parent(lookup: &HashMap<u64, Option<usize>>, row: usize, messages: &[Msg]) -> Option<usize> {
+fn parent(lookup: &HashMap<u64, Vec<usize>>, row: usize, messages: &[Msg]) -> Option<usize> {
     let reference = messages[row].reply_to?;
-    lookup.get(&reference.id).copied().flatten()
+    lookup
+        .get(&reference.id)?
+        .iter()
+        .copied()
+        .find(|&up| messages[row].quotes_in_group(&messages[up]))
 }
 
 #[cfg(test)]
@@ -146,9 +148,12 @@ mod tests {
     use crate::data::Msg;
     use termchat_proto::Ref;
 
+    const THEM: [u8; 32] = [5; 32];
+
     fn msg(id: u64, mine: bool, at: u64) -> Msg {
         let mut m = Msg::default();
         m.mine = mine;
+        m.author = (!mine).then_some(THEM);
         m.text = format!("m{id}");
         m.at = at;
         m.status = Status::Received;
@@ -159,6 +164,10 @@ mod tests {
     fn reply(id: u64, mine: bool, at: u64, to: u64, theirs: bool) -> Msg {
         let mut m = msg(id, mine, at);
         m.reply_to = Some(Ref { id: to, theirs });
+        m.reply_author = Some(match theirs {
+            true => crate::data::QuoteAuthor::Member(THEM),
+            false => crate::data::QuoteAuthor::Mine,
+        });
         m
     }
 
@@ -225,6 +234,8 @@ mod tests {
         assert!(index.is_empty());
     }
 
+    /// ADR-062: an answer that came while two messages shared the id binds
+    /// to neither, and stays unbound when one of them is gone.
     #[test]
     fn a_repeated_id_is_ambiguous() {
         let mut group = vec![
@@ -232,9 +243,26 @@ mod tests {
             msg(7, true, 2),
             reply(8, true, 3, 7, true),
         ];
+        group[2].reply_author = None;
+        crate::data::bind_quotes(&mut group);
         assert!(threads(&group).is_empty());
         group.remove(1);
+        assert!(threads(&group).is_empty());
+    }
+
+    /// ADR-062, the case from the review: a member copies the root's id;
+    /// once the root expires, its answers do not move to the copy.
+    #[test]
+    fn a_copied_id_does_not_take_over_a_thread() {
+        let mut group = vec![msg(7, true, 1), reply(8, false, 2, 7, false)];
+        group[1].reply_author = None;
+        crate::data::bind_quotes(&mut group);
         assert_eq!(rows(&threads(&group), 0), [1]);
+        group.push(msg(7, false, 3));
+        assert_eq!(rows(&threads(&group), 0), [1]);
+        group.remove(0);
+        assert!(threads(&group).is_empty());
+        assert!(!group[0].quotes_in_group(&group[1]));
     }
 
     #[test]

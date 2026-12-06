@@ -4849,6 +4849,7 @@ mod tests {
                 theirs: true,
             }),
         ));
+        crate::data::bind_quotes(&mut e.data.groups[g].messages);
         let index = e.group_threads(g).unwrap();
         assert_eq!(index.replies(0), [1, 2]);
         e.reply_group_in_thread(g, 2, "in thread").unwrap();

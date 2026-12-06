@@ -1,6 +1,6 @@
 # ADR-062: A group quote keeps its author
 
-Status: **proposed** (2026-12-06), waits for the owner. Русская версия: [062-group-quote-author.ru.md](062-group-quote-author.ru.md). Answers finding 1 of the security review of 2026-12-06 (`docs/security/review-2026-12-06c.md`). Builds on [ADR-025](025-replies-edits-reactions.md) and [ADR-027](027-small-private-groups.md).
+Status: **accepted** (owner, 2026-12-06). Русская версия: [062-group-quote-author.ru.md](062-group-quote-author.ru.md). Answers finding 1 of the security review of 2026-12-06 (`docs/security/review-2026-12-06c.md`). Builds on [ADR-025](025-replies-edits-reactions.md) and [ADR-027](027-small-private-groups.md).
 
 ## Context
 
@@ -18,8 +18,8 @@ A quote names its target by `Ref { id, theirs }` (ADR-025). In a direct chat `th
 
 Option 3, with option 2 at the moment of binding. No wire change.
 
-- `Msg` gets `reply_author: Option<Ed25519Key>`, kept in the encrypted state file, default `None` (`serde(default)`).
-- On arrival of a group message with `reply_to`, and on our own send: find the messages of this group with that `id` that are not deleted. Exactly one: store its author (ourselves for our own). None or several: store nothing; the quote reads "message no longer here" and starts no thread.
+- `Msg` gets `reply_author: Option<QuoteAuthor>` (`Mine`, or `Member(key)`), kept in the encrypted state file, default `None` (`serde(default)`). `Mine` instead of our own key: our messages carry no author field.
+- On arrival of a group message with `reply_to`, and on our own send: find the messages of this group with that `id`, deleted ones included (a deleted message keeps its thread, ADR-025). Exactly one: store its author (ourselves for our own). None or several: store nothing; the quote reads "message no longer here" and starts no thread.
 - Quote lookup in groups (FFI views, desktop, terminal) and the thread index's `parent` use `id` plus `reply_author`. A message with `reply_to` but no `reply_author` resolves to nothing.
 - Old messages from before this change have no `reply_author`. On the first load after the update, the binding runs once over each group's history under the same rule (exactly one candidate), so quotes that are unambiguous today stay; a copy already in the history makes them read as gone.
 - Direct chats do not change: `theirs` already binds the author.

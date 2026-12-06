@@ -98,6 +98,10 @@ pub struct Data {
     /// Which Arti folder is current: a new one for each change of bridges.
     pub tor_generation: u32,
     pub understands_resent: bool,
+    /// ADR-062: group quotes from before 0.59.5 are bound once, on load.
+    /// A file without the field is older; a new account has nothing to bind.
+    #[serde(default = "older_file")]
+    pub quotes_to_bind: bool,
     /// ADR-028, amendment of 2026-11-26: contacts handed to our devices again
     /// once, so a device behind on a contact's level catches up.
     pub levels_handed: bool,
@@ -769,6 +773,10 @@ pub struct Msg {
     /// The message this one answers; `theirs`: the contact's (ADR-025).
     #[serde(default)]
     pub reply_to: Option<Ref>,
+    /// ADR-062: in a group, who wrote what `reply_to` names, bound when this
+    /// message came; never sent. `None`: nothing to quote, or it was unclear.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reply_author: Option<QuoteAuthor>,
     #[serde(default)]
     pub edited: bool,
     /// Wiped by its author (ADR-025): the text is gone, a line stays.
@@ -1454,6 +1462,12 @@ impl Data {
                 m.status = Status::Failed("not confirmed before exit".into());
             }
         }
+        if data.quotes_to_bind {
+            data.quotes_to_bind = false;
+            data.groups
+                .iter_mut()
+                .for_each(|g| bind_quotes(&mut g.messages));
+        }
         if !data.understands_resent {
             data.understands_resent = true;
             let heard = |c: &&mut Contact| c.understands >= 1;
@@ -1735,6 +1749,58 @@ pub fn size_text(n: u32) -> String {
 
 /// Names a message across time: rows move as older messages expire, so a
 /// dialog or a draft that acts on one later keeps this, not its row.
+fn older_file() -> bool {
+    true
+}
+
+/// ADR-062: who wrote a quoted group message, as seen here.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
+pub enum QuoteAuthor {
+    Mine,
+    Member(Ed25519Key),
+}
+
+impl Msg {
+    fn quote_author(&self) -> Option<QuoteAuthor> {
+        match self.mine {
+            true => Some(QuoteAuthor::Mine),
+            false => self.author.map(QuoteAuthor::Member),
+        }
+    }
+
+    /// ADR-062: `q` is what this group message quotes: the id and the author
+    /// bound on arrival. A copy of the id by someone else never matches.
+    /// A deleted `q` still matches: its thread stays, its quote shows it gone.
+    pub fn quotes_in_group(&self, q: &Msg) -> bool {
+        self.reply_to.is_some_and(|r| q.id == Some(r.id))
+            && self.reply_author.is_some()
+            && q.quote_author() == self.reply_author
+    }
+}
+
+/// ADR-062: the author of the one message named `id` in `before`; none when
+/// there is none or more than one. A deleted one counts: its thread stays.
+pub fn bind_quote(before: &[Msg], id: u64) -> Option<QuoteAuthor> {
+    let mut hits = before.iter().filter(|q| q.id == Some(id));
+    match (hits.next(), hits.next()) {
+        (Some(q), None) => q.quote_author(),
+        _ => None,
+    }
+}
+
+/// ADR-062: binds every unbound quote of a group's history, each against
+/// the messages before it.
+pub fn bind_quotes(msgs: &mut [Msg]) {
+    for row in 0..msgs.len() {
+        if let Some(r) = msgs[row]
+            .reply_to
+            .filter(|_| msgs[row].reply_author.is_none())
+        {
+            msgs[row].reply_author = bind_quote(&msgs[..row], r.id);
+        }
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct MsgKey {
     pub id: Option<u64>,
@@ -2276,6 +2342,19 @@ mod tests {
         let shown = format!("{key:?}");
         assert!(shown.contains("AiKey"));
         assert!(!shown.contains("provider-secret"));
+    }
+
+    /// ADR-062: an older file binds its group quotes once; a new account and
+    /// a file saved since do not bind again.
+    #[test]
+    fn group_quotes_of_an_older_file_are_bound_once() {
+        assert!(!Data::default().quotes_to_bind);
+        let older: Data = serde_json::from_str("{}").unwrap();
+        assert!(older.quotes_to_bind);
+        let loaded = Data::from_json("{}").unwrap();
+        assert!(!loaded.quotes_to_bind);
+        let saved = serde_json::to_string(&loaded).unwrap();
+        assert!(!Data::from_json(&saved).unwrap().quotes_to_bind);
     }
 
     #[test]

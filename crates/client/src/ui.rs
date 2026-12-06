@@ -931,9 +931,13 @@ fn chat_pane(
             (false, false) => Style::new(),
         };
         if let Some(r) = msg.reply_to.filter(|r| Some(r.id) != thread_root) {
-            // In a group ids are enough: each is random, and names no side.
+            // In a group the author bound on arrival names it (ADR-062).
             let quoted = msgs.iter().find(|q| {
-                q.id == Some(r.id) && (group.is_some() || q.mine != r.theirs) && !q.deleted
+                !q.deleted
+                    && match group {
+                        Some(_) => msg.quotes_in_group(q),
+                        None => q.id == Some(r.id) && q.mine != r.theirs,
+                    }
             });
             let quote = match quoted {
                 Some(q) if show_formatting && q.file.is_none() && q.poll.is_none() => {
