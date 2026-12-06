@@ -722,6 +722,13 @@ pub enum Body {
     PollClose {
         id: u64,
     },
+    /// ADR-064: pin `target` (`author` its author, in a group only), or
+    /// unpin with `None`. `at` is the sender's clock and orders pins.
+    Pin {
+        target: Option<Ref>,
+        author: Option<Ed25519Key>,
+        at: u64,
+    },
     /// A kind this version does not know, from a newer client (ADR-025): its
     /// `seq` counts, nothing is shown. Never on the wire; keep it last, and
     /// put new kinds above it.
@@ -733,14 +740,18 @@ pub enum Body {
 pub const MAX_GROUP_MEMBERS: usize = 32;
 
 /// Kinds of `Body` on the wire: every variant but `Unknown`.
-const KNOWN_KINDS: u32 = 46;
+const KNOWN_KINDS: u32 = 47;
 
 /// What `Understands` says this version reads: 1 = ADR-025, 2 = groups
 /// (ADR-027), 3 = devices (ADR-028), 4 = devices that prove themselves and
 /// copies that name their chat (ADR-030), 5 = receipts (ADR-041), 6 = several
 /// group admins (ADR-042), 7 = documents on request (ADR-043), 8 =
-/// introductions (ADR-045), 9 = notes to self (ADR-046), 10 = polls (ADR-057).
-pub const UNDERSTANDS: u16 = POLLS_LEVEL;
+/// introductions (ADR-045), 9 = notes to self (ADR-046), 10 = polls (ADR-057),
+/// 11 = pinned messages (ADR-064).
+pub const UNDERSTANDS: u16 = PINS_LEVEL;
+
+/// The level from which a contact takes a pinned message (ADR-064).
+pub const PINS_LEVEL: u16 = 11;
 
 pub const POLLS_LEVEL: u16 = 10;
 pub const MAX_POLL_OPTIONS: usize = 10;
@@ -1423,6 +1434,12 @@ fn check_body(body: &Body) -> Result<(), Error> {
         Body::FileAck { next, .. } if usize::from(*next) > large_chunks(MAX_LARGE_FILE_BYTES) => {
             Err(Error::Malformed)
         }
+        // ADR-064: an author without a message it belongs to is nonsense.
+        Body::Pin {
+            target: None,
+            author: Some(_),
+            ..
+        } => Err(Error::Malformed),
         _ => Ok(()),
     }
 }
@@ -1633,9 +1650,108 @@ mod tests {
         };
         let raw = postcard::to_allocvec(&with(note)).unwrap();
         assert_eq!(raw[head.len()], 42);
-        let raw = postcard::to_allocvec(&with(Body::PollClose { id: 1 })).unwrap();
+        let raw = postcard::to_allocvec(&with(Body::Pin {
+            target: None,
+            author: None,
+            at: 1,
+        }))
+        .unwrap();
         assert_eq!(u32::from(raw[head.len()]), KNOWN_KINDS - 1);
-        assert_eq!(raw[head.len()], 45);
+        assert_eq!(raw[head.len()], 46);
+    }
+
+    #[test]
+    fn pins_round_trip_in_chats_groups_and_one_level_copies() {
+        let target = Ref {
+            id: u64::MAX,
+            theirs: true,
+        };
+        for body in [
+            Body::Pin {
+                target: Some(target),
+                author: Some([3; 32]),
+                at: u64::MAX,
+            },
+            Body::Pin {
+                target: Some(target),
+                author: None,
+                at: 0,
+            },
+            Body::Pin {
+                target: None,
+                author: None,
+                at: 1,
+            },
+        ] {
+            let inner = with(body.clone());
+            assert_eq!(Inner::from_padded(&inner.to_padded().unwrap()), Ok(inner));
+            let group = GroupInner {
+                sender: [1; 32],
+                group: [2; 16],
+                body: body.clone(),
+            };
+            assert_eq!(
+                GroupInner::from_padded(&group.to_padded().unwrap()),
+                Ok(group)
+            );
+            let copy = with(Body::Copy {
+                contact: [2; 32],
+                body: Box::new(body.clone()),
+            });
+            assert_eq!(Inner::from_padded(&copy.to_padded().unwrap()), Ok(copy));
+            let note = with(Body::Note {
+                body: Box::new(body),
+            });
+            assert_eq!(
+                Inner::from_padded(&pad(postcard::to_allocvec(&note).unwrap())),
+                Err(Error::Malformed)
+            );
+        }
+    }
+
+    #[test]
+    fn malformed_pins_are_rejected_by_the_wire_decoder() {
+        let bad = with(Body::Pin {
+            target: None,
+            author: Some([3; 32]),
+            at: 1,
+        });
+        assert_eq!(bad.to_padded(), Err(Error::Malformed));
+        assert_eq!(
+            Inner::from_padded(&pad(postcard::to_allocvec(&bad).unwrap())),
+            Err(Error::Malformed)
+        );
+        let group = GroupInner {
+            sender: [1; 32],
+            group: [2; 16],
+            body: bad.body.clone(),
+        };
+        assert_eq!(
+            GroupInner::from_padded(&pad(postcard::to_allocvec(&group).unwrap())),
+            Err(Error::Malformed)
+        );
+        // Cut short inside the pin's fields, and trailing bytes.
+        let good = with(Body::Pin {
+            target: Some(Ref {
+                id: 1,
+                theirs: true,
+            }),
+            author: Some([3; 32]),
+            at: 1,
+        });
+        let raw = postcard::to_allocvec(&good).unwrap();
+        for cut in [raw.len() - 1, raw.len() - 32, raw.len() - 33] {
+            assert!(matches!(
+                Inner::from_padded(&pad(raw[..cut].to_vec())),
+                Err(Error::Malformed)
+            ));
+        }
+        let mut trailed = raw;
+        trailed.extend(b"x");
+        assert!(matches!(
+            Inner::from_padded(&pad(trailed)),
+            Err(Error::Malformed)
+        ));
     }
 
     #[test]

@@ -2862,6 +2862,8 @@ impl Engine {
             Body::Poll { .. } | Body::Vote { .. } | Body::PollClose { .. } => {
                 return self.persist();
             }
+            // ADR-064: applied once the engine handles pins; dropped here.
+            Body::Pin { .. } => return self.persist(),
             // Pointing at messages waits for the request to be accepted.
             Body::Edit { .. } | Body::Delete { .. } | Body::React { .. } if got.request => {
                 return self.persist();
