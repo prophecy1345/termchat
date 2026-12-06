@@ -154,7 +154,7 @@ fun Group(m: Model, index: UInt) {
                             m.changed()
                         }
                     }
-                }, group = true, view = { viewing = msg.fileId }, picking = picked != null, marked = msg.id?.let { Picked(it, msg.mine) in picked.orEmpty() } ?: false, formatted = m.showFormatting, parse = { a.parseMarkdown(it) }, askPack = !msg.mine && msg.fileName == null && a.missingEmojiPack(msg.text) != null) { keep ->
+                }, group = true, view = { viewing = msg.fileId }, picking = picked != null, marked = msg.id?.let { Picked(it, msg.mine) in picked.orEmpty() } ?: false, formatted = m.showFormatting, parse = { a.parseMarkdown(it) }, askPack = !msg.mine && msg.fileName == null && a.missingEmojiPack(msg.text) != null, openThread = msg.threadRoot?.let { root -> { m.screen = Screen.Thread(index, true, root) } }) { keep ->
                     val id = msg.fileId
                     if (id != null) if (keep) {
                         saving = id

@@ -350,7 +350,7 @@ fun Chat(m: Model, index: UInt, ask: String? = null) {
                     m.changed()
                 }
                 val marked = msg.id?.let { Picked(it, msg.mine) in picked.orEmpty() } ?: false
-                Bubble(msg, c.rich, act, download = download, view = { viewing = msg.fileId }, star = if (c.notes) ({ runCatching { a.toggleStar(at) }.onFailure { m.note = it.message ?: "$it" }; m.changed() }) else null, picking = picked != null, marked = marked, formatted = m.showFormatting && query == null, parse = { a.parseMarkdown(it) }, askPack = !msg.mine && msg.fileName == null && a.missingEmojiPack(msg.text) != null, answer = { line -> runCatching { a.send(index, line) }.onFailure { m.note = it.message ?: "$it" }; m.changed() }, secret = { code, value -> runCatching { a.sendSecret(index, code, value) }.onFailure { m.note = it.message ?: "$it" }; m.changed() }) { keep ->
+                Bubble(msg, c.rich, act, download = download, view = { viewing = msg.fileId }, star = if (c.notes) ({ runCatching { a.toggleStar(at) }.onFailure { m.note = it.message ?: "$it" }; m.changed() }) else null, picking = picked != null, marked = marked, formatted = m.showFormatting && query == null, parse = { a.parseMarkdown(it) }, askPack = !msg.mine && msg.fileName == null && a.missingEmojiPack(msg.text) != null, answer = { line -> runCatching { a.send(index, line) }.onFailure { m.note = it.message ?: "$it" }; m.changed() }, secret = { code, value -> runCatching { a.sendSecret(index, code, value) }.onFailure { m.note = it.message ?: "$it" }; m.changed() }, openThread = if (c.notes || c.ai) null else msg.threadRoot?.let { root -> { m.screen = Screen.Thread(index, false, root) } }) { keep ->
                     val id = msg.fileId
                     if (id != null) if (keep) {
                         saving = id
@@ -694,7 +694,7 @@ private fun Header(m: Model, c: ContactView, ask: (String) -> Unit) {
 }
 
 @Composable
-internal fun Bubble(msg: MessageView, rich: Boolean, act: (String) -> Unit, group: Boolean = false, download: () -> Unit = {}, view: () -> Unit = {}, star: (() -> Unit)? = null, picking: Boolean = false, marked: Boolean = false, formatted: Boolean, parse: (String) -> List<MarkdownBlock>? = { parseMarkdown(it) }, askPack: Boolean = false, answer: (String) -> Unit = {}, secret: (code: String, value: String) -> Unit = { _, _ -> }, file: (save: Boolean) -> Unit) {
+internal fun Bubble(msg: MessageView, rich: Boolean, act: (String) -> Unit, group: Boolean = false, download: () -> Unit = {}, view: () -> Unit = {}, star: (() -> Unit)? = null, picking: Boolean = false, marked: Boolean = false, formatted: Boolean, parse: (String) -> List<MarkdownBlock>? = { parseMarkdown(it) }, askPack: Boolean = false, answer: (String) -> Unit = {}, secret: (code: String, value: String) -> Unit = { _, _ -> }, openThread: (() -> Unit)? = null, inThread: Boolean = false, file: (save: Boolean) -> Unit) {
     if (msg.system) {
         Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
             val box = Modifier.border(1.dp, Tc.line, corner).padding(horizontal = 12.dp, vertical = 6.dp)
@@ -767,8 +767,8 @@ internal fun Bubble(msg: MessageView, rich: Boolean, act: (String) -> Unit, grou
                             ) { Sprite(r, 28.dp) }
                         }
                     }
-                    // ADR-046: a note answers no one.
-                    if (star == null) item("Answer", "answer")
+                    // ADR-046: a note answers no one; in a thread every answer goes to its root.
+                    if (star == null && !inThread) item("Answer", "answer")
                 }
                 // ADR-046 amendment 1: in Notes, our reaction is a star.
                 star?.let { go -> if (msg.mine && !msg.deleted) DropdownMenuItem({ Text(if (msg.myReaction != null) "Unstar" else "Star", style = Tc.mono) }, { menu = false; go() }) }
@@ -780,7 +780,7 @@ internal fun Bubble(msg: MessageView, rich: Boolean, act: (String) -> Unit, grou
                     if (msg.poll == null) item("Edit", "edit")
                     item(if (group) "Delete for everyone" else if (star != null) "Delete" else "Delete for both", "delete")
                 }
-                if (msg.id != null) item("Select", "pick")
+                if (msg.id != null && !inThread) item("Select", "pick")
             }
         }
         if (msg.fileUnsaved) {
@@ -821,6 +821,14 @@ internal fun Bubble(msg: MessageView, rich: Boolean, act: (String) -> Unit, grou
                 }
                 Flat("No", enabled = !sent, color = Tc.dim) { sent = true; answer("no ${msg.secretCode}") }
             }
+        }
+        if (msg.threadReplies > 0u && openThread != null) {
+            val n = msg.threadReplies
+            Text(
+                "$n repl${if (n == 1u) "y" else "ies"} · last ${age(msg.threadLastAt)}",
+                style = Tc.small.copy(color = Tc.lime),
+                modifier = Modifier.padding(top = 3.dp, start = 2.dp).clickable { openThread() },
+            )
         }
         val failed = msg.mine && msg.status !in setOf("sent", "sending", "queued")
         val meta = when {

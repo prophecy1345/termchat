@@ -39,6 +39,8 @@ sealed interface Screen {
     data object Devices : Screen
     /** ADR-028: this new device's link code. */
     data object LinkCode : Screen
+    /** A thread: its root and the flat answers to it, over the chat or group it is in. */
+    data class Thread(val index: UInt, val group: Boolean, val root: app.termchat.engine.MessageKey) : Screen
 }
 
 /** Everything on screen; the engine reports through [Listener] on its own thread. */
@@ -62,6 +64,9 @@ class Model(private val context: Context) : Listener {
     var notice by mutableStateOf<String?>(null)
     var aiForm by mutableStateOf(false)
     var wipeAnyway by mutableStateOf<String?>(null)
+    /** What was typed in a thread's composer, and which thread it belongs to. */
+    var threadDraft by mutableStateOf("")
+    var threadDraftKey by mutableStateOf("")
     var leaving by mutableStateOf(false)
     /** Shown on the first-run screen after a wipe. */
     var wipedNote by mutableStateOf("")

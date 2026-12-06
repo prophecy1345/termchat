@@ -1,0 +1,180 @@
+package app.termchat
+
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Text
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.unit.dp
+import app.termchat.engine.MessageKey
+import app.termchat.engine.Place
+
+/** One thread: its root at the top, then every answer to it, oldest first. */
+@Composable
+fun ThreadScreen(m: Model, thread: Screen.Thread) {
+    val a = m.account ?: return
+    @Suppress("UNUSED_EXPRESSION") m.version
+    val msgs = runCatching {
+        if (thread.group) a.groupThreadMessages(thread.index, thread.root)
+        else a.threadMessages(thread.index, thread.root)
+    }.getOrDefault(emptyList())
+    val back: () -> Unit = {
+        m.screen = if (thread.group) Screen.Group(thread.index) else Screen.Chat(thread.index)
+    }
+    BackHandler(onBack = back)
+    if (msgs.isEmpty()) {
+        LaunchedEffect(Unit) { back() }
+        return
+    }
+    val context = LocalContext.current
+    val fail: (Throwable) -> Unit = { m.note = it.message ?: "$it" }
+    val place = if (thread.group) Place.Group(thread.index) else Place.Chat(thread.index)
+    val draftKey = "${thread.index}:${thread.group}:${thread.root.id}:${thread.root.at}"
+    var text by remember(thread.root) {
+        val saved = m.threadDraft.takeIf { m.threadDraftKey == draftKey }.orEmpty()
+        mutableStateOf(TextFieldValue(saved, TextRange(saved.length)))
+    }
+    val updateText: (TextFieldValue) -> Unit = {
+        text = it
+        m.threadDraftKey = draftKey
+        m.threadDraft = it.text
+    }
+    // An edit of our message, by key: rows move as older ones expire.
+    var edit by remember(thread.root) { mutableStateOf<Pair<MessageKey, String>?>(null) }
+    var unsend by remember(thread.root) { mutableStateOf<MessageKey?>(null) }
+    var forwarding by remember(thread.root) { mutableStateOf<MessageKey?>(null) }
+    var reminding by remember(thread.root) { mutableStateOf<ULong?>(null) }
+    var voters by remember(thread.root) { mutableStateOf<Pair<String, ULong>?>(null) }
+    val gid = if (thread.group) a.groups().firstOrNull { it.index == thread.index }?.id else null
+    // Reactions and votes take a row in the whole chat, not in the thread.
+    val rowOf = { msg: app.termchat.engine.MessageView ->
+        runCatching {
+            val all = if (thread.group) a.groupMessages(thread.index) else a.messages(thread.index)
+            all.indexOfFirst { it.id != null && it.id == msg.id && it.mine == msg.mine && it.at == msg.at }.takeIf { it >= 0 }?.toUInt()
+        }.getOrNull()
+    }
+    Column(Modifier.fillMaxSize()) {
+        Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+            IconTap("back", "Back to the chat") { back() }
+            Text("Thread · ${msgs.size - 1} repl${if (msgs.size == 2) "y" else "ies"}", style = Tc.name, modifier = Modifier.padding(start = 8.dp))
+        }
+        Line()
+        LazyColumn(
+            Modifier.weight(1f).fillMaxWidth().padding(horizontal = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+            contentPadding = PaddingValues(vertical = 12.dp),
+        ) {
+            items(msgs) { msg ->
+                val key = MessageKey(msg.id, msg.mine, msg.at)
+                Bubble(msg, true, { what ->
+                    when (what) {
+                        "edit" -> {
+                            edit = key to ""
+                            text = TextFieldValue(msg.text, TextRange(msg.text.length))
+                        }
+                        "delete" -> unsend = key
+                        "copy" -> copySensitive(context, msg.text)
+                        "forward" -> forwarding = key
+                        "remind" -> reminding = msg.id
+                        "voters" -> {
+                            val poll = msg.poll
+                            val id = msg.id
+                            if (poll != null && id != null) voters = poll.author to id
+                        }
+                        "close-poll" -> {
+                            val poll = msg.poll
+                            val id = msg.id
+                            if (poll != null && id != null && gid != null) {
+                                runCatching { a.closePoll(gid, poll.author, id) }.onFailure(fail)
+                                m.changed()
+                            }
+                        }
+                        else -> {
+                            val choice = what.removePrefix("vote:").toUByteOrNull()
+                            val poll = msg.poll
+                            val id = msg.id
+                            if (choice != null && what.startsWith("vote:") && poll != null && id != null) {
+                                if (gid != null) runCatching { a.togglePollOption(gid, poll.author, id, choice) }.onFailure(fail)
+                            } else if (choice != null && !what.startsWith("vote:")) {
+                                val row = rowOf(msg)
+                                if (row != null) {
+                                    val tap = if (msg.myReaction == choice) null else choice
+                                    runCatching {
+                                        if (thread.group) a.reactGroup(thread.index, row, tap) else a.react(thread.index, row, tap)
+                                    }.onFailure(fail)
+                                }
+                            }
+                            m.changed()
+                        }
+                    }
+                }, group = thread.group, formatted = m.showFormatting, parse = { a.parseMarkdown(it) }, inThread = true) { }
+            }
+        }
+        if (m.note.isNotEmpty()) Text(m.note, style = Tc.small.copy(color = Tc.warn), modifier = Modifier.padding(horizontal = 12.dp))
+        edit?.let { (key, _) ->
+            Row(Modifier.fillMaxWidth().padding(start = 12.dp, end = 4.dp, top = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                IconText("edit", "Editing your message", Tc.mono, Tc.lime, Modifier.weight(1f))
+                IconTap("close", "Cancel") {
+                    text = TextFieldValue("")
+                    updateText(TextFieldValue(""))
+                    edit = null
+                }
+            }
+        }
+        Row(Modifier.fillMaxWidth().padding(12.dp), verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            Field(text, updateText, "Answer in the thread", Modifier.weight(1f).heightIn(min = 48.dp), singleLine = false, maxLines = 6)
+            Flat(if (edit != null) "Save" else "Send", enabled = text.text.isNotBlank(), color = Tc.lime, modifier = Modifier.height(48.dp)) {
+                runCatching {
+                    val ed = edit
+                    if (ed != null) {
+                        if (thread.group) a.editGroupMessage(thread.index, ed.first, text.text)
+                        else a.editMessage(thread.index, ed.first, text.text)
+                    } else {
+                        if (thread.group) a.replyGroupInThread(thread.index, thread.root, text.text)
+                        else a.replyInThread(thread.index, thread.root, text.text)
+                    }
+                }.onSuccess {
+                    text = TextFieldValue("")
+                    edit = null
+                    m.threadDraft = ""
+                    m.threadDraftKey = ""
+                    m.note = ""
+                    m.changed()
+                }.onFailure(fail)
+            }
+        }
+    }
+    forwarding?.let { at -> ForwardTo(m, place, at) { forwarding = null } }
+    reminding?.let { id -> RemindIn(m, place, id) { reminding = null } }
+    voters?.let { (author, id) ->
+        runCatching { a.groupMessages(thread.index).firstOrNull { it.id == id }?.poll }.getOrNull()?.let { poll ->
+            PollVoters(poll) { voters = null }
+        }
+    }
+    unsend?.let { at ->
+        AlertDialog(
+            onDismissRequest = { unsend = null },
+            containerColor = Tc.surface,
+            shape = corner,
+            title = { Text("Delete the message?", style = Tc.name) },
+            text = { Text(if (thread.group) "It goes for everyone in the group." else "It goes for both of you. Their app removes it; a copy or screenshot they made stays.", style = Tc.mono) },
+            confirmButton = {
+                Flat("Delete", color = Tc.danger) {
+                    runCatching {
+                        if (thread.group) a.deleteGroupMessage(thread.index, at) else a.deleteMessage(thread.index, at)
+                    }.onFailure(fail)
+                    unsend = null
+                    m.changed()
+                }
+            },
+            dismissButton = { Flat("Cancel", color = Tc.dim) { unsend = null } },
+        )
+    }
+}

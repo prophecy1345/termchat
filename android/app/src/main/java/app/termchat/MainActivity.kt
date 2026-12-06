@@ -102,6 +102,7 @@ private fun Root(m: Model) {
             Screen.Chats -> Chats(m)
             is Screen.Chat -> Chat(m, s.index, s.ask)
             is Screen.Group -> Group(m, s.index)
+            is Screen.Thread -> ThreadScreen(m, s)
             Screen.Invite -> Invite(m)
             Screen.Add -> Add(m)
             is Screen.Settings -> Settings(m, s.tab)
