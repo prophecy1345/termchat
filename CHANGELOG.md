@@ -3,6 +3,14 @@
 Shown inside termchat.app: Ctrl+P, n in the terminal, Settings → What's new in
 the desktop app.
 
+## 0.59.7
+
+- Relay: behind the Docker Compose setup, each client has its own
+  limits again. Since 0.59.5 all of them shared Caddy's address. New
+  flag `--trust-proxy-from <IP>` names a proxy that is not on the same
+  machine; update `deploy/docker-compose.yml` and run
+  `docker compose up -d`.
+
 ## 0.59.6
 
 - Android: downloading a document, starring a note and asking for an

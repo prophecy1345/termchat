@@ -1,0 +1,1 @@
+Relay: the Docker Compose setup keeps per-client limits again behind Caddy.
