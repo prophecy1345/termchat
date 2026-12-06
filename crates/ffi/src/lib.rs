@@ -420,6 +420,8 @@ pub struct MessageView {
     pub thread_replies: u32,
     pub thread_last_at: u64,
     pub thread_root: Option<MessageKey>,
+    /// An answer inside a group thread: shown there, not in the group's list.
+    pub in_thread: bool,
     /// Indices into `reactions()`.
     pub their_reaction: Option<u8>,
     pub my_reaction: Option<u8>,
@@ -1094,6 +1096,7 @@ fn msg_view(
         thread_replies: u32::try_from(thread_summary.map_or(0, |s| s.count)).unwrap_or(u32::MAX),
         thread_last_at: thread_summary.map_or(0, |s| s.last_at),
         thread_root: thread_root.map(|root| msg_key(&all[root])),
+        in_thread: threads.is_some_and(|index| index.in_thread(row)),
         their_reaction: if group.is_some() {
             None
         } else {
@@ -1117,24 +1120,18 @@ fn msg_view(
     }
 }
 
-fn chat_msg_view(
-    e: &Engine,
-    i: usize,
-    row: usize,
-    threads: Option<&engine::ThreadIndex>,
-) -> Option<MessageView> {
+fn chat_msg_view(e: &Engine, i: usize, row: usize) -> Option<MessageView> {
     let c = e.data.contacts.get(i)?;
     let m = c.messages.get(row)?;
-    let mut view = msg_view(m, row, &c.messages, None, e.me(), threads);
+    let mut view = msg_view(m, row, &c.messages, None, e.me(), None);
     view.answers = answers(m, &c.messages[row + 1..], c.notes);
     view.secret_code = secret_code(m, &c.messages[row + 1..]);
     Some(view)
 }
 
 fn chat_msg_views(e: &Engine, i: usize) -> Vec<MessageView> {
-    let threads = e.chat_threads(i);
     (0..e.data.contacts[i].messages.len())
-        .filter_map(|row| chat_msg_view(e, i, row, threads.as_ref()))
+        .filter_map(|row| chat_msg_view(e, i, row))
         .collect()
 }
 
@@ -1179,14 +1176,6 @@ fn group_msg_views(e: &Engine, g: usize) -> Vec<MessageView> {
     (0..x.messages.len())
         .filter_map(|row| group_msg_view(e, g, row, &reactions, threads.as_ref()))
         .collect()
-}
-
-fn thread_rows(index: &engine::ThreadIndex, row: usize) -> std::result::Result<Vec<usize>, String> {
-    let root = index.root(row).ok_or("no thread here")?;
-    let mut rows = Vec::with_capacity(index.replies(root).len() + 1);
-    rows.push(root);
-    rows.extend_from_slice(index.replies(root));
-    Ok(rows)
 }
 
 fn event(e: &Engine, h: Happened) -> Event {
@@ -1612,26 +1601,6 @@ impl Account {
         self.with(index, |e, i| chat_msg_views(e, i))
     }
 
-    pub fn thread_messages(&self, index: u32, msg: MessageKey) -> Result<Vec<MessageView>> {
-        Ok(self.with(index, |e, i| {
-            let row = row(&e.data.contacts[i].messages, msg)?;
-            let threads = e.chat_threads(i).ok_or("no thread here")?;
-            let rows = thread_rows(&threads, row)?;
-            Ok::<Vec<MessageView>, String>(
-                rows.into_iter()
-                    .filter_map(|row| chat_msg_view(e, i, row, Some(&threads)))
-                    .collect(),
-            )
-        })??)
-    }
-
-    pub fn reply_in_thread(&self, index: u32, msg: MessageKey, text: String) -> Result<()> {
-        Ok(self.with(index, |e, i| {
-            let m = row(&e.data.contacts[i].messages, msg)?;
-            e.reply_in_thread(i, m, &text)
-        })??)
-    }
-
     /// Groups in a stable order, like `contacts()`.
     pub fn groups(&self) -> Vec<GroupView> {
         let e = self.lock();
@@ -1666,7 +1635,7 @@ impl Account {
         Ok(self.with_group(group, |e, g| {
             let row = row(&e.data.groups[g].messages, msg)?;
             let threads = e.group_threads(g).ok_or("no thread here")?;
-            let rows = thread_rows(&threads, row)?;
+            let rows = threads.rows(row, &e.data.groups[g].messages);
             let reactions = e.data.groups[g].reactions_by_message();
             Ok::<Vec<MessageView>, String>(
                 rows.into_iter()
@@ -2625,7 +2594,7 @@ mod tests {
     #[test]
     fn thread_views_carry_the_engine_index_without_kotlin_work() {
         use termchat_core::proto::Ref;
-        use termchat_engine::engine::{ChatScope, threads};
+        use termchat_engine::engine::threads;
 
         let msg = |id, mine, at, reply_to| {
             let mut m = Msg::default();
@@ -2658,14 +2627,15 @@ mod tests {
                 }),
             ),
         ];
-        let index = threads(&msgs, ChatScope::Direct);
+        let index = threads(&msgs);
         let root = msg_view(&msgs[0], 0, &msgs, None, [0; 32], Some(&index));
         let reply = msg_view(&msgs[2], 2, &msgs, None, [0; 32], Some(&index));
         assert_eq!((root.thread_replies, root.thread_last_at), (2, 30));
         assert_eq!(root.thread_root.map(|k| k.id), Some(Some(1)));
         assert_eq!(reply.thread_replies, 0);
         assert_eq!(reply.thread_root.map(|k| k.id), Some(Some(1)));
-        assert_eq!(thread_rows(&index, 2).unwrap(), [0, 1, 2]);
+        assert!(!root.in_thread && reply.in_thread);
+        assert_eq!(index.rows(2, &msgs), [0, 1, 2]);
     }
 
     #[test]
