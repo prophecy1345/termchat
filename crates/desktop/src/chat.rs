@@ -195,6 +195,8 @@ pub struct Chat {
     compose: Compose,
     /// The open thread's root, when its panel is open.
     thread: Option<MsgKey>,
+    /// ADR-064: the pinned message to scroll to once, then forget.
+    pin_jump: Option<MsgKey>,
     /// The open chat's threads, rebuilt when its messages change.
     threads: Option<ThreadIndex>,
     threads_dirty: bool,
@@ -252,6 +254,9 @@ enum Act {
     Forward(usize),
     Reply(usize),
     OpenThread(usize),
+    /// ADR-064: pin this message, or take the conversation's pin off.
+    Pin(usize),
+    Unpin,
     Edit(usize),
     Delete(usize),
     React(usize, u8),
@@ -285,6 +290,7 @@ impl Chat {
             viewer: None,
             compose: Compose::New,
             thread: None,
+            pin_jump: None,
             threads: None,
             threads_dirty: true,
             threads_len: 0,
@@ -980,6 +986,12 @@ impl Chat {
             .show(ui, |ui| {
                 let all = ui.max_rect().expand(12.0);
                 crate::synth::backdrop(ui, p, all, false);
+                self.pin_bar(ui, p, at);
+                let scroll_to = self.pin_jump;
+                let (can_pin, has_pin) = match at {
+                    Open::Chat(i) => (self.engine.can_pin(i), self.engine.has_pin(i)),
+                    Open::Group(g) => (self.engine.can_pin_group(g), self.engine.group_has_pin(g)),
+                };
                 egui::ScrollArea::vertical()
                     .auto_shrink(false)
                     .stick_to_bottom(true)
@@ -1013,12 +1025,61 @@ impl Chat {
                             picked: self.picked.as_deref(),
                             threads: self.threads.as_ref(),
                             rows: None,
+                            can_pin,
+                            has_pin,
+                            scroll_to,
                         };
                         if let Some(act) = messages(ui, p, view) {
                             self.act(at, act);
                         }
                     });
+                self.pin_jump = None;
             });
+    }
+
+    /// ADR-064: the pinned message as a row over the history; a click jumps
+    /// to it, opening its thread when it answers in one.
+    fn pin_bar(&mut self, ui: &mut egui::Ui, p: &Pal, at: Open) {
+        let key = match at {
+            Open::Chat(i) => self.engine.pin_view(i),
+            Open::Group(g) => self.engine.group_pin_view(g),
+        };
+        let Some(key) = key else { return };
+        let Some(row) = key.row(self.msgs(at)) else {
+            return;
+        };
+        let m = &self.msgs(at)[row];
+        let text = m
+            .file
+            .as_ref()
+            .map_or_else(|| m.text.clone(), |f| f.label());
+        let first = text.lines().next().unwrap_or_default();
+        let preview: String = first.chars().take(80).collect();
+        let preview = match preview.len() < first.len() {
+            true => format!("{preview}…"),
+            false => preview,
+        };
+        let frame = egui::Frame::new()
+            .fill(p.bg)
+            .inner_margin(egui::Margin::symmetric(8, 4))
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    sprites::icon(ui, Icon::Pin, 1.0, p.accent);
+                    markdown::show(ui, p, &preview, false, &self.engine.data.drawable_packs);
+                });
+            });
+        let click = ui.interact(
+            frame.response.rect,
+            ui.make_persistent_id("pin-bar"),
+            egui::Sense::click(),
+        );
+        if click.clicked() {
+            if let Some(root) = self.thread_root(self.msgs(at), row) {
+                self.thread = Some(root);
+                self.focus_thread = true;
+            }
+            self.pin_jump = Some(key);
+        }
     }
 
     fn group_header(&mut self, ui: &mut egui::Ui, p: &Pal, g: usize) {
@@ -1245,6 +1306,9 @@ impl Chat {
                     picked: None,
                     threads: self.threads.as_ref(),
                     rows: Some(&rows),
+                    can_pin: self.engine.can_pin_group(g),
+                    has_pin: self.engine.group_has_pin(g),
+                    scroll_to: self.pin_jump,
                 };
                 messages(ui, p, view)
             })
@@ -1461,6 +1525,24 @@ impl Chat {
                         let to = (mine != Some(r)).then_some(r);
                         self.engine.react_group(g, n, to)
                     }
+                };
+                if let Err(e) = done {
+                    self.status = e;
+                }
+            }
+            Act::Pin(n) => {
+                let done = match at {
+                    Open::Chat(i) => self.engine.pin_message(i, n),
+                    Open::Group(g) => self.engine.pin_group_message(g, n),
+                };
+                if let Err(e) = done {
+                    self.status = e;
+                }
+            }
+            Act::Unpin => {
+                let done = match at {
+                    Open::Chat(i) => self.engine.unpin(i),
+                    Open::Group(g) => self.engine.unpin_group(g),
                 };
                 if let Err(e) = done {
                     self.status = e;
@@ -2419,6 +2501,11 @@ struct View<'a> {
     /// The thread panel: only these rows, in this order, with no quote and
     /// no way into a thread (audit 2026-12-06b, finding 8).
     rows: Option<&'a [usize]>,
+    /// ADR-064: the menu offers Pin, and Unpin while a pin target exists.
+    can_pin: bool,
+    has_pin: bool,
+    /// ADR-064: scroll to the row with this key once.
+    scroll_to: Option<MsgKey>,
 }
 
 /// Our reaction to `m` in group `g`.
@@ -2623,6 +2710,9 @@ fn messages(ui: &mut egui::Ui, p: &Pal, v: View) -> Option<Act> {
                     }
                 })
                 .response;
+            if v.scroll_to.is_some_and(|k| k == MsgKey::of(m)) {
+                bubble.scroll_to_me(Some(Align::Center));
+            }
             ui.ctx().data_mut(|d| d.insert_temp(under_id, bubble.rect));
             let pointable = v.rich && m.id.is_some() && !m.deleted;
             // ADR-046: a note answers no one and takes no reactions.
@@ -2676,6 +2766,16 @@ fn messages(ui: &mut egui::Ui, p: &Pal, v: View) -> Option<Act> {
                             act = Some(Act::OpenThread(n));
                             ui.close();
                         }
+                        // ADR-064: pin the message; while a pin target exists,
+                        // Unpin stands on every message's menu.
+                        if v.can_pin && ui.button("Pin").clicked() {
+                            act = Some(Act::Pin(n));
+                            ui.close();
+                        }
+                    }
+                    if v.can_pin && v.has_pin && ui.button("Unpin").clicked() {
+                        act = Some(Act::Unpin);
+                        ui.close();
                     }
                     if m.forwardable().is_some() && ui.button("Forward").clicked() {
                         act = Some(Act::Forward(n));
