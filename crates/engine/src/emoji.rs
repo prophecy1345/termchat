@@ -163,13 +163,7 @@ fn sprite_header(line: &str, at: usize) -> Result<String, PackError> {
     let Some(inner) = line.strip_prefix('[').and_then(|s| s.strip_suffix(']')) else {
         return Err(PackError::SpriteHeader { line: at });
     };
-    if line.len() != inner.len() + 2 {
-        return Err(PackError::SpriteHeader { line: at });
-    }
-    parse_name(inner, at).map_err(|e| match e {
-        PackError::BadName { .. } => PackError::BadName { line: at },
-        other => other,
-    })
+    parse_name(inner, at)
 }
 
 pub fn check_pack(bytes: &[u8]) -> Result<Pack, PackError> {
