@@ -1524,6 +1524,27 @@ pub fn read_document(path: &Path) -> Result<(String, Vec<u8>), String> {
     Ok((name.ok_or("pick a file, not a folder")?, bytes))
 }
 
+/// Whether `a` and `b` name one file. On unix two existing paths compare as
+/// the same inode (links, `..`, case on a case-insensitive disk); otherwise
+/// by canonical folder and name.
+pub fn same_file(a: &Path, b: &Path) -> bool {
+    #[cfg(unix)]
+    if let (Ok(x), Ok(y)) = (fs::metadata(a), fs::metadata(b)) {
+        use std::os::unix::fs::MetadataExt;
+        return (x.dev(), x.ino()) == (y.dev(), y.ino());
+    }
+    let full = |p: &Path| {
+        let dir = p.parent().filter(|d| !d.as_os_str().is_empty());
+        Some(
+            dir.unwrap_or(Path::new("."))
+                .canonicalize()
+                .ok()?
+                .join(p.file_name()?),
+        )
+    };
+    full(a).is_some_and(|x| Some(x) == full(b))
+}
+
 /// Temp file, fsync, rename: a crash leaves either the old or the new state.
 pub fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
     // A backup may go to a folder others can write to: the temp file is new

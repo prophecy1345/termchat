@@ -132,6 +132,12 @@ pub fn opens_duress(key: &FileKey, password: &[u8]) -> Result<bool, Error> {
     Ok(inner.is_ok_and(|k| k.as_slice() == DURESS))
 }
 
+/// Whether `file` was sealed under `key`'s header: a new password or duress
+/// slot is on disk. Each change draws a fresh salt, so headers never repeat.
+pub fn written_with(key: &FileKey, file: &[u8]) -> bool {
+    file.starts_with(&key.header)
+}
+
 /// Whole file bytes: header, fresh nonce, body encrypted with the header as AAD.
 pub fn seal(key: &FileKey, plaintext: &[u8]) -> Result<Vec<u8>, Error> {
     let nonce = random::<NONCE>()?;

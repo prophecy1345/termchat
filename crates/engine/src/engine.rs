@@ -4118,6 +4118,11 @@ impl Engine {
         if let Some(why) = password::weakness(password, &[&self.data.nickname]) {
             return Err(why);
         }
+        // The state file is rewritten on the next save: a backup there is lost
+        // (audit 2026-12-06, finding 2).
+        if data::same_file(to, &self.path) {
+            return Err("pick another file: that one holds the app's own data".into());
+        }
         let duress = duress.filter(|d| !d.is_empty());
         if let Some(duress) = duress {
             if password::distance(password, duress) < DURESS_DISTANCE {
@@ -4164,9 +4169,10 @@ impl Engine {
     /// Sets the duress password, or turns it off with `None`. `Ok` says what happened.
     pub fn set_duress(&mut self, current: &str, duress: Option<&str>) -> Result<String, String> {
         self.check_current(current)?;
+        let mut key = self.key.clone();
         let Some(duress) = duress else {
-            set_duress(&mut self.key, None).map_err(|e| e.to_string())?;
-            self.persist();
+            set_duress(&mut key, None).map_err(|e| e.to_string())?;
+            self.save_under(key)?;
             return Ok("Duress password turned off.".into());
         };
         if password::distance(current, duress) < DURESS_DISTANCE {
@@ -4177,8 +4183,8 @@ impl Engine {
         if let Some(why) = password::weakness(duress, &[current, &self.data.nickname]) {
             return Err(why);
         }
-        set_duress(&mut self.key, Some(duress.as_bytes())).map_err(|e| e.to_string())?;
-        self.persist();
+        set_duress(&mut key, Some(duress.as_bytes())).map_err(|e| e.to_string())?;
+        self.save_under(key)?;
         Ok("Duress password set. Entering it at unlock erases everything.".into())
     }
 
@@ -4194,11 +4200,26 @@ impl Engine {
         if termchat_core::opens_duress(&self.key, new.as_bytes()).map_err(|e| e.to_string())? {
             return Err("that is your duress password".into());
         }
-        termchat_core::rekey(&mut self.key, new.as_bytes()).map_err(|e| e.to_string())?;
-        if !self.persist() {
-            return Err(self.take_note());
+        let mut key = self.key.clone();
+        termchat_core::rekey(&mut key, new.as_bytes()).map_err(|e| e.to_string())?;
+        self.save_under(key)
+    }
+
+    /// Saves under a changed file key and keeps it only if the state file
+    /// took it: after an error the next routine save must not switch the
+    /// password (audit 2026-12-06, finding 1).
+    fn save_under(&mut self, key: FileKey) -> Result<(), String> {
+        let old = std::mem::replace(&mut self.key, key);
+        if self.persist() {
+            return Ok(());
         }
-        Ok(())
+        let why = self.take_note();
+        // The rename can land before a later step (the folder's sync) fails.
+        if std::fs::read(&self.path).is_ok_and(|f| store::written_with(&self.key, &f)) {
+            return Ok(());
+        }
+        self.key = old;
+        Err(why)
     }
 
     /// Adds a contact from an invite string and starts the handshake; its
@@ -4836,6 +4857,45 @@ mod tests {
             .map(|m| m.text.as_str())
             .collect();
         assert_eq!(left, ["two", "three"]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Audit 2026-12-06, finding 1: a password change the disk did not take
+    /// is undone, so the next save keeps the old password.
+    #[tokio::test]
+    async fn password_change_that_was_not_saved_is_undone() {
+        let (mut e, dir) = offline("rekey-unsaved");
+        let old = "correct horse battery staple violin";
+        let new = "purple elephant jumps quietly over";
+        e.broken_disk = true;
+        assert!(e.change_password(old, new).is_err());
+        assert!(
+            e.set_duress(old, Some("lantern orbit cactus melody rain"))
+                .is_err()
+        );
+        e.broken_disk = false;
+        assert!(e.persist());
+        let file = std::fs::read(dir.join("state")).unwrap();
+        assert!(store::open(old.as_bytes(), &file).is_ok());
+        assert!(store::open(new.as_bytes(), &file).is_err());
+        assert!(!termchat_core::opens_duress(&e.key, b"lantern orbit cactus melody rain").unwrap());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Audit 2026-12-06, finding 2: a backup onto the state file itself is refused.
+    #[tokio::test]
+    async fn backup_onto_the_state_file_is_refused() {
+        let (mut e, dir) = offline("backup-self");
+        let pw = "correct horse battery staple violin";
+        let before = std::fs::read(dir.join("state")).unwrap();
+        let odd = dir.join(".").join("state");
+        assert!(
+            e.backup(&odd, "other mellow canyon pebble drift", None)
+                .is_err()
+        );
+        assert_eq!(std::fs::read(dir.join("state")).unwrap(), before);
+        assert!(e.needs_backup());
+        assert!(store::open(pw.as_bytes(), &before).is_ok());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
