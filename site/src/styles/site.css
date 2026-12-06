@@ -391,6 +391,8 @@ h2::before {
   display: inline-block;
   overflow: hidden;
   vertical-align: bottom;
+  /* The phone layout sets pre-wrap on chat lines: half-typed text must not wrap and grow. */
+  white-space: nowrap;
   animation: type 4s steps(12) infinite;
 }
 
