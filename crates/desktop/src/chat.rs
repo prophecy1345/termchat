@@ -1033,7 +1033,10 @@ impl Chat {
                             self.act(at, act);
                         }
                     });
-                self.pin_jump = None;
+                // A jump into a thread waits for its panel, drawn next frame.
+                if self.thread.is_none() {
+                    self.pin_jump = None;
+                }
             });
     }
 
@@ -1313,6 +1316,8 @@ impl Chat {
                 messages(ui, p, view)
             })
             .inner;
+        // ADR-064: the panel draws before the feed; a jump into it is used here.
+        self.pin_jump = None;
         match act {
             // Edited in the thread's own field, never the group's.
             Some(Act::Edit(n)) => {
