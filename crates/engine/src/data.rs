@@ -1550,6 +1550,11 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
     // A backup may go to a folder others can write to: the temp file is new
     // and ours (`create_new`, so a planted link is never written through),
     // and nothing else there is touched (audit 2026-11-30 G1).
+    // The folder first: a file in its place must fail here, not look like
+    // a taken temp name below (audit 2026-12-06b, finding 5).
+    if let Some(dir) = path.parent() {
+        private_dir(dir)?;
+    }
     let (tmp, mut file) = loop {
         let tmp = tmp_of(path, getrandom::u64().map_err(io::Error::other)?);
         match create_private(&tmp, true) {
@@ -1603,15 +1608,20 @@ fn tmps_of(path: &Path) -> Vec<PathBuf> {
     .collect()
 }
 
+/// Creates `dir` and its parents with mode 0700.
+fn private_dir(dir: &Path) -> io::Result<()> {
+    let mut builder = fs::DirBuilder::new();
+    builder.recursive(true);
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+    builder.create(dir)
+}
+
 /// Opens `path` for writing with mode 0600, creating it and its folder
 /// (0700) if needed. `new`: fail if anything is there, a link included.
 pub(crate) fn create_private(path: &Path, new: bool) -> io::Result<fs::File> {
     if let Some(dir) = path.parent() {
-        let mut builder = fs::DirBuilder::new();
-        builder.recursive(true);
-        #[cfg(unix)]
-        std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
-        builder.create(dir)?;
+        private_dir(dir)?;
     }
     let mut opts = OpenOptions::new();
     match new {
@@ -2266,6 +2276,15 @@ mod tests {
         let shown = format!("{key:?}");
         assert!(shown.contains("AiKey"));
         assert!(!shown.contains("provider-secret"));
+    }
+
+    #[test]
+    fn write_atomic_fails_when_a_file_holds_the_folder_name() {
+        let dir = std::env::temp_dir().join(format!("termchat-dir-file-{}", std::process::id()));
+        let _ = std::fs::remove_file(&dir);
+        std::fs::write(&dir, b"not a folder").unwrap();
+        assert!(write_atomic(&dir.join("state"), b"x").is_err());
+        let _ = std::fs::remove_file(&dir);
     }
 
     #[cfg(unix)]
