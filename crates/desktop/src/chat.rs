@@ -195,8 +195,9 @@ pub struct Chat {
     compose: Compose,
     /// The open thread's root, when its panel is open.
     thread: Option<MsgKey>,
-    /// ADR-064: the pinned message to scroll to once, then forget.
-    pin_jump: Option<MsgKey>,
+    /// ADR-064: the pinned message to scroll to once, or (`true`) whose
+    /// menu to open once, then forget.
+    pin_jump: Option<(MsgKey, bool)>,
     /// The open chat's threads, rebuilt when its messages change.
     threads: Option<ThreadIndex>,
     threads_dirty: bool,
@@ -987,10 +988,10 @@ impl Chat {
                 let all = ui.max_rect().expand(12.0);
                 crate::synth::backdrop(ui, p, all, false);
                 self.pin_bar(ui, p, at);
-                let scroll_to = self.pin_jump;
-                let (can_pin, has_pin) = match at {
-                    Open::Chat(i) => (self.engine.can_pin(i), self.engine.has_pin(i)),
-                    Open::Group(g) => (self.engine.can_pin_group(g), self.engine.group_has_pin(g)),
+                let jump = self.pin_jump;
+                let (can_pin, pinned) = match at {
+                    Open::Chat(i) => (self.engine.can_pin(i), self.engine.pin_view(i)),
+                    Open::Group(g) => (self.engine.can_pin_group(g), self.engine.group_pin_view(g)),
                 };
                 egui::ScrollArea::vertical()
                     .auto_shrink(false)
@@ -1026,8 +1027,8 @@ impl Chat {
                             threads: self.threads.as_ref(),
                             rows: None,
                             can_pin,
-                            has_pin,
-                            scroll_to,
+                            pinned,
+                            jump,
                         };
                         if let Some(act) = messages(ui, p, view) {
                             self.act(at, act);
@@ -1076,12 +1077,14 @@ impl Chat {
             ui.make_persistent_id("pin-bar"),
             egui::Sense::click(),
         );
-        if click.clicked() {
+        // A right click opens the message's own menu, as on the message.
+        let menu = click.secondary_clicked();
+        if click.clicked() || menu {
             if let Some(root) = self.thread_root(self.msgs(at), row) {
                 self.thread = Some(root);
                 self.focus_thread = true;
             }
-            self.pin_jump = Some(key);
+            self.pin_jump = Some((key, menu));
         }
     }
 
@@ -1310,8 +1313,8 @@ impl Chat {
                     threads: self.threads.as_ref(),
                     rows: Some(&rows),
                     can_pin: self.engine.can_pin_group(g),
-                    has_pin: self.engine.group_has_pin(g),
-                    scroll_to: self.pin_jump,
+                    pinned: self.engine.group_pin_view(g),
+                    jump: self.pin_jump,
                 };
                 messages(ui, p, view)
             })
@@ -2506,11 +2509,11 @@ struct View<'a> {
     /// The thread panel: only these rows, in this order, with no quote and
     /// no way into a thread (audit 2026-12-06b, finding 8).
     rows: Option<&'a [usize]>,
-    /// ADR-064: the menu offers Pin, and Unpin while a pin target exists.
+    /// ADR-064: the menu offers Pin, and Unpin on the pinned message.
     can_pin: bool,
-    has_pin: bool,
-    /// ADR-064: scroll to the row with this key once.
-    scroll_to: Option<MsgKey>,
+    pinned: Option<MsgKey>,
+    /// ADR-064: scroll to the row with this key once, or open its menu.
+    jump: Option<(MsgKey, bool)>,
 }
 
 /// Our reaction to `m` in group `g`.
@@ -2715,7 +2718,8 @@ fn messages(ui: &mut egui::Ui, p: &Pal, v: View) -> Option<Act> {
                     }
                 })
                 .response;
-            if v.scroll_to.is_some_and(|k| k == MsgKey::of(m)) {
+            let jump = v.jump.filter(|(k, _)| *k == MsgKey::of(m));
+            if jump.is_some_and(|(_, menu)| !menu) {
                 bubble.scroll_to_me(Some(Align::Center));
             }
             ui.ctx().data_mut(|d| d.insert_temp(under_id, bubble.rect));
@@ -2739,7 +2743,13 @@ fn messages(ui: &mut egui::Ui, p: &Pal, v: View) -> Option<Act> {
                 if pointable && r.double_clicked() && !note {
                     act = Some(Act::Reply(n));
                 }
-                r.context_menu(|ui| {
+                let menu = egui::Popup::context_menu(&r);
+                // ADR-064: a right click on the pin bar opens this menu.
+                let menu = match jump.is_some_and(|(_, menu)| menu) {
+                    true => menu.open_memory(egui::SetOpenCommand::Bool(true)),
+                    false => menu,
+                };
+                menu.show(|ui| {
                     if m.file.is_none() && ui.button("Copy text").clicked() {
                         ui.ctx().copy_text(clean_text(&m.text));
                         act = Some(Act::Copied("message copied"));
@@ -2771,16 +2781,14 @@ fn messages(ui: &mut egui::Ui, p: &Pal, v: View) -> Option<Act> {
                             act = Some(Act::OpenThread(n));
                             ui.close();
                         }
-                        // ADR-064: pin the message; while a pin target exists,
-                        // Unpin stands on every message's menu.
-                        if v.can_pin && ui.button("Pin").clicked() {
-                            act = Some(Act::Pin(n));
-                            ui.close();
+                        // ADR-064: the pinned message offers Unpin, any other Pin.
+                        if v.can_pin {
+                            let pinned = v.pinned == Some(MsgKey::of(m));
+                            if ui.button(if pinned { "Unpin" } else { "Pin" }).clicked() {
+                                act = Some(if pinned { Act::Unpin } else { Act::Pin(n) });
+                                ui.close();
+                            }
                         }
-                    }
-                    if v.can_pin && v.has_pin && ui.button("Unpin").clicked() {
-                        act = Some(Act::Unpin);
-                        ui.close();
                     }
                     if m.forwardable().is_some() && ui.button("Forward").clicked() {
                         act = Some(Act::Forward(n));
