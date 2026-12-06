@@ -112,7 +112,7 @@ fun ThreadScreen(m: Model, thread: Screen.Thread) {
                             m.changed()
                         }
                     }
-                }, group = true, canPin = runCatching { a.canPinGroup(thread.index) }.getOrDefault(false), hasPin = runCatching { a.groupHasPin(thread.index) }.getOrDefault(false), formatted = m.showFormatting, parse = { a.parseMarkdown(it) }, inThread = true) { }
+                }, group = true, canPin = runCatching { a.canPinGroup(thread.index) }.getOrDefault(false), pinned = runCatching { a.groupPinned(thread.index) }.getOrNull()?.key == key, formatted = m.showFormatting, parse = { a.parseMarkdown(it) }, inThread = true) { }
             }
         }
         if (m.note.isNotEmpty()) Text(m.note, style = Tc.small.copy(color = Tc.warn), modifier = Modifier.padding(horizontal = 12.dp))

@@ -173,7 +173,9 @@ fun Chat(m: Model, index: UInt, ask: String? = null) {
     val messages = runCatching { a.messages(index) }.getOrDefault(emptyList())
     // ADR-064: the pin bar and the menu items it drives.
     val canPin = runCatching { a.canPin(index) }.getOrDefault(false)
-    val hasPin = runCatching { a.hasPin(index) }.getOrDefault(false)
+    val pin = runCatching { a.pinned(index) }.getOrNull()
+    // ADR-064: a long press on the pin bar opens the pinned message's menu.
+    var pinMenu by remember(index) { mutableStateOf(false) }
     val listState = rememberLazyListState()
     val scope = rememberCoroutineScope()
     // The draft comes back when the chat opens again, also after a lock.
@@ -310,13 +312,12 @@ fun Chat(m: Model, index: UInt, ask: String? = null) {
             all.filter { !it.value.system && it.value.text.contains(q.trim(), ignoreCase = true) }
         } ?: all
         // ADR-064: the pinned message over the list; a tap scrolls to it.
-        runCatching { a.pinned(index) }.getOrNull()?.let { pin ->
-            PinBar(pin, parse = { a.parseMarkdown(it) }) {
-                val pos = shown.asReversed().indexOfFirst {
-                    it.value.id == pin.key.id && it.value.mine == pin.key.mine && it.value.at == pin.key.at
-                }
-                if (pos >= 0) scope.launch { listState.animateScrollToItem(pos) }
+        pin?.let { pin ->
+            val pos = shown.asReversed().indexOfFirst {
+                it.value.id == pin.key.id && it.value.mine == pin.key.mine && it.value.at == pin.key.at
             }
+            val jump = { if (pos >= 0) scope.launch { listState.animateScrollToItem(pos) } }
+            PinBar(pin, parse = { a.parseMarkdown(it) }, onLongPress = { jump(); pinMenu = true }) { jump() }
         }
         LazyColumn(
             Modifier.weight(1f).fillMaxWidth().padding(horizontal = 12.dp),
@@ -375,7 +376,7 @@ fun Chat(m: Model, index: UInt, ask: String? = null) {
                     m.changed()
                 }
                 val marked = msg.id?.let { Picked(it, msg.mine) in picked.orEmpty() } ?: false
-                Bubble(msg, c.rich, act, canPin = canPin, hasPin = hasPin, download = download, view = { viewing = msg.fileId }, star = if (c.notes) ({ runCatching { a.toggleStar(key) }.onFailure { m.note = it.message ?: "$it" }; m.changed() }) else null, picking = picked != null, marked = marked, formatted = m.showFormatting && query == null, parse = { a.parseMarkdown(it) }, askPack = !msg.mine && msg.fileName == null && a.missingEmojiPack(msg.text) != null, answer = { line -> runCatching { a.send(index, line) }.onFailure { m.note = it.message ?: "$it" }; m.changed() }, secret = { code, value -> runCatching { a.sendSecret(index, code, value) }.onFailure { m.note = it.message ?: "$it" }; m.changed() }) { keep ->
+                Bubble(msg, c.rich, act, canPin = canPin, pinned = pin?.key == key, openMenu = pinMenu && pin?.key == key, menuShown = { pinMenu = false }, download = download, view = { viewing = msg.fileId }, star = if (c.notes) ({ runCatching { a.toggleStar(key) }.onFailure { m.note = it.message ?: "$it" }; m.changed() }) else null, picking = picked != null, marked = marked, formatted = m.showFormatting && query == null, parse = { a.parseMarkdown(it) }, askPack = !msg.mine && msg.fileName == null && a.missingEmojiPack(msg.text) != null, answer = { line -> runCatching { a.send(index, line) }.onFailure { m.note = it.message ?: "$it" }; m.changed() }, secret = { code, value -> runCatching { a.sendSecret(index, code, value) }.onFailure { m.note = it.message ?: "$it" }; m.changed() }) { keep ->
                     val id = msg.fileId
                     if (id != null) if (keep) {
                         saving = id
@@ -719,7 +720,7 @@ private fun Header(m: Model, c: ContactView, ask: (String) -> Unit) {
 }
 
 @Composable
-internal fun Bubble(msg: MessageView, rich: Boolean, act: (String) -> Unit, group: Boolean = false, canPin: Boolean = false, hasPin: Boolean = false, download: () -> Unit = {}, view: () -> Unit = {}, star: (() -> Unit)? = null, picking: Boolean = false, marked: Boolean = false, formatted: Boolean, parse: (String) -> List<MarkdownBlock>? = { parseMarkdown(it) }, askPack: Boolean = false, answer: (String) -> Unit = {}, secret: (code: String, value: String) -> Unit = { _, _ -> }, openThread: (() -> Unit)? = null, inThread: Boolean = false, file: (save: Boolean) -> Unit) {
+internal fun Bubble(msg: MessageView, rich: Boolean, act: (String) -> Unit, group: Boolean = false, canPin: Boolean = false, pinned: Boolean = false, openMenu: Boolean = false, menuShown: () -> Unit = {}, download: () -> Unit = {}, view: () -> Unit = {}, star: (() -> Unit)? = null, picking: Boolean = false, marked: Boolean = false, formatted: Boolean, parse: (String) -> List<MarkdownBlock>? = { parseMarkdown(it) }, askPack: Boolean = false, answer: (String) -> Unit = {}, secret: (code: String, value: String) -> Unit = { _, _ -> }, openThread: (() -> Unit)? = null, inThread: Boolean = false, file: (save: Boolean) -> Unit) {
     if (msg.system) {
         Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
             val box = Modifier.border(1.dp, Tc.line, corner).padding(horizontal = 12.dp, vertical = 6.dp)
@@ -734,6 +735,8 @@ internal fun Bubble(msg: MessageView, rich: Boolean, act: (String) -> Unit, grou
         return
     }
     var menu by remember { mutableStateOf(false) }
+    // ADR-064: asked from the pin bar's long press.
+    LaunchedEffect(openMenu) { if (openMenu) { menu = true; menuShown() } }
     val gone = Tc.mono.copy(color = Tc.dim, fontStyle = FontStyle.Italic)
     Column(Modifier.fillMaxWidth(), horizontalAlignment = if (msg.mine) Alignment.End else Alignment.Start) {
         // ADR-027: in a group, who wrote it.
@@ -797,9 +800,10 @@ internal fun Bubble(msg: MessageView, rich: Boolean, act: (String) -> Unit, grou
                 }
                 // ADR-046 amendment 1: in Notes, our reaction is a star.
                 star?.let { go -> if (msg.mine && !msg.deleted) DropdownMenuItem({ Text(if (msg.myReaction != null) "Unstar" else "Star", style = Tc.mono) }, { menu = false; go() }) }
-                // ADR-064: pin the message; while a pin exists, Unpin stands on every menu.
-                if (canPin && rich && msg.pointable) item("Pin", "pin")
-                if (canPin && hasPin) item("Unpin", "unpin")
+                // ADR-064: the pinned message offers Unpin, any other Pin.
+                if (canPin && rich && msg.pointable) {
+                    if (pinned) item("Unpin", "unpin") else item("Pin", "pin")
+                }
                 if (msg.fileName == null) item("Copy", "copy")
                 if (msg.forwardable) item("Forward", "forward")
                 if (askPack) item("Ask for pack", "ask-pack")

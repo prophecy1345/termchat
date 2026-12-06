@@ -17,6 +17,8 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -245,11 +247,13 @@ fun MenuRow(label: String, detail: String = "", color: Color = Tc.text, dot: Boo
 }
 
 /** The shared icons (engine icons.rs): one-pixel line art in an 11×11 square. */
-/** ADR-064: the pinned message as a row over the list; a tap jumps to it. */
+/** ADR-064: the pinned message as a row over the list; a tap jumps to it, a long press opens its menu. */
 @Composable
-internal fun PinBar(pin: PinView, parse: (String) -> List<MarkdownBlock>? = { parseMarkdown(it) }, onTap: () -> Unit) {
+internal fun PinBar(pin: PinView, parse: (String) -> List<MarkdownBlock>? = { parseMarkdown(it) }, onLongPress: () -> Unit = {}, onTap: () -> Unit) {
     Row(
-        Modifier.fillMaxWidth().clickable { onTap() }.padding(horizontal = 12.dp, vertical = 6.dp),
+        Modifier.fillMaxWidth()
+            .pointerInput(pin.key) { detectTapGestures(onTap = { onTap() }, onLongPress = { onLongPress() }) }
+            .padding(horizontal = 12.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {

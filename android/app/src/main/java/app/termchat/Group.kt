@@ -36,7 +36,9 @@ fun Group(m: Model, index: UInt) {
     val messages = runCatching { a.groupMessages(index) }.getOrDefault(emptyList())
     // ADR-064: the pin bar and the menu items it drives.
     val canPinGroup = runCatching { a.canPinGroup(index) }.getOrDefault(false)
-    val hasGroupPin = runCatching { a.groupHasPin(index) }.getOrDefault(false)
+    val groupPin = runCatching { a.groupPinned(index) }.getOrNull()
+    // ADR-064: a long press on the pin bar opens the pinned message's menu.
+    var pinMenu by remember(index) { mutableStateOf(false) }
     var text by remember(index) {
         val saved = runCatching { a.groupDraft(index) }.getOrDefault("")
         mutableStateOf(TextFieldValue(saved, TextRange(saved.length)))
@@ -106,18 +108,21 @@ fun Group(m: Model, index: UInt) {
         // opens its thread.
         val listState = rememberLazyListState()
         val scope = rememberCoroutineScope()
-        runCatching { a.groupPinned(index) }.getOrNull()?.let { pin ->
-            PinBar(pin, parse = { a.parseMarkdown(it) }) {
+        groupPin?.let { pin ->
+            // A thread answer: tap and long press both open its thread.
+            val jump: (Boolean) -> Unit = jump@{ menu ->
                 pin.threadRoot?.let { root ->
                     m.screen = Screen.Thread(index, root)
-                    return@PinBar
+                    return@jump
                 }
                 val feed = messages.filter { !it.inThread }.asReversed()
                 val pos = feed.indexOfFirst {
                     it.id == pin.key.id && it.mine == pin.key.mine && it.at == pin.key.at
                 }
                 if (pos >= 0) scope.launch { listState.animateScrollToItem(pos) }
+                pinMenu = menu
             }
+            PinBar(pin, parse = { a.parseMarkdown(it) }, onLongPress = { jump(true) }) { jump(false) }
         }
         LazyColumn(
             Modifier.weight(1f).fillMaxWidth().padding(horizontal = 12.dp),
@@ -129,7 +134,7 @@ fun Group(m: Model, index: UInt) {
             // W2: a thread's answers live in the thread, not in the group's list.
             items(messages.filter { !it.inThread }.asReversed()) { msg ->
                 val key = MessageKey(msg.id, msg.mine, msg.at)
-                Bubble(msg, true, canPin = canPinGroup, hasPin = hasGroupPin, act = { what ->
+                Bubble(msg, true, canPin = canPinGroup, pinned = groupPin?.key == key, openMenu = pinMenu && groupPin?.key == key, menuShown = { pinMenu = false }, act = { what ->
                     when (what) {
                         // W2: an answer in a group goes into the message's thread; a document keeps a plain answer.
                         "answer" -> {
