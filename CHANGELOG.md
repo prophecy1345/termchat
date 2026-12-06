@@ -3,6 +3,15 @@
 Shown inside termchat.app: Ctrl+P, n in the terminal, Settings → What's new in
 the desktop app.
 
+## 0.59.5
+
+- In a group, a quote and a thread stay with the message they answered:
+  a member who reuses another message's id can no longer take them over
+  once the original is gone. A quote that was unclear when it arrived
+  shows as gone.
+- Relay: `--trust-proxy` now trusts `X-Forwarded-For` only from a proxy
+  on the same machine.
+
 ## 0.59.4
 
 - Desktop: the thread panel shows messages as the group does: names,

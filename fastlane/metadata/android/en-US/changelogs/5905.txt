@@ -1,0 +1,1 @@
+In a group, a quote and a thread stay with the message they answered, even if someone reuses its id.
