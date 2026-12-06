@@ -193,7 +193,8 @@ async fn a_pin_travels_in_a_chat_and_reaches_our_other_device() {
         .find(|m| m.text == "pin me")
         .and_then(|m| m.id)
         .unwrap();
-    for (ahead, applied) in [(24 * 3600 + 1, false), (23 * 3600, true)] {
+    // A minute of margin: the receiver's clock moves on while the pin travels.
+    for (ahead, applied) in [(24 * 3600 + 60, false), (23 * 3600, true)] {
         let a = person(&e[0]);
         e[0].data.contacts[a].outbox.push(Body::Pin {
             target: Some(Ref { id, theirs: true }),
