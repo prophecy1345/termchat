@@ -417,6 +417,9 @@ pub struct MessageView {
     /// The source of the reply preview, or a note that the message is gone.
     pub quote: Option<String>,
     pub quote_markdown: bool,
+    pub thread_replies: u32,
+    pub thread_last_at: u64,
+    pub thread_root: Option<MessageKey>,
     /// Indices into `reactions()`.
     pub their_reaction: Option<u8>,
     pub my_reaction: Option<u8>,
@@ -1012,11 +1015,21 @@ fn secret_code(m: &Msg, later: &[Msg]) -> String {
 }
 
 /// One message for the app; `group` when it is a group's (ADR-027).
+fn msg_key(m: &Msg) -> MessageKey {
+    MessageKey {
+        id: m.id,
+        mine: m.mine,
+        at: m.at,
+    }
+}
+
 fn msg_view(
     m: &Msg,
+    row: usize,
     all: &[Msg],
     group: Option<(&Group, &termchat_engine::data::Reactions)>,
     me: Ed25519Key,
+    threads: Option<&engine::ThreadIndex>,
 ) -> MessageView {
     let mut counts: Vec<ReactionCount> = Vec::new();
     let mut my_reaction = m.my_reaction;
@@ -1036,6 +1049,10 @@ fn msg_view(
         all.iter()
             .find(|q| q.id == Some(r.id) && (group.is_some() || q.mine != r.theirs) && !q.deleted)
     });
+    let thread_root = threads.and_then(|index| index.root(row));
+    let thread_summary = thread_root
+        .filter(|&root| root == row)
+        .and_then(|root| threads.and_then(|index| index.summary(root)));
     MessageView {
         mine: m.mine,
         id: m.id.filter(|_| !m.deleted),
@@ -1074,6 +1091,9 @@ fn msg_view(
         }),
         quote_markdown: quoted
             .is_some_and(|q| q.file.is_none() && q.poll.is_none() && q.status != Status::System),
+        thread_replies: u32::try_from(thread_summary.map_or(0, |s| s.count)).unwrap_or(u32::MAX),
+        thread_last_at: thread_summary.map_or(0, |s| s.last_at),
+        thread_root: thread_root.map(|root| msg_key(&all[root])),
         their_reaction: if group.is_some() {
             None
         } else {
@@ -1095,6 +1115,78 @@ fn msg_view(
         counts,
         poll: None,
     }
+}
+
+fn chat_msg_view(
+    e: &Engine,
+    i: usize,
+    row: usize,
+    threads: Option<&engine::ThreadIndex>,
+) -> Option<MessageView> {
+    let c = e.data.contacts.get(i)?;
+    let m = c.messages.get(row)?;
+    let mut view = msg_view(m, row, &c.messages, None, e.me(), threads);
+    view.answers = answers(m, &c.messages[row + 1..], c.notes);
+    view.secret_code = secret_code(m, &c.messages[row + 1..]);
+    Some(view)
+}
+
+fn chat_msg_views(e: &Engine, i: usize) -> Vec<MessageView> {
+    let threads = e.chat_threads(i);
+    (0..e.data.contacts[i].messages.len())
+        .filter_map(|row| chat_msg_view(e, i, row, threads.as_ref()))
+        .collect()
+}
+
+fn group_msg_view(
+    e: &Engine,
+    g: usize,
+    row: usize,
+    reactions: &termchat_engine::data::Reactions,
+    threads: Option<&engine::ThreadIndex>,
+) -> Option<MessageView> {
+    let x = e.data.groups.get(g)?;
+    let m = x.messages.get(row)?;
+    let mut view = msg_view(m, row, &x.messages, Some((x, reactions)), e.me(), threads);
+    view.poll = e.group_poll(g, row).map(|poll| PollView {
+        author: hex(&m.author.unwrap_or_else(|| e.identity_key())),
+        options: poll
+            .options
+            .into_iter()
+            .map(|option| PollOption {
+                text: option.text,
+                slots: option
+                    .keys
+                    .iter()
+                    .map(|k| termchat_engine::themes::name_slot(k) as u32)
+                    .collect(),
+                voters: option.voters,
+                selected: option.selected,
+            })
+            .collect(),
+        voters: u32::try_from(poll.voters).unwrap_or(u32::MAX),
+        multi: poll.multi,
+        closed: poll.closed,
+        active: poll.active,
+    });
+    Some(view)
+}
+
+fn group_msg_views(e: &Engine, g: usize) -> Vec<MessageView> {
+    let x = &e.data.groups[g];
+    let reactions = x.reactions_by_message();
+    let threads = e.group_threads(g);
+    (0..x.messages.len())
+        .filter_map(|row| group_msg_view(e, g, row, &reactions, threads.as_ref()))
+        .collect()
+}
+
+fn thread_rows(index: &engine::ThreadIndex, row: usize) -> std::result::Result<Vec<usize>, String> {
+    let root = index.root(row).ok_or("no thread here")?;
+    let mut rows = Vec::with_capacity(index.replies(root).len() + 1);
+    rows.push(root);
+    rows.extend_from_slice(index.replies(root));
+    Ok(rows)
 }
 
 fn event(e: &Engine, h: Happened) -> Event {
@@ -1517,17 +1609,27 @@ impl Account {
     }
 
     pub fn messages(&self, index: u32) -> Result<Vec<MessageView>> {
-        self.with(index, |e, i| {
-            let c = &e.data.contacts[i];
-            let all = &c.messages;
-            let views = all.iter().enumerate().map(|(n, m)| {
-                let mut v = msg_view(m, all, None, e.me());
-                v.answers = answers(m, &all[n + 1..], c.notes);
-                v.secret_code = secret_code(m, &all[n + 1..]);
-                v
-            });
-            views.collect()
-        })
+        self.with(index, |e, i| chat_msg_views(e, i))
+    }
+
+    pub fn thread_messages(&self, index: u32, msg: MessageKey) -> Result<Vec<MessageView>> {
+        Ok(self.with(index, |e, i| {
+            let row = row(&e.data.contacts[i].messages, msg)?;
+            let threads = e.chat_threads(i).ok_or("no thread here")?;
+            let rows = thread_rows(&threads, row)?;
+            Ok::<Vec<MessageView>, String>(
+                rows.into_iter()
+                    .filter_map(|row| chat_msg_view(e, i, row, Some(&threads)))
+                    .collect(),
+            )
+        })??)
+    }
+
+    pub fn reply_in_thread(&self, index: u32, msg: MessageKey, text: String) -> Result<()> {
+        Ok(self.with(index, |e, i| {
+            let m = row(&e.data.contacts[i].messages, msg)?;
+            e.reply_in_thread(i, m, &text)
+        })??)
     }
 
     /// Groups in a stable order, like `contacts()`.
@@ -1557,40 +1659,28 @@ impl Account {
     }
 
     pub fn group_messages(&self, group: u32) -> Result<Vec<MessageView>> {
-        self.with_group(group, |e, g| {
-            let x = &e.data.groups[g];
-            let me = e.me();
-            let reactions = x.reactions_by_message();
-            x.messages
-                .iter()
-                .enumerate()
-                .map(|(row, m)| {
-                    let mut view = msg_view(m, &x.messages, Some((x, &reactions)), me);
-                    view.poll = e.group_poll(g, row).map(|poll| PollView {
-                        author: hex(&m.author.unwrap_or_else(|| e.identity_key())),
-                        options: poll
-                            .options
-                            .into_iter()
-                            .map(|option| PollOption {
-                                text: option.text,
-                                slots: option
-                                    .keys
-                                    .iter()
-                                    .map(|k| termchat_engine::themes::name_slot(k) as u32)
-                                    .collect(),
-                                voters: option.voters,
-                                selected: option.selected,
-                            })
-                            .collect(),
-                        voters: u32::try_from(poll.voters).unwrap_or(u32::MAX),
-                        multi: poll.multi,
-                        closed: poll.closed,
-                        active: poll.active,
-                    });
-                    view
-                })
-                .collect()
-        })
+        self.with_group(group, |e, g| group_msg_views(e, g))
+    }
+
+    pub fn group_thread_messages(&self, group: u32, msg: MessageKey) -> Result<Vec<MessageView>> {
+        Ok(self.with_group(group, |e, g| {
+            let row = row(&e.data.groups[g].messages, msg)?;
+            let threads = e.group_threads(g).ok_or("no thread here")?;
+            let rows = thread_rows(&threads, row)?;
+            let reactions = e.data.groups[g].reactions_by_message();
+            Ok::<Vec<MessageView>, String>(
+                rows.into_iter()
+                    .filter_map(|row| group_msg_view(e, g, row, &reactions, Some(&threads)))
+                    .collect(),
+            )
+        })??)
+    }
+
+    pub fn reply_group_in_thread(&self, group: u32, msg: MessageKey, text: String) -> Result<()> {
+        Ok(self.with_group(group, |e, g| {
+            let m = row(&e.data.groups[g].messages, msg)?;
+            e.reply_group_in_thread(g, m, &text)
+        })??)
     }
 
     pub fn group_members(&self, group: u32) -> Result<Vec<MemberView>> {
@@ -2530,6 +2620,52 @@ mod tests {
         ];
         assert!(answers(&theirs, &later, false).is_empty());
         assert_eq!(answers(&theirs, &later[..1], false).len(), 2);
+    }
+
+    #[test]
+    fn thread_views_carry_the_engine_index_without_kotlin_work() {
+        use termchat_core::proto::Ref;
+        use termchat_engine::engine::{ChatScope, threads};
+
+        let msg = |id, mine, at, reply_to| {
+            let mut m = Msg::default();
+            m.mine = mine;
+            m.text = format!("m{id}");
+            m.at = at;
+            m.status = Status::Received;
+            m.id = Some(id);
+            m.reply_to = reply_to;
+            m
+        };
+        let msgs = vec![
+            msg(1, false, 10, None),
+            msg(
+                2,
+                true,
+                20,
+                Some(Ref {
+                    id: 1,
+                    theirs: true,
+                }),
+            ),
+            msg(
+                3,
+                false,
+                30,
+                Some(Ref {
+                    id: 2,
+                    theirs: false,
+                }),
+            ),
+        ];
+        let index = threads(&msgs, ChatScope::Direct);
+        let root = msg_view(&msgs[0], 0, &msgs, None, [0; 32], Some(&index));
+        let reply = msg_view(&msgs[2], 2, &msgs, None, [0; 32], Some(&index));
+        assert_eq!((root.thread_replies, root.thread_last_at), (2, 30));
+        assert_eq!(root.thread_root.map(|k| k.id), Some(Some(1)));
+        assert_eq!(reply.thread_replies, 0);
+        assert_eq!(reply.thread_root.map(|k| k.id), Some(Some(1)));
+        assert_eq!(thread_rows(&index, 2).unwrap(), [0, 1, 2]);
     }
 
     #[test]
