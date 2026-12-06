@@ -102,12 +102,17 @@ fun Group(m: Model, index: UInt) {
             verticalArrangement = Arrangement.spacedBy(10.dp),
             contentPadding = PaddingValues(vertical = 12.dp),
         ) {
-            items(messages.withIndex().toList().asReversed()) { (i, msg) ->
+            // W2: a thread's answers live in the thread, not in the group's list.
+            items(messages.withIndex().filter { !it.value.inThread }.asReversed()) { (i, msg) ->
                 val at = i.toUInt()
                 val key = MessageKey(msg.id, msg.mine, msg.at)
                 Bubble(msg, true, { what ->
                     when (what) {
-                        "answer" -> compose = Triple(key, false, msg.text.lineSequence().first())
+                        // W2: an answer in a group goes into the message's thread; a document keeps a plain answer.
+                        "answer" -> {
+                            if (msg.fileName == null && msg.id != null) m.screen = Screen.Thread(index, msg.threadRoot ?: key)
+                            else compose = Triple(key, false, msg.text.lineSequence().first())
+                        }
                         "edit" -> { compose = Triple(key, true, ""); text = TextFieldValue(msg.text, TextRange(msg.text.length)); a.setGroupDraft(index, "") }
                         "delete" -> unsend = key
                         "copy" -> copySensitive(context, msg.text)
@@ -154,7 +159,7 @@ fun Group(m: Model, index: UInt) {
                             m.changed()
                         }
                     }
-                }, group = true, view = { viewing = msg.fileId }, picking = picked != null, marked = msg.id?.let { Picked(it, msg.mine) in picked.orEmpty() } ?: false, formatted = m.showFormatting, parse = { a.parseMarkdown(it) }, askPack = !msg.mine && msg.fileName == null && a.missingEmojiPack(msg.text) != null, openThread = msg.threadRoot?.let { root -> { m.screen = Screen.Thread(index, true, root) } }) { keep ->
+                }, group = true, view = { viewing = msg.fileId }, picking = picked != null, marked = msg.id?.let { Picked(it, msg.mine) in picked.orEmpty() } ?: false, formatted = m.showFormatting, parse = { a.parseMarkdown(it) }, askPack = !msg.mine && msg.fileName == null && a.missingEmojiPack(msg.text) != null, openThread = msg.threadRoot?.let { root -> { m.screen = Screen.Thread(index, root) } }) { keep ->
                     val id = msg.fileId
                     if (id != null) if (keep) {
                         saving = id

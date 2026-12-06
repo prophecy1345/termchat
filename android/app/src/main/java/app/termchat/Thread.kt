@@ -16,17 +16,16 @@ import androidx.compose.ui.unit.dp
 import app.termchat.engine.MessageKey
 import app.termchat.engine.Place
 
-/** One thread: its root at the top, then every answer to it, oldest first. */
+/** One group thread (W2): its root at the top, then every answer to it, oldest first. */
 @Composable
 fun ThreadScreen(m: Model, thread: Screen.Thread) {
     val a = m.account ?: return
     @Suppress("UNUSED_EXPRESSION") m.version
     val msgs = runCatching {
-        if (thread.group) a.groupThreadMessages(thread.index, thread.root)
-        else a.threadMessages(thread.index, thread.root)
+        a.groupThreadMessages(thread.index, thread.root)
     }.getOrDefault(emptyList())
     val back: () -> Unit = {
-        m.screen = if (thread.group) Screen.Group(thread.index) else Screen.Chat(thread.index)
+        m.screen = Screen.Group(thread.index)
     }
     BackHandler(onBack = back)
     if (msgs.isEmpty()) {
@@ -35,8 +34,8 @@ fun ThreadScreen(m: Model, thread: Screen.Thread) {
     }
     val context = LocalContext.current
     val fail: (Throwable) -> Unit = { m.note = it.message ?: "$it" }
-    val place = if (thread.group) Place.Group(thread.index) else Place.Chat(thread.index)
-    val draftKey = "${thread.index}:${thread.group}:${thread.root.id}:${thread.root.at}"
+    val place = Place.Group(thread.index)
+    val draftKey = "${thread.index}:${thread.root.id}:${thread.root.at}"
     var text by remember(thread.root) {
         val saved = m.threadDraft.takeIf { m.threadDraftKey == draftKey }.orEmpty()
         mutableStateOf(TextFieldValue(saved, TextRange(saved.length)))
@@ -52,11 +51,11 @@ fun ThreadScreen(m: Model, thread: Screen.Thread) {
     var forwarding by remember(thread.root) { mutableStateOf<MessageKey?>(null) }
     var reminding by remember(thread.root) { mutableStateOf<ULong?>(null) }
     var voters by remember(thread.root) { mutableStateOf<Pair<String, ULong>?>(null) }
-    val gid = if (thread.group) a.groups().firstOrNull { it.index == thread.index }?.id else null
+    val gid = a.groups().firstOrNull { it.index == thread.index }?.id
     // Reactions and votes take a row in the whole chat, not in the thread.
     val rowOf = { msg: app.termchat.engine.MessageView ->
         runCatching {
-            val all = if (thread.group) a.groupMessages(thread.index) else a.messages(thread.index)
+            val all = a.groupMessages(thread.index)
             all.indexOfFirst { it.id != null && it.id == msg.id && it.mine == msg.mine && it.at == msg.at }.takeIf { it >= 0 }?.toUInt()
         }.getOrNull()
     }
@@ -107,14 +106,14 @@ fun ThreadScreen(m: Model, thread: Screen.Thread) {
                                 if (row != null) {
                                     val tap = if (msg.myReaction == choice) null else choice
                                     runCatching {
-                                        if (thread.group) a.reactGroup(thread.index, row, tap) else a.react(thread.index, row, tap)
+                                        a.reactGroup(thread.index, row, tap)
                                     }.onFailure(fail)
                                 }
                             }
                             m.changed()
                         }
                     }
-                }, group = thread.group, formatted = m.showFormatting, parse = { a.parseMarkdown(it) }, inThread = true) { }
+                }, group = true, formatted = m.showFormatting, parse = { a.parseMarkdown(it) }, inThread = true) { }
             }
         }
         if (m.note.isNotEmpty()) Text(m.note, style = Tc.small.copy(color = Tc.warn), modifier = Modifier.padding(horizontal = 12.dp))
@@ -134,11 +133,9 @@ fun ThreadScreen(m: Model, thread: Screen.Thread) {
                 runCatching {
                     val ed = edit
                     if (ed != null) {
-                        if (thread.group) a.editGroupMessage(thread.index, ed.first, text.text)
-                        else a.editMessage(thread.index, ed.first, text.text)
+                        a.editGroupMessage(thread.index, ed.first, text.text)
                     } else {
-                        if (thread.group) a.replyGroupInThread(thread.index, thread.root, text.text)
-                        else a.replyInThread(thread.index, thread.root, text.text)
+                        a.replyGroupInThread(thread.index, thread.root, text.text)
                     }
                 }.onSuccess {
                     text = TextFieldValue("")
@@ -164,11 +161,11 @@ fun ThreadScreen(m: Model, thread: Screen.Thread) {
             containerColor = Tc.surface,
             shape = corner,
             title = { Text("Delete the message?", style = Tc.name) },
-            text = { Text(if (thread.group) "It goes for everyone in the group." else "It goes for both of you. Their app removes it; a copy or screenshot they made stays.", style = Tc.mono) },
+            text = { Text("It goes for everyone in the group.", style = Tc.mono) },
             confirmButton = {
                 Flat("Delete", color = Tc.danger) {
                     runCatching {
-                        if (thread.group) a.deleteGroupMessage(thread.index, at) else a.deleteMessage(thread.index, at)
+                        a.deleteGroupMessage(thread.index, at)
                     }.onFailure(fail)
                     unsend = null
                     m.changed()

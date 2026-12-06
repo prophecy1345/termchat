@@ -39,8 +39,8 @@ sealed interface Screen {
     data object Devices : Screen
     /** ADR-028: this new device's link code. */
     data object LinkCode : Screen
-    /** A thread: its root and the flat answers to it, over the chat or group it is in. */
-    data class Thread(val index: UInt, val group: Boolean, val root: app.termchat.engine.MessageKey) : Screen
+    /** A group thread (W2): its root and the flat answers to it. */
+    data class Thread(val index: UInt, val root: app.termchat.engine.MessageKey) : Screen
 }
 
 /** Everything on screen; the engine reports through [Listener] on its own thread. */
