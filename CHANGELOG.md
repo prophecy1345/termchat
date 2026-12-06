@@ -3,7 +3,7 @@
 Shown inside termchat.app: Ctrl+P, n in the terminal, Settings → What's new in
 the desktop app.
 
-## 0.59.2
+## 0.59.3
 
 - A thread has a field of its own: what you type there no longer shows
   up in the group's field, and the group's text no longer in the thread.
@@ -14,6 +14,17 @@ the desktop app.
   cursor there.
 - Android: formatting buttons and emoji in a thread, and answers there no
   longer repeat the first message as a quote.
+- A message that disappears on its timer now leaves the Android screen at
+  once, even in a quiet chat, and a thread whose first message is gone
+  closes.
+- Android: a reaction lands on the message you tapped even if an older
+  one just disappeared; a half-typed thread answer goes when the app
+  locks or is wiped.
+- A message the disk could not save is not sent, and a message for later
+  that came due during a save failure waits for the next try instead of
+  vanishing.
+- Terminal: Esc out of an edit in a thread no longer turns the group's
+  text into that edit.
 
 ## 0.59.1
 

@@ -1,0 +1,1 @@
+A thread has its own field, formatting buttons and emoji. A disappearing message now leaves the screen at once, a reaction always lands on the message you tapped, and a half-typed thread answer goes when the app locks.
