@@ -52,13 +52,14 @@ Ctrl+S       search this chat (on this device only)
 Shift+Up     pick a message (or Ctrl+N): Enter answer, e edit, d delete,
              c copy text, l copy a link address, f forward, 1-7 react,
              m remind me, p add an .emoji.txt pack, u ask for a pack,
-             Space mark, x delete marked here;
+             P pin / unpin, Space mark, x delete marked here;
              Esc back to typing
 Ctrl+P       menu: backup, password, duress, Tor, theme, mouse, wipe,
              q AI settings, d add AI contact, g new group
 In a group   Ctrl+R members (admin: a invite, x remove), Ctrl+T timer
              (admin), Ctrl+V mute, Ctrl+D leave; join from the admin's
              chat: Ctrl+Y
+P            to the pinned message (nothing picked); pin bar click too
 Ctrl+K       lock now (also after the idle time in settings)
 Ctrl+Q       quit
 ? / F1       this help
@@ -674,8 +675,12 @@ fn chat_pane(
     );
     let shown = typed.0.len().min(INPUT_ROWS);
     let ai_head = m.current().is_some_and(|c| c.ai);
+    // ADR-064: the pinned message gets a line of the head when it shows.
+    let pin = m.pinned();
+    let pin_head = pin.is_some();
+    let rows = 1 + u16::from(ai_head) + u16::from(pin_head);
     let [head, history, input] = Layout::vertical([
-        Constraint::Length(if ai_head { 2 } else { 1 }),
+        Constraint::Length(rows),
         Constraint::Min(1),
         Constraint::Length(u16::try_from(shown).unwrap_or(1) + 2),
     ])
@@ -816,6 +821,22 @@ fn chat_pane(
             Paragraph::new(Line::styled(text, Style::new().fg(t.peach))).style(bar),
             line,
         );
+    }
+    if let (Some((_, text)), true) = (pin, pin_head) {
+        let line = Rect::new(head.x, head.y + 1 + u16::from(ai_head), head.width, 1);
+        let preview = fit(
+            text.lines().next().unwrap_or_default(),
+            usize::from(head.width).saturating_sub(14),
+        );
+        let row = Line::from(vec![
+            Span::styled(" pinned: ", Style::new().fg(t.accent)),
+            Span::styled(preview, Style::new().fg(t.text)),
+            Span::styled("  P jumps", Style::new().fg(t.overlay0)),
+        ]);
+        f.render_widget(Paragraph::new(row).style(bar), line);
+        if m.popup.is_none() {
+            h.keys.push((line, key(KeyCode::Char('P'))));
+        }
     }
     if group.is_some_and(|g| !g.left) && head.width >= 24 {
         let button = Rect::new(head.right() - 10, head.y, 10, 1);

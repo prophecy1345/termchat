@@ -843,6 +843,53 @@ impl Main {
     }
 
     /// Opens the thread of message `at`, or starts one on it.
+    /// ADR-064: the pinned message of the open chat or group, if it shows.
+    pub fn pinned(&self) -> Option<(MsgKey, String)> {
+        let (msgs, pin) = match (self.group_index(), self.current().is_some()) {
+            (Some(g), _) => {
+                let group = &self.engine.data.groups[g];
+                (&group.messages, group.pin)
+            }
+            (None, true) => {
+                let c = &self.engine.data.contacts[self.selected];
+                (&c.messages, c.pin)
+            }
+            _ => return None,
+        };
+        let row = termchat_engine::data::pinned_row(msgs, pin.as_ref()?)?;
+        let m = &msgs[row];
+        let text = engine::clean_text(
+            &m.file
+                .as_ref()
+                .map_or_else(|| m.text.clone(), |f| f.label()),
+        );
+        Some((MsgKey::of(m), text))
+    }
+
+    /// ADR-064: to the pinned message; a thread reply opens its thread.
+    pub fn jump_to_pin(&mut self) {
+        let key = match (self.group_index(), self.current().is_some()) {
+            (Some(g), _) => self.engine.group_pin_view(g),
+            (None, true) => self.engine.pin_view(self.selected),
+            _ => None,
+        };
+        let Some(key) = key else {
+            self.status = "nothing is pinned".into();
+            return;
+        };
+        let Some(at) = key.row(self.messages()) else {
+            self.status = "the pinned message is gone".into();
+            return;
+        };
+        let in_thread = self.threads.as_ref().is_some_and(|t| t.in_thread(at));
+        if in_thread {
+            self.open_thread(at);
+        } else {
+            self.thread = None;
+            self.picked = Some(at);
+        }
+    }
+
     pub fn open_thread(&mut self, at: usize) {
         let msgs = self.messages();
         let root = self
@@ -1102,6 +1149,10 @@ impl Main {
             }
             (false, KeyCode::Char('?')) if self.input.is_empty() => {
                 self.popup = Some(pager(Doc::Keys))
+            }
+            // ADR-064: to the pinned message, its thread if it has one.
+            (false, KeyCode::Char('P')) if key.is_some() || self.group_index().is_some() => {
+                self.jump_to_pin();
             }
             (false, KeyCode::Up) => self.select(self.step(-1)),
             (false, KeyCode::Down) => self.select(self.step(1)),
@@ -1422,6 +1473,23 @@ impl Main {
             KeyCode::Char('c') if k.modifiers.is_empty() && msg.file.is_none() => {
                 copy_to_clipboard(&engine::clean_text(&msg.text));
                 self.status = "message copied".into();
+            }
+            // ADR-064: pin the picked one, or take its pin off if it is pinned.
+            KeyCode::Char('P') => {
+                let key = MsgKey::of(msg);
+                let pinned = match group {
+                    Some(g) => self.engine.group_pin_view(g),
+                    None => self.engine.pin_view(i),
+                };
+                let done = match (group, pinned == Some(key)) {
+                    (Some(g), true) => self.engine.unpin_group(g),
+                    (Some(g), false) => self.engine.pin_group_message(g, at),
+                    (None, true) => self.engine.unpin(i),
+                    (None, false) => self.engine.pin_message(i, at),
+                };
+                if let Err(e) = done {
+                    self.status = e;
+                }
             }
             KeyCode::Char('l') if k.modifiers.is_empty() => {
                 if !show_formatting {
