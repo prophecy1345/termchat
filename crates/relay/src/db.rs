@@ -361,14 +361,14 @@ impl Db {
         self.young_bytes += size;
     }
 
-    /// Bytes in queues created after `since`.
+    /// Bytes in queues created after `since`, from each queue's kept byte
+    /// count, not its envelopes (audit 2026-12-06b, finding 9).
     /// shortcut: deliveries are not taken off between recounts (every 10
     /// minutes), so the count errs high; on a relay moving more than the pool
     /// (2 GiB) through young queues in 10 minutes, subtract on `delete` instead.
     pub fn recount_young(&mut self, since: i64) -> Result<()> {
         self.young_bytes = self.conn.query_row(
-            "SELECT COALESCE(SUM(m.size), 0) FROM messages m
-             JOIN queues q ON q.recv_id = m.queue WHERE q.created_at > ?",
+            "SELECT COALESCE(SUM(bytes), 0) FROM queues WHERE created_at > ?",
             [since],
             |r| r.get::<_, i64>(0),
         )? as u64;
@@ -632,16 +632,14 @@ mod tests {
     }
 
     /// Codex review 2026-12-05, 9: the young-queue recount, under the relay's
-    /// lock, reads young queues, not every stored envelope.
+    /// lock, reads young queues, not every stored envelope; audit
+    /// 2026-12-06b, 9: and not their envelopes either.
     #[test]
     fn young_recount_reads_only_young_queues() {
         let db = Db::open(None).unwrap();
         let plan: Vec<String> = db
             .conn
-            .prepare(
-                "EXPLAIN QUERY PLAN SELECT COALESCE(SUM(m.size), 0) FROM messages m
-                 JOIN queues q ON q.recv_id = m.queue WHERE q.created_at > ?",
-            )
+            .prepare("EXPLAIN QUERY PLAN SELECT COALESCE(SUM(bytes), 0) FROM queues WHERE created_at > ?")
             .unwrap()
             .query_map([0], |r| r.get::<_, String>(3))
             .unwrap()
