@@ -47,7 +47,7 @@ pub enum GroupScriptError {
 }
 
 impl GroupScriptError {
-    fn message(self) -> String {
+    pub(crate) fn message(self) -> String {
         match self {
             Self::State(why) | Self::Refused(why) => why,
         }
@@ -615,7 +615,7 @@ impl Engine {
         Ok((fresh, more))
     }
 
-    fn send_group_with(
+    pub(crate) fn send_group_with(
         &mut self,
         g: usize,
         text: &str,

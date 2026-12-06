@@ -3396,7 +3396,14 @@ impl Engine {
             reply_to,
             ..Default::default()
         });
-        self.persist();
+        // Not saved means not sent: the caller keeps the text, and a retry
+        // makes no second copy (audit 2026-12-06b, finding 2).
+        if !self.persist() {
+            self.data.contacts[i]
+                .messages
+                .retain(|m| !(m.mine && m.id == Some(id)));
+            return Err(self.take_note());
+        }
         self.deliver(i);
         Ok(())
     }
@@ -3515,6 +3522,12 @@ impl Engine {
             // One at a time: each send saves its removal with its outbox entry.
             while let Some(l) = next_due(&mut self.data.contacts[i].later, t) {
                 if let Err(e) = self.send(i, &l.text) {
+                    // A chat that still takes messages failed only to save:
+                    // the message waits for the next try (audit 2026-12-06b, 3).
+                    if self.writable(i).is_ok() {
+                        queue(&mut self.data.contacts[i].later, l);
+                        break;
+                    }
                     self.note(format!("a message for later was not sent: {e}"));
                     dirty = true;
                 }
@@ -3528,9 +3541,17 @@ impl Engine {
                 self.happened.push(Happened::GroupReminder { group, at });
             }
             while let Some(l) = next_due(&mut self.data.groups[g].later, t) {
-                if let Err(e) = self.send_group(g, &l.text) {
-                    self.note(format!("a message for later was not sent: {e}"));
-                    dirty = true;
+                match self.send_group_with(g, &l.text, None) {
+                    Ok(_) => {}
+                    // Not saved: it waits for the next try.
+                    Err(GroupScriptError::State(_)) => {
+                        queue(&mut self.data.groups[g].later, l);
+                        break;
+                    }
+                    Err(e) => {
+                        self.note(format!("a message for later was not sent: {}", e.message()));
+                        dirty = true;
+                    }
                 }
             }
         }
@@ -4964,6 +4985,49 @@ mod tests {
         assert_eq!(std::fs::read(dir.join("state")).unwrap(), before);
         assert!(e.needs_backup());
         assert!(store::open(pw.as_bytes(), &before).is_ok());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Audit 2026-12-06b, finding 2: a note the disk did not take is not
+    /// sent and leaves no copy behind for a retry to double.
+    #[tokio::test]
+    async fn a_message_that_was_not_saved_is_not_sent() {
+        let (mut e, dir) = offline("send-unsaved");
+        let n = e.notes().unwrap();
+        e.broken_disk = true;
+        assert!(e.send(n, "lost?").is_err());
+        assert!(
+            e.data.contacts[n]
+                .messages
+                .iter()
+                .all(|m| m.text != "lost?")
+        );
+        e.broken_disk = false;
+        e.send(n, "lost?").unwrap();
+        let copies = e.data.contacts[n]
+            .messages
+            .iter()
+            .filter(|m| m.text == "lost?")
+            .count();
+        assert_eq!(copies, 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Audit 2026-12-06b, finding 3: a message for later that came due while
+    /// the disk failed waits for the next try instead of vanishing.
+    #[tokio::test]
+    async fn a_due_message_survives_a_failed_save() {
+        let (mut e, dir) = offline("due-unsaved");
+        let g = e.create_group("ops").unwrap();
+        e.send_group_later(g, "later", now() + 60).unwrap();
+        e.data.groups[g].later[0].at = now() - 1;
+        e.broken_disk = true;
+        e.send_due();
+        assert_eq!(e.data.groups[g].later.len(), 1, "still planned");
+        e.broken_disk = false;
+        e.send_due();
+        assert!(e.data.groups[g].later.is_empty());
+        assert!(e.data.groups[g].messages.iter().any(|m| m.text == "later"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
