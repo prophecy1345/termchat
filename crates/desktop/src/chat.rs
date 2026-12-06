@@ -343,6 +343,22 @@ impl Chat {
         }
     }
 
+    /// The thread of `key`, root first; empty when it is gone.
+    fn thread_rows(&self, key: MsgKey) -> Vec<usize> {
+        let msgs = self.open_msgs();
+        match (key.row(msgs), &self.threads) {
+            (Some(row), Some(index)) => index.rows(row, msgs),
+            _ => Vec::new(),
+        }
+    }
+
+    /// The root of row `n`'s thread, or `n` itself when it can start one.
+    fn thread_root(&self, msgs: &[Msg], n: usize) -> Option<MsgKey> {
+        let index = self.threads.as_ref()?;
+        let root = *index.rows(n, msgs).first()?;
+        msgs.get(root).map(MsgKey::of)
+    }
+
     fn refresh_threads(&mut self, changed: bool) {
         let len = self.open_msgs().len();
         // Expiry drops rows without an event: a stale index would point at the wrong ones.
@@ -351,21 +367,12 @@ impl Chat {
         }
         self.threads_dirty = false;
         self.threads_len = len;
-        self.threads = if let Some(g) = self.open_group() {
-            self.engine.group_threads(g)
-        } else if let Some(i) = self.open.and_then(|k| self.engine.index(&k)) {
-            self.engine.chat_threads(i)
-        } else {
-            None
-        };
+        // W2: threads are a group's; a direct chat keeps plain answers.
+        self.threads = self.open_group().and_then(|g| self.engine.group_threads(g));
         let Some(key) = self.thread else {
             return;
         };
-        let valid = key
-            .row(self.open_msgs())
-            .and_then(|row| self.threads.as_ref()?.root(row))
-            .is_some();
-        if !valid {
+        if self.thread_rows(key).is_empty() {
             self.thread = None;
         }
     }
@@ -1111,29 +1118,15 @@ impl Chat {
     }
 
     fn thread_panel(&mut self, ui: &mut egui::Ui, p: &Pal) {
-        let at = if let Some(g) = self.open_group() {
-            Open::Group(g)
-        } else if let Some(i) = self.open.and_then(|k| self.engine.index(&k)) {
-            Open::Chat(i)
-        } else {
+        let Some(g) = self.open_group() else {
             self.thread = None;
             return;
         };
+        let at = Open::Group(g);
         let Some(key) = self.thread else {
             return;
         };
-        let rows: Vec<usize> = {
-            let msgs = self.msgs(at);
-            key.row(msgs)
-                .and_then(|row| self.threads.as_ref()?.root(row))
-                .map(|root| {
-                    let replies: &[usize] = self.threads.as_ref().map_or(&[], |t| t.replies(root));
-                    std::iter::once(root)
-                        .chain(replies.iter().copied())
-                        .collect()
-                })
-                .unwrap_or_default()
-        };
+        let rows = self.thread_rows(key);
         if rows.is_empty() {
             self.thread = None;
             return;
@@ -1224,11 +1217,9 @@ impl Chat {
         }
         self.threads_dirty = true;
         let text = std::mem::take(&mut self.input);
-        let row = key.row(self.msgs(at));
-        let done = match (row, at) {
-            (Some(row), Open::Chat(i)) => self.engine.reply_in_thread(i, row, &text),
-            (Some(row), Open::Group(g)) => self.engine.reply_group_in_thread(g, row, &text),
-            (None, _) => Err("the thread is gone".into()),
+        let done = match key.row(self.msgs(at)) {
+            Some(row) => self.engine.reply_group_in_thread(g, row, &text),
+            None => Err("the thread is gone".into()),
         };
         match done {
             Ok(()) => {
@@ -1356,12 +1347,15 @@ impl Chat {
             }
             _ if !rich => self.status = OLDER_APP.into(),
             Act::OpenThread(n) => {
-                let root = self.threads.as_ref().and_then(|t| t.root(n));
-                let key = root.and_then(|r| msgs.get(r)).map(MsgKey::of);
+                let key = self.thread_root(msgs, n);
                 match key {
                     Some(k) if self.thread != Some(k) => self.thread = Some(k),
                     _ => self.thread = None,
                 }
+            }
+            // W2: in a group an answer goes into the message's thread.
+            Act::Reply(n) if self.thread_root(msgs, n).is_some() => {
+                self.thread = self.thread_root(msgs, n);
             }
             Act::Reply(n) => {
                 self.compose = target(n).map_or(Compose::New, Compose::Reply);
@@ -2364,6 +2358,10 @@ fn messages(ui: &mut egui::Ui, p: &Pal, v: View) -> Option<Act> {
         if v.filter.is_some_and(|f| !note_shown(m, f)) {
             continue;
         }
+        // W2: a group's thread answers live in the thread; a search finds them all.
+        if query.is_empty() && v.threads.is_some_and(|t| t.in_thread(n)) {
+            continue;
+        }
         let text = match &m.file {
             Some(f) => clean_text(&f.label()),
             // A poll's question is plain text, never Markdown (ADR-057).
@@ -2973,6 +2971,12 @@ mod tests {
         chat.act(Open::Group(0), Act::OpenThread(0));
         assert!(chat.thread.is_none(), "a second Open thread closes it");
         assert_eq!(chat.input, "half typed");
+        chat.act(Open::Group(0), Act::Reply(0));
+        assert!(
+            chat.thread.is_some(),
+            "an answer in a group opens the thread"
+        );
+        chat.thread = None;
         // A row gone on its timer sends no event: the index follows anyway.
         chat.refresh_threads(false);
         assert!(chat.threads.as_ref().is_some_and(|t| !t.is_empty()));
