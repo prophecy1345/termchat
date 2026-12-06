@@ -3,6 +3,16 @@
 Shown inside termchat.app: Ctrl+P, n in the terminal, Settings → What's new in
 the desktop app.
 
+## 0.58.3
+
+- A password or duress password change that could not be saved no longer
+  takes effect later: the old one stays, as the error says.
+- A backup can no longer be written over the app's own data file, where
+  the next save erased it.
+- Android: a wrong, huge file picked as an emoji pack is refused without
+  reading it all into memory.
+- The guide's links to the emoji pack format work again on the site.
+
 ## 0.58.2
 
 - Four built-in emoji are redrawn so you can tell what they are: thinking,

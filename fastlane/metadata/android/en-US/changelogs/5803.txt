@@ -1,0 +1,1 @@
+A password change that could not be saved no longer takes effect later. A huge file picked as an emoji pack is refused without reading it all.
