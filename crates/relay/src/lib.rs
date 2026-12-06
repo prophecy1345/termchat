@@ -31,6 +31,9 @@ pub struct Config {
     /// Take the client IP from the last `X-Forwarded-For` entry, when the
     /// peer is a proxy on this machine (ADR-063).
     pub trust_proxy: bool,
+    /// Proxies on other addresses whose `X-Forwarded-For` counts too, like
+    /// Caddy in the Compose network (ADR-063 amendment 1).
+    pub trusted_proxies: Vec<IpAddr>,
     /// SQLite file (ADR-005); `None` keeps everything in memory (tests).
     pub db: Option<std::path::PathBuf>,
     /// Operator's report journal (ADR-006); `None` keeps no journal.
@@ -544,9 +547,11 @@ async fn upgrade(
 }
 
 fn client_ip(config: &Config, addr: SocketAddr, headers: &HeaderMap) -> IpAddr {
+    // A relay on [::] sees IPv4 peers as ::ffff:a.b.c.d.
+    let peer = addr.ip().to_canonical();
     // ADR-063: a header from anyone else would let them pick their address.
     if config.trust_proxy
-        && addr.ip().is_loopback()
+        && (peer.is_loopback() || config.trusted_proxies.contains(&peer))
         && let Some(ip) = headers
             .get("x-forwarded-for")
             .and_then(|v| v.to_str().ok())
@@ -555,7 +560,7 @@ fn client_ip(config: &Config, addr: SocketAddr, headers: &HeaderMap) -> IpAddr {
     {
         return ip;
     }
-    addr.ip()
+    peer
 }
 
 async fn connection(shared: Arc<Shared>, mut ws: WebSocket, origin: Origin) {
@@ -1403,6 +1408,7 @@ mod tests {
     fn forwarded_for_counts_only_from_loopback() {
         let config = Config {
             trust_proxy: true,
+            trusted_proxies: Vec::new(),
             db: None,
             reports: None,
             limits: Limits::default(),
@@ -1414,11 +1420,24 @@ mod tests {
         let picked: IpAddr = "9.9.9.9".parse().unwrap();
         assert_eq!(client_ip(&config, local, &headers), picked);
         assert_eq!(client_ip(&config, remote, &headers), remote.ip());
+        // Amendment 1: a named proxy counts, any other peer still does not.
+        let caddy: SocketAddr = "172.30.53.2:5000".parse().unwrap();
+        let other: SocketAddr = "172.30.53.3:5000".parse().unwrap();
+        let named = Config {
+            trusted_proxies: vec![caddy.ip()],
+            ..config.clone()
+        };
+        assert_eq!(client_ip(&named, caddy, &headers), picked);
+        let mapped: SocketAddr = "[::ffff:172.30.53.2]:5000".parse().unwrap();
+        assert_eq!(client_ip(&named, mapped, &headers), picked);
+        assert_eq!(client_ip(&named, other, &headers), other.ip());
+        assert_eq!(client_ip(&config, caddy, &headers), caddy.ip());
         let off = Config {
             trust_proxy: false,
-            ..config
+            ..named
         };
         assert_eq!(client_ip(&off, local, &headers), local.ip());
+        assert_eq!(client_ip(&off, caddy, &headers), caddy.ip());
     }
 
     #[test]

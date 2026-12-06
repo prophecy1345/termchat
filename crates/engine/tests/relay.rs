@@ -17,6 +17,7 @@ const WAIT: Duration = Duration::from_secs(5);
 fn config(limits: Limits) -> Config {
     Config {
         trust_proxy: false,
+        trusted_proxies: Vec::new(),
         db: None,
         reports: None,
         limits,

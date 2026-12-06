@@ -22,6 +22,7 @@ async fn start_relay() -> String {
     let url = format!("ws://127.0.0.1:{}/", listener.local_addr().unwrap().port());
     let config = Config {
         trust_proxy: false,
+        trusted_proxies: Vec::new(),
         db: None,
         reports: None,
         limits: Limits {

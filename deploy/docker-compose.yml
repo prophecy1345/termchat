@@ -2,9 +2,13 @@
 services:
   relay:
     build: ..
-    command: ["--trust-proxy"]
+    # Caddy is not on loopback here, so name its fixed address (ADR-063
+    # amendment 1); otherwise every client would share Caddy's IP budget.
+    command: ["--trust-proxy-from", "172.30.53.2"]
     volumes:
       - relay-data:/data
+    networks:
+      - relay-net
     restart: unless-stopped
 
   caddy:
@@ -15,7 +19,18 @@ services:
     volumes:
       - ./Caddyfile:/etc/caddy/Caddyfile:ro
       - caddy-data:/data
+    networks:
+      relay-net:
+        ipv4_address: 172.30.53.2
     restart: unless-stopped
+
+networks:
+  relay-net:
+    ipam:
+      config:
+        # If this clashes with a network you already have, change the subnet,
+        # Caddy's address and --trust-proxy-from together.
+        - subnet: 172.30.53.0/24
 
 volumes:
   relay-data:

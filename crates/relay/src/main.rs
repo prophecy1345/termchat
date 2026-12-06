@@ -3,7 +3,7 @@
 use anyhow::{Context, bail};
 use termchat_relay::{Config, Limits, serve_with_metrics};
 
-const USAGE: &str = "usage: termchat-relay [--listen 127.0.0.1:8080] [--onion-listen 127.0.0.1:8081] [--metrics-listen 127.0.0.1:9464] [--trust-proxy] [--reports termchat-reports.log] [--db termchat-relay.db] [--max-queue-gib 10] [--puzzle-effort 6]";
+const USAGE: &str = "usage: termchat-relay [--listen 127.0.0.1:8080] [--onion-listen 127.0.0.1:8081] [--metrics-listen 127.0.0.1:9464] [--trust-proxy] [--trust-proxy-from 172.30.53.2] [--reports termchat-reports.log] [--db termchat-relay.db] [--max-queue-gib 10] [--puzzle-effort 6]";
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
@@ -16,6 +16,7 @@ async fn main() -> anyhow::Result<()> {
     let mut onion_listen = None;
     let mut metrics_listen = None;
     let mut trust_proxy = false;
+    let mut trusted_proxies = Vec::new();
     let mut reports = "termchat-reports.log".to_string();
     let mut db = "termchat-relay.db".to_string();
     let mut limits = Limits::default();
@@ -34,6 +35,16 @@ async fn main() -> anyhow::Result<()> {
                 metrics_listen = Some(metrics_addr(&args.next().context(USAGE)?)?)
             }
             "--trust-proxy" => trust_proxy = true,
+            // ADR-063 amendment 1: a proxy on another address, named exactly.
+            "--trust-proxy-from" => {
+                let ip: std::net::IpAddr = args
+                    .next()
+                    .context(USAGE)?
+                    .parse()
+                    .context("--trust-proxy-from takes one IP address, like 172.30.53.2")?;
+                trust_proxy = true;
+                trusted_proxies.push(ip);
+            }
             "--reports" => reports = args.next().context(USAGE)?,
             "--db" => db = args.next().context(USAGE)?,
             // ADR-055 A: all queues together; the operator knows their disk.
@@ -72,6 +83,7 @@ async fn main() -> anyhow::Result<()> {
         metrics,
         Config {
             trust_proxy,
+            trusted_proxies,
             db: Some(db.into()),
             reports: Some(reports.into()),
             limits,

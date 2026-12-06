@@ -28,8 +28,11 @@ docker compose up -d
 ```
 
 Caddy gets a Let's Encrypt certificate and forwards WebSocket traffic to the
-relay, which listens only inside the Docker network. The Caddyfile discards
-access logs on purpose. Users enter `wss://relay.example.org/` on first run.
+relay, which listens only inside the Docker network. The relay takes the
+client's address from `X-Forwarded-For` only when it comes from Caddy's fixed
+address in that network (`--trust-proxy-from 172.30.53.2`). If the subnet
+`172.30.53.0/24` clashes with one you already have, change it, Caddy's address
+and the flag together. The Caddyfile discards access logs on purpose. Users enter `wss://relay.example.org/` on first run.
 
 ## Option B: bare binary + systemd
 
@@ -80,7 +83,10 @@ relay.example.org {
 Only use `--trust-proxy` when a proxy that sets `X-Forwarded-For` itself is
 in front, on the same machine. The relay reads the header only from a
 loopback peer (ADR-063); keep it listening on `127.0.0.1`. A proxy on
-another host still works, but all its clients share one per-IP budget.
+another address (another host, a Docker network) is named exactly with
+`--trust-proxy-from <IP>`, repeatable; the relay must not be reachable from
+anywhere else. Without it such a proxy still works, but all its clients share
+one per-IP budget.
 
 ## Adding an onion address (Tor)
 

@@ -19,6 +19,7 @@ async fn start(limits: Limits) -> String {
     let url = format!("ws://127.0.0.1:{}/", listener.local_addr().unwrap().port());
     let config = Config {
         trust_proxy: false,
+        trusted_proxies: Vec::new(),
         db: None,
         reports: None,
         limits,
@@ -954,6 +955,7 @@ async fn reports_are_limited_per_queue_across_connections() {
     let url = format!("ws://127.0.0.1:{}/", listener.local_addr().unwrap().port());
     let config = Config {
         trust_proxy: false,
+        trusted_proxies: Vec::new(),
         db: None,
         reports: Some(journal.clone()),
         limits: Limits::default(),
@@ -1039,6 +1041,7 @@ async fn metrics_count_without_naming_anyone() {
     let addr = metrics.local_addr().unwrap();
     let config = Config {
         trust_proxy: false,
+        trusted_proxies: Vec::new(),
         db: None,
         reports: None,
         limits: Limits {
@@ -1123,6 +1126,7 @@ async fn a_solved_puzzle_buys_a_queue_over_tor_once() {
     let url = format!("ws://127.0.0.1:{}/", onion.local_addr().unwrap().port());
     let config = Config {
         trust_proxy: false,
+        trusted_proxies: Vec::new(),
         db: None,
         reports: None,
         limits: Limits {
