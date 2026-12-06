@@ -214,6 +214,8 @@ pub struct Chat {
     /// The thread panel's own field, kept for the thread it was typed in.
     thread_input: String,
     thread_input_of: Option<MsgKey>,
+    /// Our message being edited from the thread panel, in its own field.
+    thread_edit: Option<u64>,
     /// Put the cursor in the thread's field next frame.
     focus_thread: bool,
     /// Folded list sections: archived, contacts, groups.
@@ -293,6 +295,7 @@ impl Chat {
             emoji_thread: false,
             thread_input: String::new(),
             thread_input_of: None,
+            thread_edit: None,
             focus_thread: false,
             focus_search: false,
             folded: [false; 3],
@@ -1156,6 +1159,7 @@ impl Chat {
         if self.thread_input_of != Some(key) {
             self.thread_input.clear();
             self.thread_input_of = Some(key);
+            self.thread_edit = None;
         }
         // The composer at the very bottom, SEND on the right as in the chat.
         let mut send = false;
@@ -1167,6 +1171,28 @@ impl Chat {
             .show(ui, |ui| {
                 // Its own formatting and emoji: they act on this field only.
                 let id = thread_field_id();
+                if self.thread_edit.is_some() {
+                    let esc = self.emoji.is_none()
+                        && ui.memory(|m| m.has_focus(id))
+                        && ui
+                            .input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
+                    ui.horizontal(|ui| {
+                        sprites::icon(ui, Icon::Edit, 1.0, p.accent);
+                        let cancel = ui
+                            .add(
+                                egui::Label::new(
+                                    RichText::new("Editing your message…").color(p.accent),
+                                )
+                                .truncate()
+                                .sense(egui::Sense::click()),
+                            )
+                            .on_hover_text("Click or Esc to cancel");
+                        if cancel.clicked() || esc {
+                            self.thread_edit = None;
+                            self.thread_input.clear();
+                        }
+                    });
+                }
                 if std::mem::take(&mut self.focus_thread) {
                     ui.memory_mut(|m| m.request_focus(id));
                 }
@@ -1223,11 +1249,26 @@ impl Chat {
                 messages(ui, p, view)
             })
             .inner;
-        if let Some(act) = act {
-            self.act(at, act);
+        match act {
+            // Edited in the thread's own field, never the group's.
+            Some(Act::Edit(n)) => {
+                if let Some((text, id)) = self
+                    .msgs(at)
+                    .get(n)
+                    .filter(|m| m.mine)
+                    .map(|m| (m.text.clone(), m.id))
+                {
+                    self.thread_input = text;
+                    self.thread_edit = id;
+                    self.focus_thread = true;
+                }
+            }
+            Some(act) => self.act(at, act),
+            None => {}
         }
         if close {
             self.thread = None;
+            self.thread_edit = None;
             return;
         }
         if !send || self.thread_input.trim().is_empty() {
@@ -1235,13 +1276,22 @@ impl Chat {
         }
         self.threads_dirty = true;
         let text = std::mem::take(&mut self.thread_input);
-        let done = match key.row(self.msgs(at)) {
-            Some(row) => self.engine.reply_group_in_thread(g, row, &text),
-            None => Err("the thread is gone".into()),
+        let done = match self.thread_edit {
+            Some(id) => match self.locate(at, Ref { id, theirs: false }) {
+                Some(n) => self.engine.edit_group_message(g, n, &text),
+                None => Err("the message is gone; Esc to stop editing".into()),
+            },
+            None => match key.row(self.msgs(at)) {
+                Some(row) => self.engine.reply_group_in_thread(g, row, &text),
+                None => Err("the thread is gone".into()),
+            },
         };
-        if let Err(e) = done {
-            self.thread_input = text;
-            self.status = e;
+        match done {
+            Ok(()) => self.thread_edit = None,
+            Err(e) => {
+                self.thread_input = text;
+                self.status = e;
+            }
         }
     }
 
