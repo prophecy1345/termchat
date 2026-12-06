@@ -668,7 +668,7 @@ impl Chat {
                         .inner_margin(10)
                         .stroke(Stroke::new(1.0, p.line)),
                 )
-                .show(ui, |ui| self.thread_panel(ui, p));
+                .show(ui, |ui| self.thread_panel(ui, p, s.show_formatting));
         }
         egui::CentralPanel::default()
             .frame(egui::Frame::new().fill(p.bg).inner_margin(0))
@@ -1009,6 +1009,7 @@ impl Chat {
                             query: self.search.as_deref(),
                             picked: self.picked.as_deref(),
                             threads: self.threads.as_ref(),
+                            rows: None,
                         };
                         if let Some(act) = messages(ui, p, view) {
                             self.act(at, act);
@@ -1128,7 +1129,7 @@ impl Chat {
         self.history(ui, p, Open::Chat(i), show_formatting);
     }
 
-    fn thread_panel(&mut self, ui: &mut egui::Ui, p: &Pal) {
+    fn thread_panel(&mut self, ui: &mut egui::Ui, p: &Pal, show_formatting: bool) {
         let Some(g) = self.open_group() else {
             self.thread = None;
             return;
@@ -1198,61 +1199,33 @@ impl Chat {
                     );
                 });
             });
-        egui::ScrollArea::vertical()
+        // The group's own rendering: names, Markdown, the action menu.
+        let act = egui::ScrollArea::vertical()
             .auto_shrink(false)
             .stick_to_bottom(true)
             .show(ui, |ui| {
-                let msgs = self.msgs(at);
-                let group = self.open_group().map(|g| &self.engine.data.groups[g]);
-                let width = ui.available_width();
-                for (n, row) in rows.iter().enumerate() {
-                    let Some(m) = msgs.get(*row) else {
-                        continue;
-                    };
-                    if n > 0 {
-                        ui.add_space(4.0);
-                    }
-                    if let Some(g) = group
-                        && !m.mine
-                        && n == 0
-                    {
-                        let who = m.author.and_then(|k| g.name_of(&k)).unwrap_or("someone");
-                        ui.label(
-                            RichText::new(termchat_engine::clean(who))
-                                .small()
-                                .color(p.mauve),
-                        );
-                    }
-                    let align = if m.mine { Align::Max } else { Align::Min };
-                    ui.with_layout(Layout::top_down(align), |ui| {
-                        ui.set_max_width(width * 0.85);
-                        egui::Frame::new()
-                            .fill(if m.mine { p.mine } else { p.theirs })
-                            .corner_radius(4)
-                            .inner_margin(egui::Margin::symmetric(10, 6))
-                            .show(ui, |ui| {
-                                if m.deleted {
-                                    ui.label(
-                                        RichText::new("message deleted").italics().color(p.dim),
-                                    );
-                                } else if let Some(f) = &m.file {
-                                    ui.label(
-                                        RichText::new(clean_text(&f.label()))
-                                            .monospace()
-                                            .color(p.dim),
-                                    );
-                                } else {
-                                    ui.label(RichText::new(clean_text(&m.text)).monospace());
-                                }
-                                ui.label(
-                                    RichText::new(termchat_engine::engine::age(m.at))
-                                        .small()
-                                        .color(p.dim),
-                                );
-                            });
-                    });
-                }
-            });
+                let group = &self.engine.data.groups[g];
+                let view = View {
+                    filter: None,
+                    msgs: self.msgs(at),
+                    packs: &self.engine.data.drawable_packs,
+                    group: Some(group),
+                    polls: Some((&self.engine, g)),
+                    reactions: group.reactions_by_message(),
+                    me: self.engine.me(),
+                    rich: true,
+                    show_formatting,
+                    query: None,
+                    picked: None,
+                    threads: self.threads.as_ref(),
+                    rows: Some(&rows),
+                };
+                messages(ui, p, view)
+            })
+            .inner;
+        if let Some(act) = act {
+            self.act(at, act);
+        }
         if close {
             self.thread = None;
             return;
@@ -2393,6 +2366,9 @@ struct View<'a> {
     /// Picking messages to delete: a click picks instead.
     picked: Option<&'a [Ref]>,
     threads: Option<&'a ThreadIndex>,
+    /// The thread panel: only these rows, in this order, with no quote and
+    /// no way into a thread (audit 2026-12-06b, finding 8).
+    rows: Option<&'a [usize]>,
 }
 
 /// Our reaction to `m` in group `g`.
@@ -2401,12 +2377,12 @@ fn my_group_reaction(g: &Group, m: &Msg, me: Key) -> Option<u8> {
     g.reactions_to(id).find(|(k, _)| *k == me).map(|(_, r)| r)
 }
 
-/// The history; what a click on a message asks for.
 /// The thread panel's field; one panel is open at a time.
 fn thread_field_id() -> egui::Id {
     egui::Id::unique("thread-composer")
 }
 
+/// The history; what a click on a message asks for.
 fn messages(ui: &mut egui::Ui, p: &Pal, v: View) -> Option<Act> {
     let width = ui.available_width();
     let mut act = None;
@@ -2414,13 +2390,21 @@ fn messages(ui: &mut egui::Ui, p: &Pal, v: View) -> Option<Act> {
     let formatted = v.show_formatting && v.query.is_none();
     let query = v.query.unwrap_or_default().trim().to_lowercase();
     let mut found = 0;
-    for (n, m) in v.msgs.iter().enumerate() {
+    let order: Box<dyn Iterator<Item = usize>> = match v.rows {
+        Some(rows) => Box::new(rows.iter().copied()),
+        None => Box::new(0..v.msgs.len()),
+    };
+    let in_panel = v.rows.is_some();
+    for n in order {
+        let Some(m) = v.msgs.get(n) else {
+            continue;
+        };
         // The Notes filter first: a hit it hides is no hit (L.2).
         if v.filter.is_some_and(|f| !note_shown(m, f)) {
             continue;
         }
         // W2: a group's thread answers live in the thread; a search finds them all.
-        if query.is_empty() && v.threads.is_some_and(|t| t.in_thread(n)) {
+        if query.is_empty() && !in_panel && v.threads.is_some_and(|t| t.in_thread(n)) {
             continue;
         }
         let text = match &m.file {
@@ -2518,7 +2502,8 @@ fn messages(ui: &mut egui::Ui, p: &Pal, v: View) -> Option<Act> {
                 .corner_radius(4)
                 .inner_margin(egui::Margin::symmetric(10, 6))
                 .show(ui, |ui| {
-                    if let Some(r) = m.reply_to {
+                    // In a thread every answer is to its first message: no quote.
+                    if let Some(r) = m.reply_to.filter(|_| !in_panel) {
                         let quoted = v.msgs.iter().find(|q| {
                             q.id == Some(r.id)
                                 && (v.group.is_some() || q.mine != r.theirs)
@@ -2632,7 +2617,8 @@ fn messages(ui: &mut egui::Ui, p: &Pal, v: View) -> Option<Act> {
                             act = Some(Act::Reply(n));
                             ui.close();
                         }
-                        if v.threads.and_then(|t| t.summary(n)).is_some()
+                        if !in_panel
+                            && v.threads.and_then(|t| t.summary(n)).is_some()
                             && ui.button("Open thread").clicked()
                         {
                             act = Some(Act::OpenThread(n));
@@ -2689,7 +2675,7 @@ fn messages(ui: &mut egui::Ui, p: &Pal, v: View) -> Option<Act> {
             {
                 act = Some(Act::Copied("address copied"));
             }
-            if let Some(summary) = v.threads.and_then(|t| t.summary(n)) {
+            if let Some(summary) = v.threads.and_then(|t| t.summary(n)).filter(|_| !in_panel) {
                 let label = format!(
                     "{} repl{} · last {}",
                     summary.count,
