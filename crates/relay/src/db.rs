@@ -15,8 +15,9 @@ pub type Result<T> = rusqlite::Result<T>;
 
 /// Version 3: anonymous queues (ADR-023). Older files held accounts, keys and
 /// who wrote to whom; they are erased, not migrated. Version 4 adds groups
-/// (ADR-027) and keeps everything of version 3.
-const VERSION: i64 = 4;
+/// (ADR-027) and keeps everything of version 3. Version 5 keeps each queue's
+/// envelope count and bytes beside it (audit 2026-12-06, finding 4).
+const VERSION: i64 = 5;
 
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS groups (
@@ -36,7 +37,9 @@ CREATE TABLE IF NOT EXISTS queues (
     fallback_key BLOB,
     fallback_sig BLOB,
     fallback_used INTEGER NOT NULL DEFAULT 0,
-    grp BLOB REFERENCES groups(id) ON DELETE CASCADE
+    grp BLOB REFERENCES groups(id) ON DELETE CASCADE,
+    envelopes INTEGER NOT NULL DEFAULT 0,
+    bytes INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS queues_grp ON queues(grp);
 CREATE INDEX IF NOT EXISTS queues_seen ON queues(last_seen);
@@ -57,6 +60,16 @@ CREATE TABLE IF NOT EXISTS messages (
 );
 CREATE INDEX IF NOT EXISTS messages_queue ON messages(queue, id);
 CREATE INDEX IF NOT EXISTS messages_created ON messages(created_at);
+-- A send checks its queue's size under the relay's lock: kept here, in the
+-- statement that adds or drops the envelope, never summed again.
+CREATE TRIGGER IF NOT EXISTS messages_in AFTER INSERT ON messages BEGIN
+    UPDATE queues SET envelopes = envelopes + 1, bytes = bytes + NEW.size
+    WHERE recv_id = NEW.queue;
+END;
+CREATE TRIGGER IF NOT EXISTS messages_out AFTER DELETE ON messages BEGIN
+    UPDATE queues SET envelopes = envelopes - 1, bytes = bytes - OLD.size
+    WHERE recv_id = OLD.queue;
+END;
 ";
 
 pub struct Db {
@@ -103,7 +116,11 @@ impl Db {
         conn.execute_batch(
             "PRAGMA auto_vacuum = INCREMENTAL; PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA foreign_keys = ON;",
         )?;
-        let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+        let mut version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+        let has = |sql: &str| {
+            conn.query_row(sql, [], |r| r.get::<_, i64>(0))
+                .map(|n| n > 0)
+        };
         if version < 3 {
             // ADR-023: nothing of the account era survives, and VACUUM
             // rewrites the file so its old pages are gone too.
@@ -115,10 +132,6 @@ impl Db {
             // ADR-027: groups join; every queue stays. One transaction, and
             // what a relay before it left done halfway is not done again
             // (audit 2026-11-30 G6).
-            let has = |sql: &str| {
-                conn.query_row(sql, [], |r| r.get::<_, i64>(0))
-                    .map(|n| n > 0)
-            };
             let groups =
                 has("SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'groups'")?;
             let grp = has("SELECT COUNT(*) FROM pragma_table_info('queues') WHERE name = 'grp'")?;
@@ -129,6 +142,22 @@ impl Db {
             }
             if !grp {
                 steps += "ALTER TABLE queues ADD COLUMN grp BLOB REFERENCES groups(id) ON DELETE CASCADE;";
+            }
+            conn.execute_batch(&format!("{steps} PRAGMA user_version = 4; COMMIT;"))?;
+            version = 4;
+        }
+        if version == 4 {
+            // The counters start from what waits now; the triggers in SCHEMA
+            // keep them from here. One transaction with the version.
+            let mut steps = String::from(
+                "BEGIN; ALTER TABLE queues ADD COLUMN envelopes INTEGER NOT NULL DEFAULT 0;
+                 ALTER TABLE queues ADD COLUMN bytes INTEGER NOT NULL DEFAULT 0;",
+            );
+            if has("SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'messages'")?
+            {
+                steps += "UPDATE queues SET
+                     envelopes = (SELECT COUNT(*) FROM messages WHERE queue = recv_id),
+                     bytes = (SELECT COALESCE(SUM(size), 0) FROM messages WHERE queue = recv_id);";
             }
             conn.execute_batch(&format!("{steps} PRAGMA user_version = {VERSION}; COMMIT;"))?;
         }
@@ -198,11 +227,15 @@ impl Db {
 
     /// Forgets the queue with its prekeys and envelopes.
     pub fn delete(&mut self, recv_id: &QueueId) -> Result<()> {
-        let freed: i64 = self.conn.query_row(
-            "SELECT COALESCE(SUM(size), 0) FROM messages WHERE queue = ?",
-            [recv_id],
-            |r| r.get(0),
-        )?;
+        let freed: i64 = self
+            .conn
+            .query_row(
+                "SELECT bytes FROM queues WHERE recv_id = ?",
+                [recv_id],
+                |r| r.get(0),
+            )
+            .optional()?
+            .unwrap_or(0);
         self.conn
             .execute("DELETE FROM queues WHERE recv_id = ?", [recv_id])?;
         self.queue_bytes = self.queue_bytes.saturating_sub(freed as u64);
@@ -302,18 +335,21 @@ impl Db {
 
     /// Envelopes and bytes waiting in `queue`, and when it was created.
     pub fn queue_stats(&self, queue: &QueueId) -> Result<(usize, u64, i64)> {
-        self.conn.query_row(
-            "SELECT COUNT(m.id), COALESCE(SUM(m.size), 0), q.created_at
-             FROM queues q LEFT JOIN messages m ON m.queue = q.recv_id WHERE q.recv_id = ?",
-            [queue],
-            |r| {
-                Ok((
-                    r.get::<_, i64>(0)? as usize,
-                    r.get::<_, i64>(1)? as u64,
-                    r.get::<_, Option<i64>>(2)?.unwrap_or(0),
-                ))
-            },
-        )
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT envelopes, bytes, created_at FROM queues WHERE recv_id = ?",
+                [queue],
+                |r| {
+                    Ok((
+                        r.get::<_, i64>(0)? as usize,
+                        r.get::<_, i64>(1)? as u64,
+                        r.get::<_, i64>(2)?,
+                    ))
+                },
+            )
+            .optional()?
+            .unwrap_or((0, 0, 0)))
     }
 
     pub fn young_queue_bytes(&self) -> u64 {
@@ -485,7 +521,7 @@ impl Db {
     /// Forgets the group and every reader with what waits for them.
     pub fn delete_group(&mut self, id: &QueueId) -> Result<()> {
         let freed: i64 = self.conn.query_row(
-            "SELECT COALESCE(SUM(m.size), 0) FROM messages m JOIN queues q ON m.queue = q.recv_id WHERE q.grp = ?",
+            "SELECT COALESCE(SUM(bytes), 0) FROM queues WHERE grp = ?",
             [id],
             |r| r.get(0),
         )?;
@@ -536,11 +572,9 @@ impl Db {
             .collect::<Result<Vec<_>>>()?;
         let mut freed = 0i64;
         for id in &ids {
-            freed += tx.query_row(
-                "SELECT COALESCE(SUM(size), 0) FROM messages WHERE queue = ?",
-                [id],
-                |r| r.get::<_, i64>(0),
-            )?;
+            freed += tx.query_row("SELECT bytes FROM queues WHERE recv_id = ?", [id], |r| {
+                r.get::<_, i64>(0)
+            })?;
             tx.execute("DELETE FROM queues WHERE recv_id = ?", [id])?;
         }
         tx.commit()?;
@@ -942,6 +976,59 @@ mod tests {
         db.create(&[9; 16], &[10; 16], &[9; 32], 0, Some(&[7; 16]))
             .unwrap();
         assert_eq!(db.readers(&[7; 16]).unwrap(), [[9; 16]]);
+        drop(db);
+        remove(&path);
+    }
+
+    /// Audit 2026-12-06, finding 4: the counters match a full count after
+    /// sends, an ack, expiry and a deleted queue, and a version 4 file
+    /// starts them from what waits in it.
+    #[test]
+    fn queue_counters_follow_every_change() {
+        let full = |db: &Db, q: &QueueId| {
+            db.conn
+                .query_row(
+                    "SELECT COUNT(*), COALESCE(SUM(size), 0) FROM messages WHERE queue = ?",
+                    [q],
+                    |r| Ok((r.get::<_, i64>(0)? as usize, r.get::<_, i64>(1)? as u64)),
+                )
+                .unwrap()
+        };
+        let path = std::env::temp_dir().join(format!("termchat-relay-v4-{}", std::process::id()));
+        remove(&path);
+        let mut db = Db::open(Some(&path)).unwrap();
+        queue(&db, 1, 0);
+        queue(&db, 2, 0);
+        let first = db.enqueue(&[1; 16], &env(), 0).unwrap();
+        db.enqueue(&[1; 16], &env(), DAY).unwrap();
+        db.enqueue(&[2; 16], &env(), DAY).unwrap();
+        // Back to version 4: no counters, no triggers.
+        db.conn
+            .execute_batch(
+                "DROP TRIGGER messages_in; DROP TRIGGER messages_out;
+                 ALTER TABLE queues DROP COLUMN envelopes; ALTER TABLE queues DROP COLUMN bytes;
+                 PRAGMA user_version = 4;",
+            )
+            .unwrap();
+        drop(db);
+        let mut db = Db::open(Some(&path)).unwrap();
+        for q in [[1; 16], [2; 16]] {
+            let (n, b, _) = db.queue_stats(&q).unwrap();
+            assert_eq!((n, b), full(&db, &q));
+        }
+        assert_eq!(db.queue_stats(&[1; 16]).unwrap().0, 2);
+        db.ack(&[1; 16], first).unwrap();
+        db.ack(&[2; 16], first).unwrap(); // not its envelope: nothing changes
+        while db.expire_envelopes(16 * DAY, 14 * DAY, 2).unwrap() > 0 {}
+        for q in [[1; 16], [2; 16]] {
+            let (n, b, _) = db.queue_stats(&q).unwrap();
+            assert_eq!((n, b), full(&db, &q));
+            assert_eq!(n, 0);
+        }
+        db.enqueue(&[2; 16], &env(), 16 * DAY).unwrap();
+        db.delete(&[2; 16]).unwrap();
+        assert_eq!(db.queue_stats(&[2; 16]).unwrap(), (0, 0, 0));
+        assert_eq!(db.total_queue_bytes(), 0);
         drop(db);
         remove(&path);
     }
