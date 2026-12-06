@@ -1,6 +1,7 @@
 //! What the Android app sees of `termchat-engine` (ADR-011): an `Account`
 //! with plain methods, and a `Listener` the engine calls back.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::Duration;
@@ -1030,10 +1031,24 @@ fn msg_key(m: &Msg) -> MessageKey {
 }
 
 /// One message for the app; `group` when it is a group's (ADR-027).
+/// Rows of the messages that can be quoted, by id: built once per list, so
+/// a long history is not scanned again for every answer (audit 2026-12-06b,
+/// finding 10).
+fn quote_rows(all: &[Msg]) -> HashMap<u64, Vec<usize>> {
+    let mut rows: HashMap<u64, Vec<usize>> = HashMap::new();
+    for (row, m) in all.iter().enumerate() {
+        if let (Some(id), false) = (m.id, m.deleted) {
+            rows.entry(id).or_default().push(row);
+        }
+    }
+    rows
+}
+
 fn msg_view(
     m: &Msg,
     row: usize,
     all: &[Msg],
+    quotes: &HashMap<u64, Vec<usize>>,
     group: Option<(&Group, &termchat_engine::data::Reactions)>,
     me: Ed25519Key,
     threads: Option<&engine::ThreadIndex>,
@@ -1053,8 +1068,11 @@ fn msg_view(
     }
     let quoted = m.reply_to.and_then(|r| {
         // In a group the id alone names it.
-        all.iter()
-            .find(|q| q.id == Some(r.id) && (group.is_some() || q.mine != r.theirs) && !q.deleted)
+        quotes
+            .get(&r.id)?
+            .iter()
+            .map(|&row| &all[row])
+            .find(|q| group.is_some() || q.mine != r.theirs)
     });
     let thread_root = threads.and_then(|index| index.root(row));
     let thread_summary = thread_root
@@ -1125,18 +1143,24 @@ fn msg_view(
     }
 }
 
-fn chat_msg_view(e: &Engine, i: usize, row: usize) -> Option<MessageView> {
+fn chat_msg_view(
+    e: &Engine,
+    i: usize,
+    row: usize,
+    quotes: &HashMap<u64, Vec<usize>>,
+) -> Option<MessageView> {
     let c = e.data.contacts.get(i)?;
     let m = c.messages.get(row)?;
-    let mut view = msg_view(m, row, &c.messages, None, e.me(), None);
+    let mut view = msg_view(m, row, &c.messages, quotes, None, e.me(), None);
     view.answers = answers(m, &c.messages[row + 1..], c.notes);
     view.secret_code = secret_code(m, &c.messages[row + 1..]);
     Some(view)
 }
 
 fn chat_msg_views(e: &Engine, i: usize) -> Vec<MessageView> {
+    let quotes = quote_rows(&e.data.contacts[i].messages);
     (0..e.data.contacts[i].messages.len())
-        .filter_map(|row| chat_msg_view(e, i, row))
+        .filter_map(|row| chat_msg_view(e, i, row, &quotes))
         .collect()
 }
 
@@ -1146,10 +1170,19 @@ fn group_msg_view(
     row: usize,
     reactions: &termchat_engine::data::Reactions,
     threads: Option<&engine::ThreadIndex>,
+    quotes: &HashMap<u64, Vec<usize>>,
 ) -> Option<MessageView> {
     let x = e.data.groups.get(g)?;
     let m = x.messages.get(row)?;
-    let mut view = msg_view(m, row, &x.messages, Some((x, reactions)), e.me(), threads);
+    let mut view = msg_view(
+        m,
+        row,
+        &x.messages,
+        quotes,
+        Some((x, reactions)),
+        e.me(),
+        threads,
+    );
     view.poll = e.group_poll(g, row).map(|poll| PollView {
         author: hex(&m.author.unwrap_or_else(|| e.identity_key())),
         options: poll
@@ -1178,8 +1211,9 @@ fn group_msg_views(e: &Engine, g: usize) -> Vec<MessageView> {
     let x = &e.data.groups[g];
     let reactions = x.reactions_by_message();
     let threads = e.group_threads(g);
+    let quotes = quote_rows(&x.messages);
     (0..x.messages.len())
-        .filter_map(|row| group_msg_view(e, g, row, &reactions, threads.as_ref()))
+        .filter_map(|row| group_msg_view(e, g, row, &reactions, threads.as_ref(), &quotes))
         .collect()
 }
 
@@ -1642,9 +1676,12 @@ impl Account {
             let threads = e.group_threads(g).ok_or("no thread here")?;
             let rows = threads.rows(row, &e.data.groups[g].messages);
             let reactions = e.data.groups[g].reactions_by_message();
+            let quotes = quote_rows(&e.data.groups[g].messages);
             Ok::<Vec<MessageView>, String>(
                 rows.into_iter()
-                    .filter_map(|row| group_msg_view(e, g, row, &reactions, Some(&threads)))
+                    .filter_map(|row| {
+                        group_msg_view(e, g, row, &reactions, Some(&threads), &quotes)
+                    })
                     .collect(),
             )
         })??)
@@ -2641,14 +2678,43 @@ mod tests {
             ),
         ];
         let index = threads(&msgs);
-        let root = msg_view(&msgs[0], 0, &msgs, None, [0; 32], Some(&index));
-        let reply = msg_view(&msgs[2], 2, &msgs, None, [0; 32], Some(&index));
+        let quotes = quote_rows(&msgs);
+        let root = msg_view(&msgs[0], 0, &msgs, &quotes, None, [0; 32], Some(&index));
+        let reply = msg_view(&msgs[2], 2, &msgs, &quotes, None, [0; 32], Some(&index));
         assert_eq!((root.thread_replies, root.thread_last_at), (2, 30));
         assert_eq!(root.thread_root.map(|k| k.id), Some(Some(1)));
         assert_eq!(reply.thread_replies, 0);
         assert_eq!(reply.thread_root.map(|k| k.id), Some(Some(1)));
         assert!(!root.in_thread && reply.in_thread);
         assert_eq!(index.rows(2, &msgs), [0, 1, 2]);
+    }
+
+    /// Audit 2026-12-06b, finding 10: the quote index finds what the scan
+    /// found: a deleted message is gone, and in a chat the side counts.
+    #[test]
+    fn quotes_come_from_the_index_as_from_a_scan() {
+        use termchat_core::proto::Ref;
+        let msg = |id, mine, deleted, reply_to| {
+            let mut m = Msg::default();
+            (m.id, m.mine, m.deleted, m.reply_to) = (Some(id), mine, deleted, reply_to);
+            m.text = format!("m{id}{mine}");
+            m
+        };
+        let quote = |id, theirs| Some(Ref { id, theirs });
+        let msgs = vec![
+            msg(1, true, true, None),
+            msg(1, false, false, None),
+            msg(2, true, false, None),
+            msg(3, false, false, quote(1, true)),
+            msg(4, false, false, quote(2, true)),
+            msg(5, false, false, quote(9, true)),
+        ];
+        let quotes = quote_rows(&msgs);
+        let view = |row| msg_view(&msgs[row], row, &msgs, &quotes, None, [0; 32], None).quote;
+        assert_eq!(view(3).as_deref(), Some("m1false"));
+        // Our message 2 quoted as theirs: not this one.
+        assert_eq!(view(4).as_deref(), Some("message no longer here"));
+        assert_eq!(view(5).as_deref(), Some("message no longer here"));
     }
 
     #[test]
