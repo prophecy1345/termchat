@@ -214,6 +214,8 @@ pub struct Chat {
     /// The thread panel's own field, kept for the thread it was typed in.
     thread_input: String,
     thread_input_of: Option<MsgKey>,
+    /// Put the cursor in the thread's field next frame.
+    focus_thread: bool,
     /// Folded list sections: archived, contacts, groups.
     folded: [bool; 3],
     focus_search: bool,
@@ -291,6 +293,7 @@ impl Chat {
             emoji_thread: false,
             thread_input: String::new(),
             thread_input_of: None,
+            focus_thread: false,
             focus_search: false,
             folded: [false; 3],
             notify: false,
@@ -1163,6 +1166,9 @@ impl Chat {
             .show(ui, |ui| {
                 // Its own formatting and emoji: they act on this field only.
                 let id = thread_field_id();
+                if std::mem::take(&mut self.focus_thread) {
+                    ui.memory_mut(|m| m.request_focus(id));
+                }
                 let (format, emoji) = markdown::toolbar(ui, p);
                 let ctrl_j = ui.memory(|m| m.has_focus(id))
                     && ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::J));
@@ -1390,13 +1396,17 @@ impl Chat {
             Act::OpenThread(n) => {
                 let key = self.thread_root(msgs, n);
                 match key {
-                    Some(k) if self.thread != Some(k) => self.thread = Some(k),
+                    Some(k) if self.thread != Some(k) => {
+                        self.thread = Some(k);
+                        self.focus_thread = true;
+                    }
                     _ => self.thread = None,
                 }
             }
             // W2: in a group an answer goes into the message's thread.
             Act::Reply(n) if self.thread_root(msgs, n).is_some() => {
                 self.thread = self.thread_root(msgs, n);
+                self.focus_thread = true;
             }
             Act::Reply(n) => {
                 self.compose = target(n).map_or(Compose::New, Compose::Reply);
