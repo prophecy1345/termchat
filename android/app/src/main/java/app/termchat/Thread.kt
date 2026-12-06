@@ -54,13 +54,6 @@ fun ThreadScreen(m: Model, thread: Screen.Thread) {
     var reminding by remember(thread.root) { mutableStateOf<ULong?>(null) }
     var voters by remember(thread.root) { mutableStateOf<Pair<String, ULong>?>(null) }
     val gid = a.groups().firstOrNull { it.index == thread.index }?.id
-    // Reactions and votes take a row in the whole chat, not in the thread.
-    val rowOf = { msg: app.termchat.engine.MessageView ->
-        runCatching {
-            val all = a.groupMessages(thread.index)
-            all.indexOfFirst { it.id != null && it.id == msg.id && it.mine == msg.mine && it.at == msg.at }.takeIf { it >= 0 }?.toUInt()
-        }.getOrNull()
-    }
     Column(Modifier.fillMaxSize()) {
         Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
             IconTap("back", "Back to the chat") { back() }
@@ -105,13 +98,8 @@ fun ThreadScreen(m: Model, thread: Screen.Thread) {
                             if (choice != null && what.startsWith("vote:") && poll != null && id != null) {
                                 if (gid != null) runCatching { a.togglePollOption(gid, poll.author, id, choice) }.onFailure(fail)
                             } else if (choice != null && !what.startsWith("vote:")) {
-                                val row = rowOf(msg)
-                                if (row != null) {
-                                    val tap = if (msg.myReaction == choice) null else choice
-                                    runCatching {
-                                        a.reactGroup(thread.index, row, tap)
-                                    }.onFailure(fail)
-                                }
+                                val tap = if (msg.myReaction == choice) null else choice
+                                runCatching { a.reactGroup(thread.index, key, tap) }.onFailure(fail)
                             }
                             m.changed()
                         }

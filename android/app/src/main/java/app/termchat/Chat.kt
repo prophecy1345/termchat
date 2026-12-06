@@ -339,7 +339,7 @@ fun Chat(m: Model, index: UInt, ask: String? = null) {
                         else -> {
                             // A reaction; the same one again takes it back.
                             val r = what.toUByte()
-                            runCatching { a.react(index, at, if (msg.myReaction == r) null else r) }
+                            runCatching { a.react(index, key, if (msg.myReaction == r) null else r) }
                                 .onFailure { m.note = it.message ?: "$it" }
                             m.changed()
                         }

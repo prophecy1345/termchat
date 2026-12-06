@@ -1828,8 +1828,12 @@ impl Account {
         })??)
     }
 
-    pub fn react_group(&self, group: u32, msg: u32, reaction: Option<u8>) -> Result<()> {
-        Ok(self.with_group(group, |e, g| e.react_group(g, msg as usize, reaction))??)
+    /// By key, looked up under the lock: rows move as older ones expire.
+    pub fn react_group(&self, group: u32, msg: MessageKey, reaction: Option<u8>) -> Result<()> {
+        Ok(self.with_group(group, |e, g| {
+            let m = row(&e.data.groups[g].messages, msg)?;
+            e.react_group(g, m, reaction)
+        })??)
     }
 
     /// The admin moves the group's timer on: off, 5m, 1h, 1d, 1w.
@@ -2040,8 +2044,12 @@ impl Account {
     }
 
     /// Our reaction to message `msg`, an index into `reactions()`, or none (ADR-025).
-    pub fn react(&self, index: u32, msg: u32, reaction: Option<u8>) -> Result<()> {
-        Ok(self.with(index, |e, i| e.react(i, msg as usize, reaction))??)
+    /// By key, as `react_group`.
+    pub fn react(&self, index: u32, msg: MessageKey, reaction: Option<u8>) -> Result<()> {
+        Ok(self.with(index, |e, i| {
+            let m = row(&e.data.contacts[i].messages, msg)?;
+            e.react(i, m, reaction)
+        })??)
     }
 
     /// Prepares one AI attachment locally; nothing leaves before `send_ai_file`.

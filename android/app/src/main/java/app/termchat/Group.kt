@@ -154,7 +154,7 @@ fun Group(m: Model, index: UInt) {
                             if (choice != null && what.startsWith("vote:") && poll != null && id != null) {
                                 runCatching { a.togglePollOption(g.id, poll.author, id, choice) }.onFailure(fail)
                             } else if (choice != null && !what.startsWith("vote:")) {
-                                runCatching { a.reactGroup(index, at, if (msg.myReaction == choice) null else choice) }.onFailure(fail)
+                                runCatching { a.reactGroup(index, key, if (msg.myReaction == choice) null else choice) }.onFailure(fail)
                             }
                             m.changed()
                         }
