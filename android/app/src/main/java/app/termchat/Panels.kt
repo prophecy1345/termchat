@@ -294,7 +294,18 @@ fun Settings(m: Model, firstTab: Int = 0) = Panel(m, "Settings") {
     val addPack = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         uri ?: return@rememberLauncherForActivityResult
         m.slow({
-            context.contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: throw java.io.IOException("cannot read pack")
+            // One byte past the engine's 64 KiB limit (MAX_PACK_FILE_BYTES), so a
+            // wrong pick of a huge file fails there instead of filling memory.
+            context.contentResolver.openInputStream(uri)?.use { input ->
+                val buf = ByteArray(65_537)
+                var n = 0
+                while (n < buf.size) {
+                    val got = input.read(buf, n, buf.size - n)
+                    if (got < 0) break
+                    n += got
+                }
+                buf.copyOf(n)
+            } ?: throw java.io.IOException("cannot read pack")
         }) { r ->
             result = r.fold(
                 { bytes -> runCatching { a.installEmojiPack(bytes) }.fold({ if (it.added) "emoji pack installed" else "emoji pack is already installed" }, { it.message ?: "$it" }) },
