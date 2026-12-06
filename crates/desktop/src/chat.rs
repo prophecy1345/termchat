@@ -158,6 +158,9 @@ impl Pal {
         };
         v.window_stroke = Stroke::new(1.0, self.mauve.gamma_multiply(0.35));
         ctx.set_visuals(v);
+        // egui's default bar floats over the content and grows on hover,
+        // covering message times and picker cells: give it its own column.
+        ctx.all_styles_mut(|s| s.spacing.scroll = egui::style::ScrollStyle::solid());
     }
 }
 
