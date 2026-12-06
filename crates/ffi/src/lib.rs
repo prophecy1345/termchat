@@ -1014,7 +1014,6 @@ fn secret_code(m: &Msg, later: &[Msg]) -> String {
     if answered { String::new() } else { code }
 }
 
-/// One message for the app; `group` when it is a group's (ADR-027).
 fn msg_key(m: &Msg) -> MessageKey {
     MessageKey {
         id: m.id,
@@ -1023,6 +1022,7 @@ fn msg_key(m: &Msg) -> MessageKey {
     }
 }
 
+/// One message for the app; `group` when it is a group's (ADR-027).
 fn msg_view(
     m: &Msg,
     row: usize,

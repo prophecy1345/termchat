@@ -198,6 +198,8 @@ pub struct Chat {
     /// The open chat's threads, rebuilt when its messages change.
     threads: Option<ThreadIndex>,
     threads_dirty: bool,
+    /// The open chat's length when `threads` was built.
+    threads_len: usize,
     /// Put the cursor in the field, at the end of its text, next frame.
     pub(crate) focus_input: bool,
     /// Set up only to be linked: show the link code once the relay is reached.
@@ -276,6 +278,7 @@ impl Chat {
             thread: None,
             threads: None,
             threads_dirty: true,
+            threads_len: 0,
             focus_input: false,
             linking: false,
             search: None,
@@ -329,11 +332,25 @@ impl Chat {
         self.absorb(focused, sound)
     }
 
+    /// The open chat's or group's messages; none when nothing is open.
+    fn open_msgs(&self) -> &[Msg] {
+        if let Some(g) = self.open_group() {
+            &self.engine.data.groups[g].messages
+        } else if let Some(i) = self.open.and_then(|k| self.engine.index(&k)) {
+            &self.engine.data.contacts[i].messages
+        } else {
+            &[]
+        }
+    }
+
     fn refresh_threads(&mut self, changed: bool) {
-        if !changed && !self.threads_dirty {
+        let len = self.open_msgs().len();
+        // Expiry drops rows without an event: a stale index would point at the wrong ones.
+        if !changed && !self.threads_dirty && len == self.threads_len {
             return;
         }
         self.threads_dirty = false;
+        self.threads_len = len;
         self.threads = if let Some(g) = self.open_group() {
             self.engine.group_threads(g)
         } else if let Some(i) = self.open.and_then(|k| self.engine.index(&k)) {
@@ -344,15 +361,8 @@ impl Chat {
         let Some(key) = self.thread else {
             return;
         };
-        let msgs: &[Msg] = if let Some(g) = self.open_group() {
-            &self.engine.data.groups[g].messages
-        } else if let Some(i) = self.open.and_then(|k| self.engine.index(&k)) {
-            &self.engine.data.contacts[i].messages
-        } else {
-            &[]
-        };
         let valid = key
-            .row(msgs)
+            .row(self.open_msgs())
             .and_then(|row| self.threads.as_ref()?.root(row))
             .is_some();
         if !valid {
@@ -2963,6 +2973,12 @@ mod tests {
         chat.act(Open::Group(0), Act::OpenThread(0));
         assert!(chat.thread.is_none(), "a second Open thread closes it");
         assert_eq!(chat.input, "half typed");
+        // A row gone on its timer sends no event: the index follows anyway.
+        chat.refresh_threads(false);
+        assert!(chat.threads.as_ref().is_some_and(|t| !t.is_empty()));
+        chat.engine.data.groups[0].messages.remove(0);
+        chat.refresh_threads(false);
+        assert!(chat.threads.as_ref().is_some_and(|t| t.is_empty()));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
