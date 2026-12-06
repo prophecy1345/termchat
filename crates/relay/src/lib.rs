@@ -28,7 +28,8 @@ use tokio::sync::{Notify, mpsc};
 
 #[derive(Debug, Clone)]
 pub struct Config {
-    /// Take the client IP from the last `X-Forwarded-For` entry. Only behind a proxy that sets it.
+    /// Take the client IP from the last `X-Forwarded-For` entry, when the
+    /// peer is a proxy on this machine (ADR-063).
     pub trust_proxy: bool,
     /// SQLite file (ADR-005); `None` keeps everything in memory (tests).
     pub db: Option<std::path::PathBuf>,
@@ -543,7 +544,9 @@ async fn upgrade(
 }
 
 fn client_ip(config: &Config, addr: SocketAddr, headers: &HeaderMap) -> IpAddr {
+    // ADR-063: a header from anyone else would let them pick their address.
     if config.trust_proxy
+        && addr.ip().is_loopback()
         && let Some(ip) = headers
             .get("x-forwarded-for")
             .and_then(|v| v.to_str().ok())
@@ -1394,6 +1397,29 @@ async fn recv(ws: &mut WebSocket) -> Result<ClientFrame, ErrorCode> {
 mod tests {
     #![allow(clippy::unwrap_used)]
     use super::*;
+
+    /// ADR-063: only a proxy on this machine names the client.
+    #[test]
+    fn forwarded_for_counts_only_from_loopback() {
+        let config = Config {
+            trust_proxy: true,
+            db: None,
+            reports: None,
+            limits: Limits::default(),
+        };
+        let mut headers = HeaderMap::new();
+        headers.insert("x-forwarded-for", "1.1.1.1, 9.9.9.9".parse().unwrap());
+        let local: SocketAddr = "127.0.0.1:5000".parse().unwrap();
+        let remote: SocketAddr = "8.8.8.8:5000".parse().unwrap();
+        let picked: IpAddr = "9.9.9.9".parse().unwrap();
+        assert_eq!(client_ip(&config, local, &headers), picked);
+        assert_eq!(client_ip(&config, remote, &headers), remote.ip());
+        let off = Config {
+            trust_proxy: false,
+            ..config
+        };
+        assert_eq!(client_ip(&off, local, &headers), local.ip());
+    }
 
     #[test]
     fn a_queue_at_rest_is_forgotten_and_a_busy_one_kept() {

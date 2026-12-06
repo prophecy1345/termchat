@@ -77,8 +77,10 @@ relay.example.org {
 }
 ```
 
-Only use `--trust-proxy` when a proxy that sets `X-Forwarded-For` is in front;
-otherwise anyone could fake their IP and dodge the per-IP limits.
+Only use `--trust-proxy` when a proxy that sets `X-Forwarded-For` itself is
+in front, on the same machine. The relay reads the header only from a
+loopback peer (ADR-063); keep it listening on `127.0.0.1`. A proxy on
+another host still works, but all its clients share one per-IP budget.
 
 ## Adding an onion address (Tor)
 

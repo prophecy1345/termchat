@@ -1,6 +1,6 @@
 # ADR-063: `--trust-proxy` trusts only a local proxy
 
-Status: **proposed** (2026-12-06), waits for the owner. Русская версия: [063-trusted-proxy-loopback.ru.md](063-trusted-proxy-loopback.ru.md). Answers finding 2 of the security review of 2026-12-06 (`docs/security/review-2026-12-06c.md`). Builds on [ADR-060](060-relay-ingress-budget.md).
+Status: **accepted** (owner, 2026-12-06). Русская версия: [063-trusted-proxy-loopback.ru.md](063-trusted-proxy-loopback.ru.md). Answers finding 2 of the security review of 2026-12-06 (`docs/security/review-2026-12-06c.md`). Builds on [ADR-060](060-relay-ingress-budget.md).
 
 ## Context
 
