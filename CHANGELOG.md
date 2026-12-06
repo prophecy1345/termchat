@@ -3,14 +3,15 @@
 Shown inside termchat.app: Ctrl+P, n in the terminal, Settings → What's new in
 the desktop app.
 
-## Unreleased
+## 0.59.0
 
-- Threads: a message with answers now shows "N replies" with the time of
-  the last one and opens a flat thread — full-screen in the terminal (**t**
-  on a picked message, **Esc** closes), a right-side panel on the desktop,
-  a screen of its own on Android. A thread reply is an ordinary answer to
-  the thread's first message: nothing changes on the wire, and contacts on
-  older versions read it as a plain answer.
+- Threads: a message with answers shows "N replies" and the time of the
+  last one; open it to read every answer in one flat list. In the terminal
+  pick the message and press **t** (**Esc** closes), on the desktop use
+  **Open thread** or the replies line (a panel on the right), on Android
+  tap the replies line. What you send there answers the thread's first
+  message, so contacts on older versions see an ordinary answer. Nothing
+  changes on the wire.
 
 ## 0.58.4
 

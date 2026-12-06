@@ -1,0 +1,1 @@
+Threads: a message with answers shows "N replies"; tap it to read every answer in one flat list and answer there. Contacts on older versions see ordinary answers.
