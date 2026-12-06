@@ -808,29 +808,37 @@ impl Main {
         self.thread = None;
     }
 
+    /// Group threads (W2); a direct chat keeps plain answers.
     fn refresh_threads(&mut self) {
-        self.threads = match self.group_index() {
-            Some(g) => self.engine.group_threads(g),
-            None => self.engine.chat_threads(self.selected),
-        };
+        self.threads = self
+            .group_index()
+            .and_then(|g| self.engine.group_threads(g));
         let Some(key) = self.thread else {
             return;
         };
-        let valid = key
-            .row(self.messages())
-            .and_then(|row| self.threads.as_ref()?.root(row))
-            .is_some();
-        if !valid {
+        if self.thread_rows(key).is_empty() {
             self.close_thread();
         }
     }
 
+    /// The open thread's rows, root first.
+    pub fn thread_rows(&self, key: MsgKey) -> Vec<usize> {
+        let msgs = self.messages();
+        match (key.row(msgs), &self.threads) {
+            (Some(row), Some(index)) => index.rows(row, msgs),
+            _ => Vec::new(),
+        }
+    }
+
+    /// Opens the thread of message `at`, or starts one on it.
     pub fn open_thread(&mut self, at: usize) {
-        let Some(root) = self.threads.as_ref().and_then(|index| index.root(at)) else {
+        let msgs = self.messages();
+        let root = self
+            .threads
+            .as_ref()
+            .and_then(|index| index.rows(at, msgs).first().copied());
+        let Some(msg) = root.and_then(|root| msgs.get(root)) else {
             self.status = "no thread here".into();
-            return;
-        };
-        let Some(msg) = self.messages().get(root) else {
             return;
         };
         let key = MsgKey::of(msg);
@@ -1193,7 +1201,12 @@ impl Main {
     pub fn pickable(&self) -> Vec<usize> {
         let all = self.messages();
         let in_notes = self.current().is_some_and(|c| c.notes);
-        (0..all.len())
+        let rows: Vec<usize> = match (self.thread, &self.threads) {
+            (Some(key), _) => self.thread_rows(key),
+            (None, Some(index)) => (0..all.len()).filter(|&n| !index.in_thread(n)).collect(),
+            (None, None) => (0..all.len()).collect(),
+        };
+        rows.into_iter()
             .filter(|&n| {
                 let m = &all[n];
                 // A document (ADR-043) has no id but can be saved as a pack (ADR-061).
@@ -1266,7 +1279,6 @@ impl Main {
             KeyCode::Char('r' | '1'..='9') | KeyCode::Enter if note => {}
             KeyCode::Up => self.picked = Some(all[pos.saturating_sub(1)]),
             KeyCode::Down => self.picked = all.get(pos + 1).copied(),
-            KeyCode::Char('t') if k.modifiers.is_empty() && !note => self.open_thread(at),
             KeyCode::Char('m') if k.modifiers.is_empty() => match id {
                 // The engine refuses it: the reminder would outlive the timer.
                 Some(_) if msg.expires_at.is_some() => {
@@ -1297,6 +1309,8 @@ impl Main {
                 self.popup = Some(Popup::DeleteHere);
             }
             KeyCode::Char('r') | KeyCode::Enter => match rich {
+                // W2: in a group an answer goes into the message's thread.
+                true if group.is_some() && engine::threadable(msg) => self.open_thread(at),
                 true => {
                     self.compose = target.map_or(Compose::New, Compose::Reply);
                     self.picked = None;
@@ -2048,8 +2062,7 @@ impl Main {
             },
             (Compose::Thread(key), g) => match (key.row(self.messages()), g) {
                 (Some(at), Some(g)) => self.engine.reply_group_in_thread(g, at, &text),
-                (Some(at), None) => self.engine.reply_in_thread(i, at, &text),
-                (None, _) => Err(gone.into()),
+                _ => Err(gone.into()),
             },
             (Compose::Edit(id), g) => match (self.locate(Ref { id, theirs: false }), g) {
                 (Some(at), Some(g)) => self.engine.edit_group_message(g, at, &text),
@@ -2059,9 +2072,8 @@ impl Main {
         };
         match sent {
             Ok(()) => {
-                if !matches!(self.compose, Compose::Thread(_)) || self.thread.is_none() {
-                    self.compose = Compose::New;
-                }
+                // An open thread keeps taking what is typed, after an edit too.
+                self.compose = self.thread.map_or(Compose::New, Compose::Thread);
                 if let Some(draft) = self.draft_slot() {
                     draft.clear();
                 }
@@ -3374,8 +3386,31 @@ mod tests {
         assert!(main.engine.send_group(0, "root").is_ok());
         assert!(main.engine.reply_group(0, 0, "answer").is_ok());
         main.absorb();
-        main.open_thread(0);
-        assert!(main.thread.is_some());
+        assert_eq!(main.pickable(), [0], "the answer waits in the thread");
+        main.popup = None;
+        main.picked = Some(0);
+        main.on_key(
+            KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+            false,
+            &mut Settings::default(),
+        );
+        assert!(
+            main.thread.is_some(),
+            "an answer in a group opens the thread"
+        );
+        assert_eq!(main.pickable(), [0, 1]);
+        let answer = main.engine.data.groups[0].messages[1].id;
+        main.compose = Compose::Edit(answer.unwrap_or_default());
+        main.input.insert("fixed");
+        main.on_key(
+            KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+            false,
+            &mut Settings::default(),
+        );
+        assert!(
+            matches!(main.compose, Compose::Thread(_)),
+            "an edit in a thread leaves it taking answers"
+        );
         assert!(matches!(main.compose, Compose::Thread(_)));
         main.input.insert("half typed");
         main.popup = None;

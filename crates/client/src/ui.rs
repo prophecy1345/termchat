@@ -51,8 +51,7 @@ Ctrl+G       save the newest received file
 Ctrl+S       search this chat (on this device only)
 Shift+Up     pick a message (or Ctrl+N): Enter answer, e edit, d delete,
              c copy text, l copy a link address, f forward, 1-7 react,
-             m remind me, t open its thread, p add an .emoji.txt pack,
-             u ask for a pack,
+             m remind me, p add an .emoji.txt pack, u ask for a pack,
              Space mark, x delete marked here;
              Esc back to typing
 Ctrl+P       menu: backup, password, duress, Tor, theme, mouse, wipe,
@@ -851,23 +850,25 @@ fn chat_pane(
     let mut prev: Option<&crate::data::Msg> = None;
     let mut picked_line = None;
     let in_notes = m.current().is_some_and(|c| c.notes);
-    let thread_root = m
-        .thread
-        .and_then(|key| key.row(msgs))
-        .and_then(|row| m.threads.as_ref()?.root(row));
-    let visible: Vec<(usize, &crate::data::Msg)> = match thread_root {
-        Some(root) => std::iter::once(root)
-            .chain(
-                m.threads
-                    .as_ref()
-                    .map_or(&[][..], |index| index.replies(root))
-                    .iter()
-                    .copied(),
-            )
+    // W2: a group's thread answers live in the thread, not in the list.
+    let visible: Vec<(usize, &crate::data::Msg)> = match (m.thread, m.threads.as_ref()) {
+        (Some(key), _) => m
+            .thread_rows(key)
+            .into_iter()
             .filter_map(|n| msgs.get(n).map(|msg| (n, msg)))
             .collect(),
-        None => msgs.iter().enumerate().collect(),
+        (None, Some(index)) => msgs
+            .iter()
+            .enumerate()
+            .filter(|(n, _)| !index.in_thread(*n))
+            .collect(),
+        (None, None) => msgs.iter().enumerate().collect(),
     };
+    // Inside a thread a quote of its first message says nothing new.
+    let thread_root = m
+        .thread
+        .and_then(|_| visible.first())
+        .and_then(|(_, root)| root.id);
     let mut thread_links = Vec::new();
     for (n, msg) in visible {
         // ADR-046 amendment 1: only the notes the filter shows.
@@ -929,7 +930,7 @@ fn chat_pane(
             (false, true) => Style::new().add_modifier(Modifier::REVERSED),
             (false, false) => Style::new(),
         };
-        if let Some(r) = msg.reply_to {
+        if let Some(r) = msg.reply_to.filter(|r| Some(r.id) != thread_root) {
             // In a group ids are enough: each is random, and names no side.
             let quoted = msgs.iter().find(|q| {
                 q.id == Some(r.id) && (group.is_some() || q.mine != r.theirs) && !q.deleted
@@ -1127,10 +1128,10 @@ fn chat_pane(
                 " c copy · l link · e edit · d delete · s star · f forward · m remind · space mark · x delete here · esc "
             }
             true => {
-                " c copy · l link · ↵ answer · t thread · e edit · d delete · 1–7 react · m remind · space mark · x delete here · esc "
+                " c copy · l link · ↵ answer · e edit · d delete · 1–7 react · m remind · space mark · x delete here · esc "
             }
             false => {
-                " c copy · l link · ↵ answer · t thread · 1–7 react · m remind · space mark · x delete here · esc "
+                " c copy · l link · ↵ answer · 1–7 react · m remind · space mark · x delete here · esc "
             }
         };
         let hint = Span::styled(hint, Style::new().bg(t.panel_bg).fg(t.accent));
