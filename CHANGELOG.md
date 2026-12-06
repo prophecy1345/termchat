@@ -3,6 +3,13 @@
 Shown inside termchat.app: Ctrl+P, n in the terminal, Settings → What's new in
 the desktop app.
 
+## 0.59.4
+
+- Desktop: the thread panel shows messages as the group does: names,
+  formatting, reactions and the right-click menu.
+- Android opens long group chats with many answers faster.
+- The relay spends less time on its 10-minute upkeep.
+
 ## 0.59.3
 
 - A thread has a field of its own: what you type there no longer shows
