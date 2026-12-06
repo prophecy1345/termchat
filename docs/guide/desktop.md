@@ -20,7 +20,7 @@ The terminal client and the desktop app open the same account (`~/.termchat`), b
 - **Keys:** **Cmd+K** (Ctrl+K on Linux and Windows) goes to a chat or group by part of its name; **F1** lists all the shortcuts.
 - **Unread:** the number of unread messages, in chats and groups that are not muted, shows on the Dock icon on macOS and in the window title elsewhere. Only the number, never a name.
 
-Double-click a message to answer it. Right-click it to answer, react, and edit or delete your own; see [Messages](messages.md).
+Double-click a message to answer it; in a group that opens its thread. Right-click it to answer, react, and edit or delete your own; see [Messages](messages.md).
 
 ## System tray
 
@@ -35,7 +35,7 @@ A small private group of up to 32 devices (32 people with one each; fewer when m
 - **Create:** **+** beside the Groups heading, then a name. You are its main admin.
 - **Invite:** **Invite** in the group. Any admin invites, only their own contacts, on a version that knows groups; an invited one shows **Invited** with a check mark.
 - **Join:** the invite comes in your chat with the admin who invited you, with **Join** and **Decline**.
-- **In the group:** each run of messages shows who wrote it, each name in a colour of its own; answers, edits, deletes and reactions work as in a chat. Only the main admin sets the timer.
+- **In the group:** each run of messages shows who wrote it, each name in a colour of its own; edits, deletes and reactions work as in a chat, and an answer opens the message's [thread](messages.md#threads). Only the main admin sets the timer.
 - **Members:** **Members** lists everyone with their fingerprints; the main admin removes people there (**Remove**). The group moves to a new queue; they read nothing from then on.
 - **Admins:** up to 4, marked MAIN ADMIN and ADMIN in **Members**. There the main admin has **Make admin** or **Remove admin** and **Hand over** (tick "Leave the group too" to leave as well) beside each member. Another admin can only invite their own contacts, and has **Step down** beside their own name. Only the main admin removes people, sets the timer and makes admins. If the main admin leaves, the admin made first takes over. Every member's app must be updated first. Make admins only of people you trust: an admin can cut a member off at the relay ([ADR-042](https://github.com/prophecy1345/termchat/blob/main/docs/adr/042-group-admins.md)).
 - **Leave:** **Leave**. The others are told; the chat stays with you, read-only.

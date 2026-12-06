@@ -53,7 +53,7 @@ description: "The termchat.app terminal client: what is on the screen, what the 
 | **Enter** | send |
 | **↑ / ↓** | choose contact |
 | **PgUp / PgDn** | scroll the chat |
-| **Shift+↑** or **Ctrl+N** | pick a message: **Enter** answer, **e** edit, **d** delete for both, **1**–**7** react (again to take back), **m** remind me, **Space** mark, **x** delete the marked on this device, **Esc** back |
+| **Shift+↑** or **Ctrl+N** | pick a message: **Enter** answer (in a group: open its thread), **e** edit, **d** delete for both, **1**–**7** react (again to take back), **m** remind me, **Space** mark, **x** delete the marked on this device, **Esc** back |
 | **Ctrl+A** | add a contact from an invite |
 | **Ctrl+O** | your invite: **c** copy, **p** public, **i** incognito, **r** revoke unused |
 | **Ctrl+Y** | accept a request |
@@ -85,7 +85,7 @@ A small private group of up to 32 devices (32 people with one each; fewer when m
 - **New group:** **Ctrl+P**, then **g**, and a name. You are its main admin.
 - **Invite:** in the group, **Ctrl+R** opens the members, **a** lists contacts you can invite. Any admin invites, only their own contacts, on a version that knows groups.
 - **Join:** the invite comes in your chat with the admin who invited you; **Ctrl+Y** there joins.
-- **In the group:** answers, edits, deletes and reactions work as in a chat. Each member's name has a colour of its own, the same on every device. Only the main admin sets the timer (**Ctrl+T**).
+- **In the group:** edits, deletes and reactions work as in a chat, and an answer opens the message's [thread](messages.md#threads). Each member's name has a colour of its own, the same on every device. Only the main admin sets the timer (**Ctrl+T**).
 - **Documents:** **Ctrl+L** sends one (up to 1 MiB, one at a time), **Ctrl+G** saves the newest one received, as in a chat.
 - **Remove:** **Ctrl+R**, pick the member, **x** (main admin only). The group moves to a new queue; they read nothing from then on.
 - **Admins:** up to 4, marked "main admin" and "admin" in **Ctrl+R**. There the main admin picks a member and presses **m** to make or remove an admin, or **h** to hand the group over (then **y** to stay, **l** to leave). Another admin can only invite their own contacts, and steps down with **d**. Only the main admin removes people, sets the timer and makes admins. If the main admin leaves, the admin made first takes over. Every member's app must be updated first. Make admins only of people you trust: an admin can cut a member off at the relay ([ADR-042](https://github.com/prophecy1345/termchat/blob/main/docs/adr/042-group-admins.md)).

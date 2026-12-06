@@ -19,7 +19,7 @@ November 2026): findings and fixes of the [first](docs/security/review-2026-11.m
 [fourth](docs/security/review-2026-11d.md) and [fifth](docs/security/review-2026-11-29.md)
 pass; a review by SWE 2.1 for 0.40.4 ([findings and fixes](docs/security/review-2026-11-29b.md));
 code audits for [0.34.0](docs/security/review-2026-11-25.md) and, by Codex, for 0.40.0
-([findings and fixes](docs/security/review-2026-11-28.md)) and 0.45.0 ([findings and fixes](docs/security/review-2026-11-30.md)). The code is written with Claude
+([findings and fixes](docs/security/review-2026-11-28.md)) and 0.45.0 ([findings and fixes](docs/security/review-2026-11-30.md)); later passes by Codex and SWE 2.1 ([ninth](docs/security/review-2026-11-30b.md), [tenth](docs/security/review-2026-11-30c.md), [eleventh](docs/security/review-2026-11-30d.md), [twelfth](docs/security/review-2026-11-30e.md)); two reviews of 0.55.1 ([first](docs/security/review-2026-12-05.md), [second](docs/security/review-2026-12-05b.md)) and one of 0.58.2 ([findings and fixes](docs/security/review-2026-12-06.md)). The code is written with Claude
 Opus; the reviews are done by other models, never by the one that wrote the code, except
 one self-review of the group code, marked as such ([findings and fixes](docs/security/review-2026-11-29c.md)).
 
@@ -32,9 +32,14 @@ monetization. Anyone can run their own relay server.
 termchat.app has one kind of thing that talks to you: a contact. Someone you
 added with an invite, with keys of their own and a safety number you can
 compare. A friend is a contact. So is a server that tells you the backup
-failed (`termchat send`, `page`, `hook`), and so is an AI model, if you want
-one, running as a contact of its own instead of inside the app. A group is a
-few contacts in one room, by invitation only.
+failed (`termchat send`, `page`, `hook`), and so is a bot of your own that
+answers with an AI model ([Your own AI bot](docs/guide/scripts.md#your-own-ai-bot)).
+A group is a few contacts in one room, by invitation only.
+
+The one exception is optional and off until you add it: an
+[AI contact](docs/guide/ai.md) talks straight to a model endpoint you choose.
+It is not a person and not end-to-end encrypted, and only what you send in
+its chat goes to the provider.
 
 So there is no bot platform, no channels, no directory and nothing to search:
 nobody reaches you unless you let them in. And every contact gets the same
@@ -99,7 +104,8 @@ The user guide is at **[termchat.app/docs](https://termchat.app/docs/)**, and
 the same pages are in [docs/guide](docs/guide/):
 
 - [Install](docs/guide/install.md) · [First run](docs/guide/first-run.md) ·
-  [Contacts](docs/guide/contacts.md) · [Messages](docs/guide/messages.md)
+  [Contacts](docs/guide/contacts.md) · [Messages](docs/guide/messages.md) ·
+  [Devices](docs/guide/devices.md) · [AI contact](docs/guide/ai.md)
 - [Terminal](docs/guide/terminal.md) · [Desktop app](docs/guide/desktop.md) ·
   [Android](docs/guide/android.md) · [Tor and bridges](docs/guide/tor.md)
 - [Backups, locking, wiping](docs/guide/safety.md) ·
@@ -118,6 +124,13 @@ contact. [Set up script approvals](docs/guide/scripts.md#ask-for-approval-before
 
 Wrap a cron job in `termchat run` to get its exit status, duration and last
 lines of output when it ends. [Report how a command ended](docs/guide/scripts.md#report-how-a-command-ended)
+
+Let a script take a password or token from a verified contact with
+`termchat ask-secret`, without it ever sitting in a file. [Ask a person for a secret](docs/guide/scripts.md#ask-a-person-for-a-secret)
+
+Give a coding agent (Claude Code, Codex and others) a pager with `termchat mcp`:
+it tells you on your phone that a task is done, or asks yes or no and waits.
+[A pager for coding agents](docs/guide/scripts.md#a-pager-for-coding-agents)
 
 Notify yourself from GitHub Actions or another CI, or wait for your approval
 before a deploy, without keeping an identity in CI secrets.
