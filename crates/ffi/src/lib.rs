@@ -323,6 +323,17 @@ pub struct LaterView {
     pub rung: bool,
 }
 
+fn still_planned(
+    later: &[termchat_engine::data::Later],
+    n: u32,
+    at: u64,
+) -> std::result::Result<(), String> {
+    match later.get(n as usize) {
+        Some(l) if l.at == at => Ok(()),
+        _ => Err("the list changed; try again".into()),
+    }
+}
+
 fn views(later: &[termchat_engine::data::Later], messages: &[Msg]) -> Vec<LaterView> {
     later
         .iter()
@@ -1377,12 +1388,14 @@ impl Account {
     pub fn ask_emoji_pack_group(
         &self,
         group: u32,
-        message: u32,
+        message: MessageKey,
         pack: String,
         name: String,
     ) -> Result<()> {
-        let m = usize::try_from(message).unwrap_or(usize::MAX);
-        Ok(self.with_group(group, |e, g| e.ask_emoji_pack_group(g, m, &pack, &name))??)
+        Ok(self.with_group(group, |e, g| {
+            let m = row(&e.data.groups[g].messages, message)?;
+            e.ask_emoji_pack_group(g, m, &pack, &name)
+        })??)
     }
 
     pub fn emoji_choices(&self) -> Vec<EmojiChoiceView> {
@@ -2027,13 +2040,20 @@ impl Account {
         .unwrap_or_default()
     }
 
-    /// Drops message `n` of `later(index)`.
-    pub fn cancel_later(&self, index: u32, n: u32) -> Result<()> {
-        Ok(self.with(index, |e, i| e.cancel_later(i, n as usize))??)
+    /// Drops message `n` of `later(index)`, planned for `at`: a message that
+    /// went out since the list was read moves the rest up.
+    pub fn cancel_later(&self, index: u32, n: u32, at: u64) -> Result<()> {
+        Ok(self.with(index, |e, i| {
+            still_planned(&e.data.contacts[i].later, n, at)?;
+            e.cancel_later(i, n as usize)
+        })??)
     }
 
-    pub fn cancel_group_later(&self, group: u32, n: u32) -> Result<()> {
-        Ok(self.with_group(group, |e, g| e.cancel_group_later(g, n as usize))??)
+    pub fn cancel_group_later(&self, group: u32, n: u32, at: u64) -> Result<()> {
+        Ok(self.with_group(group, |e, g| {
+            still_planned(&e.data.groups[g].later, n, at)?;
+            e.cancel_group_later(g, n as usize)
+        })??)
     }
 
     pub fn draft(&self, index: u32) -> String {
@@ -2223,9 +2243,13 @@ impl Account {
     }
 
     /// ADR-046 amendment 1: star note `msg`, or take the star away.
-    pub fn toggle_star(&self, msg: u32) -> Result<()> {
+    /// By key, as `react`: rows move as older ones expire.
+    pub fn toggle_star(&self, msg: MessageKey) -> Result<()> {
         let _rt = runtime().enter();
-        Ok(self.lock().toggle_star(msg as usize)?)
+        let mut e = self.lock();
+        let n = e.notes().ok_or_else(|| String::from("no notes"))?;
+        let m = row(&e.data.contacts[n].messages, msg)?;
+        Ok(e.toggle_star(m)?)
     }
 
     /// ADR-045: introduce contact `index` to contact `other`.
@@ -2281,8 +2305,11 @@ impl Account {
     }
 
     /// Asks the contact for offered document `msg` (ADR-043).
-    pub fn download_file(&self, index: u32, msg: u32) -> Result<()> {
-        Ok(self.with(index, |e, i| e.download_file(i, msg as usize))??)
+    pub fn download_file(&self, index: u32, msg: MessageKey) -> Result<()> {
+        Ok(self.with(index, |e, i| {
+            let m = row(&e.data.contacts[i].messages, msg)?;
+            e.download_file(i, m)
+        })??)
     }
 
     /// The bytes of received document `file` (its id), for the system
@@ -2720,6 +2747,20 @@ mod tests {
         // Our message 2 quoted as theirs: not this one.
         assert_eq!(view(4).as_deref(), Some("message no longer here"));
         assert_eq!(view(5).as_deref(), Some("message no longer here"));
+    }
+
+    /// A message for later that went out moves the rest up: a cancel by row
+    /// must not hit the next one.
+    #[test]
+    fn a_cancel_names_the_planned_time_too() {
+        let later = |at| termchat_engine::data::Later {
+            at,
+            ..Default::default()
+        };
+        let list = [later(10), later(20)];
+        assert!(still_planned(&list, 1, 20).is_ok());
+        assert!(still_planned(&list[1..], 0, 10).is_err());
+        assert!(still_planned(&list, 2, 20).is_err());
     }
 
     #[test]

@@ -175,7 +175,7 @@ internal fun LaterMenu(open: Boolean, close: () -> Unit, pick: (ULong) -> Unit) 
 
 /** PLAN Q4: the messages waiting to go later and the reminders, each with a cross. */
 @Composable
-internal fun LaterStrip(items: List<app.termchat.engine.LaterView>, cancel: (UInt) -> Unit) {
+internal fun LaterStrip(items: List<app.termchat.engine.LaterView>, cancel: (UInt, ULong) -> Unit) {
     val context = androidx.compose.ui.platform.LocalContext.current
     items.forEachIndexed { n, l ->
         Row(Modifier.fillMaxWidth().padding(start = 12.dp, end = 4.dp, top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -191,7 +191,7 @@ internal fun LaterStrip(items: List<app.termchat.engine.LaterView>, cancel: (UIn
                 overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f),
             )
-            IconTap("close", if (l.remind) "Dismiss" else "Do not send it") { cancel(n.toUInt()) }
+            IconTap("close", if (l.remind) "Dismiss" else "Do not send it") { cancel(n.toUInt(), l.at) }
         }
     }
 }

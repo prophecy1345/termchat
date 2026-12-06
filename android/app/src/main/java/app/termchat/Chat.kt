@@ -307,8 +307,7 @@ fun Chat(m: Model, index: UInt, ask: String? = null) {
             verticalArrangement = Arrangement.spacedBy(10.dp),
             contentPadding = PaddingValues(vertical = 12.dp),
         ) {
-            items(shown.asReversed()) { (i, msg) ->
-                val at = i.toUInt()
+            items(shown.asReversed()) { (_, msg) ->
                 val key = MessageKey(msg.id, msg.mine, msg.at)
                 val act: (String) -> Unit = { what ->
                     when (what) {
@@ -346,11 +345,11 @@ fun Chat(m: Model, index: UInt, ask: String? = null) {
                     }
                 }
                 val download = {
-                    runCatching { a.downloadFile(index, at) }.onFailure { m.note = it.message ?: "$it" }
+                    runCatching { a.downloadFile(index, key) }.onFailure { m.note = it.message ?: "$it" }
                     m.changed()
                 }
                 val marked = msg.id?.let { Picked(it, msg.mine) in picked.orEmpty() } ?: false
-                Bubble(msg, c.rich, act, download = download, view = { viewing = msg.fileId }, star = if (c.notes) ({ runCatching { a.toggleStar(at) }.onFailure { m.note = it.message ?: "$it" }; m.changed() }) else null, picking = picked != null, marked = marked, formatted = m.showFormatting && query == null, parse = { a.parseMarkdown(it) }, askPack = !msg.mine && msg.fileName == null && a.missingEmojiPack(msg.text) != null, answer = { line -> runCatching { a.send(index, line) }.onFailure { m.note = it.message ?: "$it" }; m.changed() }, secret = { code, value -> runCatching { a.sendSecret(index, code, value) }.onFailure { m.note = it.message ?: "$it" }; m.changed() }) { keep ->
+                Bubble(msg, c.rich, act, download = download, view = { viewing = msg.fileId }, star = if (c.notes) ({ runCatching { a.toggleStar(key) }.onFailure { m.note = it.message ?: "$it" }; m.changed() }) else null, picking = picked != null, marked = marked, formatted = m.showFormatting && query == null, parse = { a.parseMarkdown(it) }, askPack = !msg.mine && msg.fileName == null && a.missingEmojiPack(msg.text) != null, answer = { line -> runCatching { a.send(index, line) }.onFailure { m.note = it.message ?: "$it" }; m.changed() }, secret = { code, value -> runCatching { a.sendSecret(index, code, value) }.onFailure { m.note = it.message ?: "$it" }; m.changed() }) { keep ->
                     val id = msg.fileId
                     if (id != null) if (keep) {
                         saving = id
@@ -414,8 +413,8 @@ fun Chat(m: Model, index: UInt, ask: String? = null) {
         }
         if (m.note.isNotEmpty()) Text(m.note, style = Tc.small.copy(color = Tc.warn), modifier = Modifier.padding(horizontal = 12.dp))
         // PLAN Q4: what waits to go later, each with a cross.
-        LaterStrip(runCatching { a.later(index) }.getOrDefault(emptyList())) { n ->
-            runCatching { a.cancelLater(index, n) }.onFailure { m.note = it.message ?: "$it" }
+        LaterStrip(runCatching { a.later(index) }.getOrDefault(emptyList())) { n, at ->
+            runCatching { a.cancelLater(index, n, at) }.onFailure { m.note = it.message ?: "$it" }
             m.changed()
         }
         compose?.let { cm ->

@@ -103,8 +103,7 @@ fun Group(m: Model, index: UInt) {
             contentPadding = PaddingValues(vertical = 12.dp),
         ) {
             // W2: a thread's answers live in the thread, not in the group's list.
-            items(messages.withIndex().filter { !it.value.inThread }.asReversed()) { (i, msg) ->
-                val at = i.toUInt()
+            items(messages.filter { !it.inThread }.asReversed()) { msg ->
                 val key = MessageKey(msg.id, msg.mine, msg.at)
                 Bubble(msg, true, { what ->
                     when (what) {
@@ -118,7 +117,7 @@ fun Group(m: Model, index: UInt) {
                         "copy" -> copySensitive(context, msg.text)
                         "forward" -> forwarding = key
                         "ask-pack" -> a.missingEmojiPack(msg.text)?.split('/')?.let { (p, n) ->
-                            runCatching { a.askEmojiPackGroup(index, at, p, n) }
+                            runCatching { a.askEmojiPackGroup(index, key, p, n) }
                                 .onSuccess { m.note = "asked the author for the emoji pack" }.onFailure(fail)
                             m.changed()
                         }
@@ -173,8 +172,8 @@ fun Group(m: Model, index: UInt) {
         }
         if (m.note.isNotEmpty()) Text(m.note, style = Tc.small.copy(color = Tc.warn), modifier = Modifier.padding(horizontal = 12.dp))
         // PLAN Q4: what waits to go later, each with a cross.
-        LaterStrip(runCatching { a.groupLater(index) }.getOrDefault(emptyList())) { n ->
-            runCatching { a.cancelGroupLater(index, n) }.onFailure(fail)
+        LaterStrip(runCatching { a.groupLater(index) }.getOrDefault(emptyList())) { n, at ->
+            runCatching { a.cancelGroupLater(index, n, at) }.onFailure(fail)
             m.changed()
         }
         compose?.let { (_, edit, label) ->
