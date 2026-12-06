@@ -973,6 +973,32 @@ impl Engine {
             .map_err(GroupScriptError::message)
     }
 
+    pub fn group_threads(&self, g: usize) -> Option<crate::engine::ThreadIndex> {
+        let group = self.data.groups.get(g)?;
+        Some(crate::engine::threads(
+            &group.messages,
+            crate::engine::ChatScope::Group,
+        ))
+    }
+
+    pub fn reply_group_in_thread(&mut self, g: usize, m: usize, text: &str) -> Result<(), String> {
+        let group = self.data.groups.get(g).ok_or("no such group")?;
+        if group.left {
+            return Err("you are not in this group any more".into());
+        }
+        let index = crate::engine::threads(&group.messages, crate::engine::ChatScope::Group);
+        let root = index.root(m).ok_or("no thread here")?;
+        let root_msg = group.messages.get(root).ok_or("no thread here")?;
+        let id = root_msg.id.ok_or("no thread here")?;
+        let target = Ref {
+            id,
+            theirs: !root_msg.mine,
+        };
+        self.send_group_with(g, text, Some(target))
+            .map(|_| ())
+            .map_err(GroupScriptError::message)
+    }
+
     /// Message `m` of group `g` as something to point at.
     fn group_target(&self, g: usize, m: usize) -> Result<Ref, String> {
         let group = self.data.groups.get(g).ok_or("no such group")?;
