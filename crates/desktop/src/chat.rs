@@ -6,6 +6,7 @@ use std::time::{Duration, Instant};
 use eframe::egui::{self, Align, Align2, Color32, Layout, RichText, Stroke};
 use termchat_core::proto::{REACTIONS, Ref};
 use termchat_engine::data::{Contact, Group, Msg, MsgKey, Status, reaction_buckets};
+use termchat_engine::engine::ThreadIndex;
 use termchat_engine::engine::{IntroAnswer, NoteFilter, PendingIntro, note_shown};
 use termchat_engine::engine::{
     LATER, OLDER_APP, REACTION_NAMES, TIMERS, age, clean_text, later_label, later_text, now, span,
@@ -192,6 +193,11 @@ pub struct Chat {
     pub(crate) viewer: Option<crate::viewer::Viewer>,
     /// What SEND does with the text (ADR-025).
     compose: Compose,
+    /// The open thread's root, when its panel is open.
+    thread: Option<MsgKey>,
+    /// The open chat's threads, rebuilt when its messages change.
+    threads: Option<ThreadIndex>,
+    threads_dirty: bool,
     /// Put the cursor in the field, at the end of its text, next frame.
     pub(crate) focus_input: bool,
     /// Set up only to be linked: show the link code once the relay is reached.
@@ -234,6 +240,7 @@ enum Act {
     View(usize),
     Forward(usize),
     Reply(usize),
+    OpenThread(usize),
     Edit(usize),
     Delete(usize),
     React(usize, u8),
@@ -266,6 +273,9 @@ impl Chat {
             note_filter: NoteFilter::All,
             viewer: None,
             compose: Compose::New,
+            thread: None,
+            threads: None,
+            threads_dirty: true,
             focus_input: false,
             linking: false,
             search: None,
@@ -319,7 +329,39 @@ impl Chat {
         self.absorb(focused, sound)
     }
 
+    fn refresh_threads(&mut self, changed: bool) {
+        if !changed && !self.threads_dirty {
+            return;
+        }
+        self.threads_dirty = false;
+        self.threads = if let Some(g) = self.open_group() {
+            self.engine.group_threads(g)
+        } else if let Some(i) = self.open.and_then(|k| self.engine.index(&k)) {
+            self.engine.chat_threads(i)
+        } else {
+            None
+        };
+        let Some(key) = self.thread else {
+            return;
+        };
+        let msgs: &[Msg] = if let Some(g) = self.open_group() {
+            &self.engine.data.groups[g].messages
+        } else if let Some(i) = self.open.and_then(|k| self.engine.index(&k)) {
+            &self.engine.data.contacts[i].messages
+        } else {
+            &[]
+        };
+        let valid = key
+            .row(msgs)
+            .and_then(|row| self.threads.as_ref()?.root(row))
+            .is_some();
+        if !valid {
+            self.thread = None;
+        }
+    }
+
     fn absorb(&mut self, focused: bool, sound: bool) -> Option<String> {
+        let changed = !self.engine.happened.is_empty();
         // The link is done or gone: the "confirmed, waiting" line has said its piece.
         if self.status.starts_with(LINK_CONFIRMED) && self.engine.pending_link().is_none() {
             self.status.clear();
@@ -354,6 +396,7 @@ impl Chat {
                 }
             }
         }
+        self.refresh_threads(changed);
         None
     }
 
@@ -491,6 +534,9 @@ impl Chat {
         self.compose = Compose::New;
         self.picked = None;
         self.search = None;
+        self.thread = None;
+        self.threads = None;
+        self.threads_dirty = true;
         self.input = self.draft_slot().map(|d| d.clone()).unwrap_or_default();
     }
 
@@ -585,6 +631,17 @@ impl Chat {
             .exact_size(260.0)
             .frame(egui::Frame::new().fill(p.bg).inner_margin(10))
             .show(ui, |ui| lock = self.sidebar(ui, p));
+        if self.thread.is_some() {
+            egui::Panel::right("thread")
+                .exact_size(340.0)
+                .frame(
+                    egui::Frame::new()
+                        .fill(p.bg)
+                        .inner_margin(10)
+                        .stroke(Stroke::new(1.0, p.line)),
+                )
+                .show(ui, |ui| self.thread_panel(ui, p));
+        }
         egui::CentralPanel::default()
             .frame(egui::Frame::new().fill(p.bg).inner_margin(0))
             .show(ui, |ui| self.chat(ui, p, s.show_formatting));
@@ -923,6 +980,7 @@ impl Chat {
                             show_formatting,
                             query: self.search.as_deref(),
                             picked: self.picked.as_deref(),
+                            threads: self.threads.as_ref(),
                         };
                         if let Some(act) = messages(ui, p, view) {
                             self.act(at, act);
@@ -1042,7 +1100,141 @@ impl Chat {
         self.history(ui, p, Open::Chat(i), show_formatting);
     }
 
+    fn thread_panel(&mut self, ui: &mut egui::Ui, p: &Pal) {
+        let at = if let Some(g) = self.open_group() {
+            Open::Group(g)
+        } else if let Some(i) = self.open.and_then(|k| self.engine.index(&k)) {
+            Open::Chat(i)
+        } else {
+            self.thread = None;
+            return;
+        };
+        let Some(key) = self.thread else {
+            return;
+        };
+        let rows: Vec<usize> = {
+            let msgs = self.msgs(at);
+            key.row(msgs)
+                .and_then(|row| self.threads.as_ref()?.root(row))
+                .map(|root| {
+                    let replies: &[usize] = self.threads.as_ref().map_or(&[], |t| t.replies(root));
+                    std::iter::once(root)
+                        .chain(replies.iter().copied())
+                        .collect()
+                })
+                .unwrap_or_default()
+        };
+        if rows.is_empty() {
+            self.thread = None;
+            return;
+        }
+        let mut close = false;
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("Thread").strong().size(15.0));
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if sprites::button(ui, p, Icon::Close, "Close thread").clicked() {
+                    close = true;
+                }
+            });
+        });
+        ui.separator();
+        let height = (ui.available_height() - 110.0).max(80.0);
+        egui::ScrollArea::vertical()
+            .auto_shrink(false)
+            .stick_to_bottom(true)
+            .max_height(height)
+            .show(ui, |ui| {
+                let msgs = self.msgs(at);
+                let group = self.open_group().map(|g| &self.engine.data.groups[g]);
+                let width = ui.available_width();
+                for (n, row) in rows.iter().enumerate() {
+                    let Some(m) = msgs.get(*row) else {
+                        continue;
+                    };
+                    if n > 0 {
+                        ui.add_space(4.0);
+                    }
+                    if let Some(g) = group
+                        && !m.mine
+                        && n == 0
+                    {
+                        let who = m.author.and_then(|k| g.name_of(&k)).unwrap_or("someone");
+                        ui.label(
+                            RichText::new(termchat_engine::clean(who))
+                                .small()
+                                .color(p.mauve),
+                        );
+                    }
+                    let align = if m.mine { Align::Max } else { Align::Min };
+                    ui.with_layout(Layout::top_down(align), |ui| {
+                        ui.set_max_width(width * 0.85);
+                        egui::Frame::new()
+                            .fill(if m.mine { p.mine } else { p.theirs })
+                            .corner_radius(4)
+                            .inner_margin(egui::Margin::symmetric(10, 6))
+                            .show(ui, |ui| {
+                                if m.deleted {
+                                    ui.label(
+                                        RichText::new("message deleted").italics().color(p.dim),
+                                    );
+                                } else if let Some(f) = &m.file {
+                                    ui.label(
+                                        RichText::new(clean_text(&f.label()))
+                                            .monospace()
+                                            .color(p.dim),
+                                    );
+                                } else {
+                                    ui.label(RichText::new(clean_text(&m.text)).monospace());
+                                }
+                                ui.label(
+                                    RichText::new(termchat_engine::engine::age(m.at))
+                                        .small()
+                                        .color(p.dim),
+                                );
+                            });
+                    });
+                }
+            });
+        ui.separator();
+        ui.add(
+            egui::TextEdit::multiline(&mut self.input)
+                .id_salt("thread-composer")
+                .desired_width(f32::INFINITY)
+                .desired_rows(2)
+                .hint_text("Reply in thread")
+                .font(egui::TextStyle::Monospace),
+        );
+        let send = ui.button("Send").clicked();
+        if close {
+            self.thread = None;
+            return;
+        }
+        if !send || self.input.trim().is_empty() {
+            return;
+        }
+        self.threads_dirty = true;
+        let text = std::mem::take(&mut self.input);
+        let row = key.row(self.msgs(at));
+        let done = match (row, at) {
+            (Some(row), Open::Chat(i)) => self.engine.reply_in_thread(i, row, &text),
+            (Some(row), Open::Group(g)) => self.engine.reply_group_in_thread(g, row, &text),
+            (None, _) => Err("the thread is gone".into()),
+        };
+        match done {
+            Ok(()) => {
+                if let Some(draft) = self.draft_slot() {
+                    draft.clear();
+                }
+            }
+            Err(e) => {
+                self.input = text;
+                self.status = e;
+            }
+        }
+    }
+
     fn act(&mut self, at: Open, act: Act) {
+        self.threads_dirty = true;
         let msgs = self.msgs(at);
         let target = |n: usize| {
             let m: &Msg = &msgs[n];
@@ -1153,6 +1345,14 @@ impl Chat {
                 }
             }
             _ if !rich => self.status = OLDER_APP.into(),
+            Act::OpenThread(n) => {
+                let root = self.threads.as_ref().and_then(|t| t.root(n));
+                let key = root.and_then(|r| msgs.get(r)).map(MsgKey::of);
+                match key {
+                    Some(k) if self.thread != Some(k) => self.thread = Some(k),
+                    _ => self.thread = None,
+                }
+            }
             Act::Reply(n) => {
                 self.compose = target(n).map_or(Compose::New, Compose::Reply);
                 self.focus_input = true;
@@ -1855,6 +2055,7 @@ impl Chat {
         if !send || self.input.trim().is_empty() {
             return;
         }
+        self.threads_dirty = true;
         let text = std::mem::take(&mut self.input);
         let gone = "the message you answer is gone; Esc to write without it";
         let sent = match (self.compose, at) {
@@ -2131,6 +2332,7 @@ struct View<'a> {
     filter: Option<&'a NoteFilter>,
     /// Picking messages to delete: a click picks instead.
     picked: Option<&'a [Ref]>,
+    threads: Option<&'a ThreadIndex>,
 }
 
 /// Our reaction to `m` in group `g`.
@@ -2361,6 +2563,12 @@ fn messages(ui: &mut egui::Ui, p: &Pal, v: View) -> Option<Act> {
                             act = Some(Act::Reply(n));
                             ui.close();
                         }
+                        if v.threads.and_then(|t| t.summary(n)).is_some()
+                            && ui.button("Open thread").clicked()
+                        {
+                            act = Some(Act::OpenThread(n));
+                            ui.close();
+                        }
                     }
                     if m.forwardable().is_some() && ui.button("Forward").clicked() {
                         act = Some(Act::Forward(n));
@@ -2411,6 +2619,20 @@ fn messages(ui: &mut egui::Ui, p: &Pal, v: View) -> Option<Act> {
                 && markdown::copy_link(ui, ui.make_persistent_id(("message links", n)), links)
             {
                 act = Some(Act::Copied("address copied"));
+            }
+            if let Some(summary) = v.threads.and_then(|t| t.summary(n)) {
+                let label = format!(
+                    "{} repl{} · last {}",
+                    summary.count,
+                    if summary.count == 1 { "y" } else { "ies" },
+                    termchat_engine::engine::age(summary.last_at)
+                );
+                if ui
+                    .link(RichText::new(label).small().color(p.accent))
+                    .clicked()
+                {
+                    act = Some(Act::OpenThread(n));
+                }
             }
             let unsaved = m
                 .file
@@ -2714,6 +2936,34 @@ mod tests {
             Color32::from_rgb(0xc3, 0xe6, 0x6e)
         );
         assert_eq!(Pal::named("nope").bg, Pal::named(themes::THEMES[0].0).bg);
+    }
+
+    #[test]
+    fn closing_a_thread_keeps_what_was_typed() {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let _rt = rt.enter();
+        let dir = std::env::temp_dir().join(format!("termchat-gui-thread-{}", std::process::id()));
+        let setup = termchat_engine::Setup {
+            relay_url: "ws://127.0.0.1:9/",
+            onion_url: None,
+            tor: false,
+            nickname: "me",
+            password: "correct horse battery staple violin",
+        };
+        let mut engine = Engine::setup(&dir.join("state"), &setup).unwrap();
+        engine.create_group("team").unwrap();
+        engine.send_group(0, "root").unwrap();
+        engine.reply_group(0, 0, "answer").unwrap();
+        let mut chat = Chat::new(engine);
+        chat.select_group(0);
+        chat.refresh_threads(true);
+        chat.act(Open::Group(0), Act::OpenThread(0));
+        assert!(chat.thread.is_some());
+        chat.input = "half typed".into();
+        chat.act(Open::Group(0), Act::OpenThread(0));
+        assert!(chat.thread.is_none(), "a second Open thread closes it");
+        assert_eq!(chat.input, "half typed");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Every text the frame drew.
