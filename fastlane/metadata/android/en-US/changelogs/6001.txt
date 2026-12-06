@@ -1,0 +1,1 @@
+The pinned message's menu offers Unpin; a long press on the pin bar opens that menu.

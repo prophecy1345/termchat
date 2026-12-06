@@ -3,6 +3,12 @@
 Shown inside termchat.app: Ctrl+P, n in the terminal, Settings → What's new in
 the desktop app.
 
+## 0.60.1
+
+- Desktop and Android: the pinned message's menu offers Unpin instead
+  of Pin. A right click (desktop) or a long press (Android) on the pin
+  bar opens the pinned message's menu.
+
 ## 0.60.0
 
 - One pinned message in a chat or a group (in a group only the main admin
