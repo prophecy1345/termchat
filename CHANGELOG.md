@@ -3,6 +3,14 @@
 Shown inside termchat.app: Ctrl+P, n in the terminal, Settings → What's new in
 the desktop app.
 
+## Unreleased
+
+- One pinned message in a chat or a group (in a group only the main admin
+  pins): it shows as a bar over the messages in the terminal, desktop and
+  Android apps; activating it jumps to the message, opening its thread for
+  a thread reply. Pinning again replaces it; deleting or expiring the
+  message hides the bar. Contacts on older versions simply see no pins.
+
 ## 0.59.7
 
 - Relay: behind the Docker Compose setup, each client has its own

@@ -57,7 +57,8 @@ How:
 One message per chat or group can be pinned: it shows as a bar above the messages, and everyone in the conversation sees the same one. Pinning again replaces it. In a group only the main admin pins and unpins; in a chat both sides can, and the latest write wins. A pin can point at a thread's reply: opening it opens the thread. If the message is deleted, expires or the history is cleared, the bar goes away; the pin itself is kept, so nothing older can come back in its place. Documents cannot be pinned yet, and Notes take no pins. A contact whose app is older than 0.60 simply sees no pins.
 
 - **Terminal:** pick the message (**Shift+↑**, then **↑/↓**) and press **P**; **P** on the pinned message itself unpins. **P** with nothing picked, or a click on the bar, jumps to it. The help (**?**) lists the keys.
-- **Desktop and Android:** not yet in this version.
+- **Desktop:** right-click a message, **Pin**; **Unpin** is there while a pin exists. A click on the bar scrolls to the message.
+- **Android:** long press a message, **Pin**; **Unpin** is there while a pin exists. A tap on the bar scrolls to the message.
 
 A contact on 0.8 or older cannot read these. Until their app says it can, yours sends them plain messages and offers no answers or reactions in that chat ("their app is older"). When you first update, contacts still on 0.8 see one "could not be decrypted" line and one "1 message lost": nothing is lost in fact.
 
