@@ -824,6 +824,15 @@ pub fn setup(
     ))
 }
 
+/// Runs the engine's timers; true when the UI must look again. An AI answer
+/// (Codex review 2026-12-05, 5) and an expired message (audit 2026-12-06b,
+/// finding 1) raise no event, yet the chat changed; expiry saves.
+fn tick_changed(e: &mut Engine) -> bool {
+    let (finished, saves) = (e.ai_finished, e.saves);
+    e.tick();
+    e.ai_finished != finished || e.saves != saves
+}
+
 impl Account {
     fn start(engine: Box<Engine>, listener: Arc<dyn Listener>) -> Arc<Self> {
         let engine = Arc::new(Mutex::new(engine));
@@ -840,11 +849,7 @@ impl Account {
                     }
                     ticks = ticks.wrapping_add(1);
                     if ticks.is_multiple_of(5) {
-                        // An AI answer in the open chat raises no event, yet
-                        // the chat changed (Codex review 2026-12-05, 5).
-                        let finished = e.ai_finished;
-                        e.tick();
-                        changed |= e.ai_finished != finished;
+                        changed |= tick_changed(&mut e);
                     }
                     let happened = std::mem::take(&mut e.happened);
                     let events: Vec<Event> = happened.into_iter().map(|h| event(&e, h)).collect();
@@ -2749,6 +2754,35 @@ mod tests {
         assert!(!state_exists(dir.clone()));
         std::fs::remove_dir_all(dir).unwrap();
         std::fs::remove_dir_all(restored_dir).unwrap();
+    }
+
+    /// Audit 2026-12-06b, finding 1: a message whose timer ran out tells
+    /// the UI, with no relay event to carry the change.
+    #[test]
+    fn an_expired_message_tells_the_ui() {
+        let dir = std::env::temp_dir().join(format!("termchat-ffi-exp-{}", std::process::id()));
+        let a = setup(
+            dir.display().to_string(),
+            "ws://localhost:1/".into(),
+            None,
+            false,
+            "ffi".into(),
+            "correct horse battery staple 42".into(),
+            Arc::new(Quiet),
+        )
+        .unwrap();
+        a.poll.abort();
+        let mut e = a.lock();
+        let n = e.notes().unwrap();
+        e.send(n, "soon gone").unwrap();
+        tick_changed(&mut e);
+        assert!(!tick_changed(&mut e), "nothing new, nothing to show");
+        e.data.contacts[n].messages[0].expires_at = Some(1);
+        assert!(tick_changed(&mut e));
+        assert!(e.data.contacts[n].messages.is_empty());
+        drop(e);
+        drop(a);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     /// Kotlin calls in from threads outside the runtime. An action that
