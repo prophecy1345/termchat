@@ -3,6 +3,12 @@
 Shown inside termchat.app: Ctrl+P, n in the terminal, Settings → What's new in
 the desktop app.
 
+## 0.58.4
+
+- Relay: a send no longer recounts its queue; each queue keeps its count
+  and size, so full queues do not slow down everyone else. The relay's
+  database moves to version 5 on its first start.
+
 ## 0.58.3
 
 - A password or duress password change that could not be saved no longer
