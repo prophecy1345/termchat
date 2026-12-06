@@ -1,0 +1,1 @@
+One pinned message in a chat or a group, shown as a bar over the messages; a tap jumps to it.

@@ -3,7 +3,7 @@
 Shown inside termchat.app: Ctrl+P, n in the terminal, Settings → What's new in
 the desktop app.
 
-## Unreleased
+## 0.60.0
 
 - One pinned message in a chat or a group (in a group only the main admin
   pins): it shows as a bar over the messages in the terminal, desktop and
