@@ -54,6 +54,20 @@ How:
 
 A contact on 0.8 or older cannot read these. Until their app says it can, yours sends them plain messages and offers no answers or reactions in that chat ("their app is older"). When you first update, contacts still on 0.8 see one "could not be decrypted" line and one "1 message lost": nothing is lost in fact.
 
+## Threads
+
+A message with answers can grow into a thread: a flat list of everything said to it, opened on top of the chat. Threads are only a way of looking at the chat. Nothing extra goes on the wire: a thread reply is an ordinary answer pointing at the thread's first message, so contacts on older versions read it as a plain answer. The main history keeps every message in its place; nothing is hidden or moved.
+
+Under a message with answers the chat shows "N replies" with the time of the last one — a count of all of them, not of unread ones. Open the thread with a click or a tap on it, or:
+
+- **Terminal:** pick the message with **Shift+↑** or **Ctrl+N** and press **t**. The thread takes the whole window; **Esc** closes it.
+- **Desktop:** **Open thread** in the right-click menu, or the replies line itself. The thread opens as a panel on the right; its **Close**, or **Open thread** again on the same message, closes it.
+- **Android:** the replies line opens the thread as a screen of its own; back leaves it.
+
+The thread shows its first message on top, then every answer by time, oldest first, and its own field at the bottom. What you send there answers the first message, not the newest one — so the thread stays flat even when you answer someone's answer. Closing the thread keeps what you typed.
+
+If the first message is deleted, the thread stays readable and can still be answered. If it disappeared on its timer or the history was cleared, the thread is gone with it; what is left is ordinary answers in the chat. Notes and the AI chats have no threads.
+
 ## Emoji
 
 Emoji are pixel sprites in the style of the reactions, written as `:smile:` in the text. The desktop and Android draw them in the colours of your theme; the terminal shows the text. Pick one with the smile button at the end of the formatting buttons, or **Ctrl+J** on the desktop and in the terminal. Your own packs, their file format and **Add pack**, **Forward**, **Save**, **Delete** and **Ask for pack**: [Emoji and packs](https://github.com/prophecy1345/termchat/blob/main/docs/emoji-packs.md).

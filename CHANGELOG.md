@@ -3,6 +3,15 @@
 Shown inside termchat.app: Ctrl+P, n in the terminal, Settings → What's new in
 the desktop app.
 
+## Unreleased
+
+- Threads: a message with answers now shows "N replies" with the time of
+  the last one and opens a flat thread — full-screen in the terminal (**t**
+  on a picked message, **Esc** closes), a right-side panel on the desktop,
+  a screen of its own on Android. A thread reply is an ordinary answer to
+  the thread's first message: nothing changes on the wire, and contacts on
+  older versions read it as a plain answer.
+
 ## 0.58.4
 
 - Relay: a send no longer recounts its queue; each queue keeps its count
