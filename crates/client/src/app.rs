@@ -808,9 +808,12 @@ impl Main {
     }
 
     fn close_thread(&mut self) {
-        if matches!(self.compose, Compose::Thread(_)) {
-            self.compose = Compose::New;
+        // An edit or answer started in the thread ends with it: the group's
+        // text must never go out as that edit.
+        if matches!(self.compose, Compose::Edit(_)) {
+            self.input = Input::default();
         }
+        self.compose = Compose::New;
         if let Some(key) = self.thread.take() {
             let group = self.group_input.take().unwrap_or_default();
             self.thread_draft = Some((key, std::mem::replace(&mut self.input, group)));
@@ -851,6 +854,15 @@ impl Main {
             return;
         };
         let key = MsgKey::of(msg);
+        // Already in it: what is typed there stays, only an edit gives way.
+        if self.thread == Some(key) {
+            if matches!(self.compose, Compose::Edit(_)) {
+                self.input = Input::default();
+            }
+            self.compose = Compose::Thread(key);
+            self.picked = None;
+            return;
+        }
         if self.thread.is_none() {
             self.group_input = Some(std::mem::take(&mut self.input));
         }
@@ -3452,6 +3464,41 @@ mod tests {
             &mut Settings::default(),
         );
         assert_eq!(&*main.input, "half typed", "and comes back with the thread");
+        // Enter on a message of the open thread keeps what is typed there.
+        main.picked = Some(1);
+        main.on_key(
+            KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+            false,
+            &mut Settings::default(),
+        );
+        assert_eq!(&*main.input, "half typed");
+        // Esc out of an edit in the thread never turns the group's text into that edit.
+        main.input = Input::default();
+        main.stash_draft();
+        main.close_thread();
+        main.input.insert("for the group");
+        main.picked = Some(0);
+        main.on_key(
+            KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+            false,
+            &mut Settings::default(),
+        );
+        main.compose = Compose::Edit(answer.unwrap_or_default());
+        main.input = Input::from("fixed again");
+        main.popup = None;
+        main.on_key(
+            KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE),
+            false,
+            &mut Settings::default(),
+        );
+        assert!(matches!(main.compose, Compose::New));
+        assert_eq!(&*main.input, "for the group");
+        main.on_key(
+            KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+            false,
+            &mut Settings::default(),
+        );
+        assert_eq!(main.engine.data.groups[0].messages[1].text, "fixed");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
