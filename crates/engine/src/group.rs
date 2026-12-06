@@ -627,6 +627,142 @@ impl Engine {
         self.queue_group_message(g, text, reply_to, None)
     }
 
+    /// ADR-064: we may pin in group `g` while we are its main admin; any
+    /// device of ours may, the role needs no token or signature.
+    pub fn can_pin_group(&self, g: usize) -> bool {
+        self.data
+            .groups
+            .get(g)
+            .is_some_and(|group| group.main_admin() == Some(self.identity_key()))
+            && self.group_locally_joined(g)
+    }
+
+    /// Pins message `m` of group `g` for everyone (ADR-064).
+    pub fn pin_group_message(&mut self, g: usize, m: usize) -> Result<(), String> {
+        if !self.can_pin_group(g) {
+            return Err("only the group's main admin does this".into());
+        }
+        let target = self.group_target(g, m)?;
+        let own = self.identity_key();
+        let msg = &self.data.groups[g].messages[m];
+        let author = msg.author.unwrap_or(own);
+        self.queue_group_pin(g, Some((target, author)))
+    }
+
+    /// Takes the pin of group `g` off (ADR-064).
+    pub fn unpin_group(&mut self, g: usize) -> Result<(), String> {
+        if !self.can_pin_group(g) {
+            return Err("only the group's main admin does this".into());
+        }
+        if self.data.groups[g].pin.and_then(|p| p.target).is_none() {
+            return Err("nothing is pinned".into());
+        }
+        self.queue_group_pin(g, None)
+    }
+
+    /// The pin write is applied here when queued and goes to the group; the
+    /// undo for it is the register before the oldest pin still waiting, so a
+    /// roster taking the role from us can put it back (ADR-064, section 4).
+    fn queue_group_pin(
+        &mut self,
+        g: usize,
+        target: Option<(Ref, Ed25519Key)>,
+    ) -> Result<(), String> {
+        let own = self.identity_key();
+        let group = &mut self.data.groups[g];
+        let last = group.pin.map_or(0, |p| p.at);
+        let at = now().max(last.checked_add(1).ok_or("the pin ordering is exhausted")?);
+        if !group.outbox.iter().any(|b| matches!(b, Body::Pin { .. })) {
+            group.pin_undo = Some(group.pin);
+        }
+        let new = crate::data::Pin {
+            at,
+            by: crate::data::QuoteAuthor::Mine,
+            target: target.map(|(r, author)| {
+                (
+                    r.id,
+                    if author == own {
+                        crate::data::QuoteAuthor::Mine
+                    } else {
+                        crate::data::QuoteAuthor::Member(author)
+                    },
+                )
+            }),
+        };
+        crate::data::apply_pin(&mut group.pin, new, &own);
+        group.outbox.push(Body::Pin {
+            target: target.map(|(r, _)| r),
+            author: target.map(|(_, author)| author),
+            at,
+        });
+        self.persist();
+        self.flush_group(g);
+        Ok(())
+    }
+
+    /// The pinned message of group `g`, while it is here and not deleted.
+    pub fn group_pin_view(&self, g: usize) -> Option<crate::data::MsgKey> {
+        let group = self.data.groups.get(g)?;
+        let row = crate::data::pinned_row(&group.messages, group.pin.as_ref()?)?;
+        Some(crate::data::MsgKey::of(&group.messages[row]))
+    }
+
+    /// The pin's target in group `g` even when the bar hides: for "Unpin".
+    pub fn group_has_pin(&self, g: usize) -> bool {
+        self.data
+            .groups
+            .get(g)
+            .is_some_and(|group| group.pin.and_then(|p| p.target).is_some())
+    }
+
+    /// The write an incoming or queued group pin carries, in register terms.
+    fn pin_write(
+        sender: Ed25519Key,
+        target: Option<(Ref, Ed25519Key)>,
+        at: u64,
+        own: &Ed25519Key,
+    ) -> crate::data::Pin {
+        let part = |key: Ed25519Key| match key == *own {
+            true => crate::data::QuoteAuthor::Mine,
+            false => crate::data::QuoteAuthor::Member(key),
+        };
+        crate::data::Pin {
+            at,
+            by: part(sender),
+            target: target.map(|(r, author)| (r.id, part(author))),
+        }
+    }
+
+    /// ADR-064, section 4: a roster we accepted took the main admin's role
+    /// from us, so pins of ours still unsent go nowhere. Drop them; the
+    /// register goes back only if it still is the newest of them.
+    pub(crate) fn drop_pins_if_not_main(&mut self, g: usize) {
+        let own = self.identity_key();
+        let group = &mut self.data.groups[g];
+        if group.main_admin() == Some(own) {
+            return;
+        }
+        let mut newest = None;
+        let mut kept = Vec::with_capacity(group.outbox.len());
+        for body in std::mem::take(&mut group.outbox) {
+            match body {
+                Body::Pin { target, author, at } => {
+                    newest = Some(Self::pin_write(own, target.zip(author), at, &own));
+                }
+                body => kept.push(body),
+            }
+        }
+        if newest.is_none() {
+            group.outbox = kept;
+            return;
+        }
+        group.outbox = kept;
+        if group.pin == newest {
+            group.pin = group.pin_undo.flatten();
+        }
+        group.pin_undo = None;
+    }
+
     pub fn poll(
         &mut self,
         g: usize,
@@ -1294,6 +1430,16 @@ impl Engine {
             }
             self.send_group_body(g, body);
             self.data.groups[g].outbox.remove(0);
+        }
+        // ADR-064: pins still waiting keep their undo; once all are sent the
+        // rollback case is gone with them.
+        if self.data.groups[g].pin_undo.is_some()
+            && !self.data.groups[g]
+                .outbox
+                .iter()
+                .any(|b| matches!(b, Body::Pin { .. }))
+        {
+            self.data.groups[g].pin_undo = None;
         }
         self.persist();
     }
@@ -2081,6 +2227,32 @@ impl Engine {
                     group.set_reaction(target.id, sender, reaction);
                 }
             }
+            // ADR-064: the main admin of the list we accepted, and no one
+            // else. The bar and the line wait for whoever opens the group.
+            Body::Pin { target, author, at } => {
+                let consistent = match (target, author) {
+                    (Some(r), Some(a)) => r.theirs == (a != sender),
+                    (None, None) => true,
+                    _ => false,
+                };
+                if !consistent
+                    || self.data.groups[g].main_admin() != Some(sender)
+                    || at.saturating_sub(now()) > crate::engine::PIN_CLOCK_AHEAD
+                {
+                    return;
+                }
+                let new = Self::pin_write(sender, target.zip(author), at, &own);
+                if crate::data::apply_pin(&mut self.data.groups[g].pin, new, &own) {
+                    let name = self.member_name(g, &sender);
+                    self.group_system(
+                        g,
+                        match new.target {
+                            Some(_) => format!("{name} pinned a message"),
+                            None => format!("{name} unpinned the message"),
+                        },
+                    );
+                }
+            }
             Body::GroupLeave { group } if group == self.data.groups[g].id => {
                 let name = self.member_name(g, &sender);
                 self.group_system(g, format!("{name} left the group"));
@@ -2145,6 +2317,7 @@ impl Engine {
         self.data.groups[g].set_roster(roster, &me);
         self.data.groups[g].unconfirmed = None;
         let moves = self.take_admin_lists(g, lists, no);
+        self.drop_pins_if_not_main(g);
         // Who our lost roster added waits for it to be repeated on top.
         if had_access && !self.group_access(g) && lost.is_none() {
             self.lose_group_access(g);
@@ -2951,6 +3124,7 @@ impl Engine {
     }
 
     pub(super) fn lose_group_access(&mut self, g: usize) {
+        self.drop_pins_if_not_main(g);
         self.stop_group_writes(g, true);
         let group = &mut self.data.groups[g];
         group.left = true;

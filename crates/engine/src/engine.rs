@@ -78,6 +78,8 @@ pub const OLDER_APP: &str = "their app is older; answers and reactions come afte
 
 pub const NEEDS_INVITE: &str =
     "this contact needs a new invite: ask them for one, or send them yours";
+/// ADR-064, section 4: a pin dated further ahead of our clock is dropped.
+pub(crate) const PIN_CLOCK_AHEAD: u64 = 24 * 3600;
 /// One-time keys kept on each contact queue (ADR-023, amendment).
 const CONTACT_KEYS: u32 = 2;
 /// ADR-007: what a not-yet-accepted request may leave behind.
@@ -2862,10 +2864,45 @@ impl Engine {
             Body::Poll { .. } | Body::Vote { .. } | Body::PollClose { .. } => {
                 return self.persist();
             }
-            // ADR-064: applied once the engine handles pins; dropped here.
-            Body::Pin { .. } => return self.persist(),
             // Pointing at messages waits for the request to be accepted.
-            Body::Edit { .. } | Body::Delete { .. } | Body::React { .. } if got.request => {
+            Body::Edit { .. } | Body::Delete { .. } | Body::React { .. } | Body::Pin { .. }
+                if got.request =>
+            {
+                return self.persist();
+            }
+            // ADR-064: in a chat the pin carries no author, and its clock may
+            // run at most a day ahead of ours. No unread, no alert: the bar
+            // and the line wait for whoever opens the chat.
+            Body::Pin { target, author, at } => {
+                if author.is_some() || at.saturating_sub(now()) > PIN_CLOCK_AHEAD {
+                    return self.persist();
+                }
+                let own = self.me_for(&self.data.contacts[i]);
+                let new = data::Pin {
+                    at,
+                    by: data::QuoteAuthor::Member(sender),
+                    target: target.map(|r| {
+                        (
+                            r.id,
+                            if r.theirs {
+                                data::QuoteAuthor::Mine
+                            } else {
+                                data::QuoteAuthor::Member(sender)
+                            },
+                        )
+                    }),
+                };
+                if !data::apply_pin(&mut self.data.contacts[i].pin, new, &own) {
+                    return self.persist();
+                }
+                let name = self.name(&self.data.contacts[i]);
+                self.system(
+                    i,
+                    match new.target {
+                        Some(_) => format!("{name} pinned a message"),
+                        None => format!("{name} unpinned the message"),
+                    },
+                );
                 return self.persist();
             }
             Body::Message {
@@ -3701,6 +3738,88 @@ impl Engine {
         self.persist();
         self.deliver(i);
         Ok(())
+    }
+
+    /// Whether chat `i` takes pins now (ADR-064): for the menu items.
+    pub fn can_pin(&self, i: usize) -> bool {
+        self.pin_checks(i).is_ok()
+    }
+
+    /// Chat `i` takes pins: writable, a person, and their app reads them (ADR-064).
+    fn pin_checks(&self, i: usize) -> Result<(), String> {
+        let c = self.writable(i)?;
+        if c.notes || c.ai {
+            return Err("pinning does nothing in this chat".into());
+        }
+        if c.understands < proto::PINS_LEVEL {
+            return Err(OLDER_APP.into());
+        }
+        Ok(())
+    }
+
+    /// Pins message `m` of chat `i` for both sides (ADR-064).
+    pub fn pin_message(&mut self, i: usize, m: usize) -> Result<(), String> {
+        self.pin_checks(i)?;
+        let target = self.target(i, m)?;
+        self.queue_pin(i, Some(target))
+    }
+
+    /// Takes the pin of chat `i` off (ADR-064).
+    pub fn unpin(&mut self, i: usize) -> Result<(), String> {
+        self.pin_checks(i)?;
+        if self.data.contacts[i].pin.and_then(|p| p.target).is_none() {
+            return Err("nothing is pinned".into());
+        }
+        self.queue_pin(i, None)
+    }
+
+    /// The pin write goes to the contact and is applied here at once: a chat
+    /// has no echo to wait for (ADR-064, section 4).
+    fn queue_pin(&mut self, i: usize, target: Option<Ref>) -> Result<(), String> {
+        let contact = self.data.contacts[i].key;
+        let own = self.me_for(&self.data.contacts[i]);
+        let last = self.data.contacts[i].pin.map_or(0, |p| p.at);
+        let at = now().max(last.checked_add(1).ok_or("the pin ordering is exhausted")?);
+        let new = data::Pin {
+            at,
+            by: data::QuoteAuthor::Mine,
+            target: target.map(|r| {
+                (
+                    r.id,
+                    if r.theirs {
+                        data::QuoteAuthor::Member(contact)
+                    } else {
+                        data::QuoteAuthor::Mine
+                    },
+                )
+            }),
+        };
+        let c = &mut self.data.contacts[i];
+        data::apply_pin(&mut c.pin, new, &own);
+        c.outbox.push(Body::Pin {
+            target,
+            author: None,
+            at,
+        });
+        self.persist();
+        self.deliver(i);
+        Ok(())
+    }
+
+    /// The pinned message of chat `i`, while it is here and not deleted
+    /// (ADR-064, section 5).
+    pub fn pin_view(&self, i: usize) -> Option<data::MsgKey> {
+        let c = self.data.contacts.get(i)?;
+        let row = data::pinned_row(&c.messages, c.pin.as_ref()?)?;
+        Some(data::MsgKey::of(&c.messages[row]))
+    }
+
+    /// The pin's target in chat `i` even when the bar hides: for "Unpin".
+    pub fn has_pin(&self, i: usize) -> bool {
+        self.data
+            .contacts
+            .get(i)
+            .is_some_and(|c| c.pin.and_then(|p| p.target).is_some())
     }
 
     /// Queues a document to contact `i` (ADR-017); its chunks go out at the
@@ -4625,6 +4744,176 @@ mod tests {
         assert_eq!(span(2 * 3600), "2h");
         assert_eq!(span(3 * 86_400 + 5), "3d");
         assert_eq!(age(now()), "now");
+    }
+
+    /// ADR-064: a chat with an older app never gets a pin; one that reads
+    /// them pins, unpins and orders the writes ahead of the last one.
+    #[tokio::test]
+    async fn a_pin_waits_for_an_app_that_reads_it() {
+        let (mut e, dir) = offline("pinlevel");
+        let mut bob = contact(5, "Bob");
+        bob.their_invite = Some(Addr {
+            relay_url: "ws://127.0.0.1:9/".into(),
+            onion_url: None,
+            send_id: [1; 16],
+        });
+        let i = e.data.push_person(bob);
+        e.data.contacts[i].understands = proto::PINS_LEVEL - 1;
+        e.data.contacts[i].messages.push(Msg {
+            mine: false,
+            text: "hi".into(),
+            at: now(),
+            expires_at: None,
+            status: Status::Received,
+            file: None,
+            poll: None,
+            unfetched: false,
+            id: Some(7),
+            ..Default::default()
+        });
+        assert!(e.pin_message(i, 0).is_err());
+        assert!(e.data.contacts[i].outbox.is_empty());
+        assert_eq!(e.data.contacts[i].pin, None);
+        e.data.contacts[i].understands = proto::PINS_LEVEL;
+        e.pin_message(i, 0).unwrap();
+        let pin = e.data.contacts[i].pin.unwrap();
+        assert_eq!(
+            pin.target,
+            Some((7, crate::data::QuoteAuthor::Member([5; 32])))
+        );
+        assert!(matches!(
+            e.data.contacts[i].outbox.last(),
+            Some(Body::Pin {
+                target: Some(_),
+                author: None,
+                ..
+            })
+        ));
+        e.unpin(i).unwrap();
+        let pin = e.data.contacts[i].pin.unwrap();
+        assert_eq!(pin.target, None);
+        assert!(matches!(
+            e.data.contacts[i].outbox.last(),
+            Some(Body::Pin { target: None, at, .. }) if *at > pin.at || *at >= pin.at
+        ));
+        assert!(e.unpin(i).is_err(), "nothing pinned any more");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// ADR-064: the main admin pins and unpins in a group, the undo is kept
+    /// while the write waits, and a roster taking the role away drops what
+    /// never went out.
+    #[tokio::test]
+    async fn a_groups_pin_and_its_rollback() {
+        let (mut e, dir) = offline("pingroup");
+        let own = e.me();
+        e.data.groups.push(crate::data::Group {
+            roster: Some(termchat_core::proto::Roster {
+                group: [7; 16],
+                no: 0,
+                admin: own,
+                name: "g".into(),
+                members: Vec::new(),
+                expires_in: None,
+                signature: [0; 64],
+            }),
+            ..Default::default()
+        });
+        let g = 0;
+        assert!(e.can_pin_group(g));
+        e.data.groups[g].messages.push(Msg {
+            mine: true,
+            text: "hello".into(),
+            at: now(),
+            expires_at: None,
+            status: Status::Sent,
+            file: None,
+            poll: None,
+            unfetched: false,
+            id: Some(3),
+            ..Default::default()
+        });
+        e.pin_group_message(g, 0).unwrap();
+        let pin = e.data.groups[g].pin.unwrap();
+        assert_eq!(pin.target, Some((3, crate::data::QuoteAuthor::Mine)));
+        assert!(matches!(
+            e.data.groups[g].outbox.last(),
+            Some(Body::Pin { target: Some(r), author: Some(a), .. }) if r.id == 3 && !r.theirs && *a == own
+        ));
+        assert_eq!(e.data.groups[g].pin_undo, Some(None));
+        assert!(e.group_pin_view(g).is_some());
+        // A member is not the main admin.
+        e.data.groups[g].roster.as_mut().unwrap().admin = [4; 32];
+        assert!(!e.can_pin_group(g));
+        assert!(e.pin_group_message(g, 0).is_err());
+        // The role gone: the unsent pin leaves the outbox, the register goes
+        // back to nothing, and a sent one would have stayed.
+        e.drop_pins_if_not_main(g);
+        assert!(
+            e.data.groups[g]
+                .outbox
+                .iter()
+                .all(|b| !matches!(b, Body::Pin { .. }))
+        );
+        assert_eq!(e.data.groups[g].pin, None);
+        assert_eq!(e.data.groups[g].pin_undo, None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// ADR-064, section 5: the bar follows the message, not the register;
+    /// unknown, deleted and cleared targets hide it, and in a group the same
+    /// id from two authors picks the one the pin names.
+    #[test]
+    fn a_pin_resolves_its_target_live() {
+        let msg = |id, mine, key: u8, text: &str| Msg {
+            mine,
+            text: text.into(),
+            at: now(),
+            expires_at: None,
+            status: Status::Sent,
+            file: None,
+            poll: None,
+            unfetched: false,
+            id: Some(id),
+            author: if mine { None } else { Some([key; 32]) },
+            ..Default::default()
+        };
+        let mut msgs = vec![msg(9, false, 1, "ann"), msg(9, false, 2, "bob")];
+        let pin = crate::data::Pin {
+            at: 1,
+            by: crate::data::QuoteAuthor::Member([1; 32]),
+            target: Some((9, crate::data::QuoteAuthor::Member([2; 32]))),
+        };
+        let row = crate::data::pinned_row(&msgs, &pin).unwrap();
+        assert_eq!(msgs[row].text, "bob", "the same id, the other author");
+        // Unknown target: no row. Deleted: no row. Unpin: no row.
+        let mut unknown = pin;
+        unknown.target = Some((42, crate::data::QuoteAuthor::Member([2; 32])));
+        assert_eq!(crate::data::pinned_row(&msgs, &unknown), None);
+        msgs[1].deleted = true;
+        assert_eq!(crate::data::pinned_row(&msgs, &pin), None);
+        msgs[1].deleted = false;
+        assert!(crate::data::pinned_row(&msgs, &pin).is_some());
+        msgs.clear();
+        assert_eq!(crate::data::pinned_row(&msgs, &pin), None);
+        let unpinned = crate::data::Pin {
+            target: None,
+            ..pin
+        };
+        assert_eq!(crate::data::pinned_row(&msgs, &unpinned), None);
+        // In a chat their messages carry no author key: any of theirs matches.
+        let mut chat = vec![{
+            let mut m = msg(5, false, 9, "theirs");
+            m.author = None;
+            m
+        }];
+        let chat_pin = crate::data::Pin {
+            target: Some((5, crate::data::QuoteAuthor::Member([3; 32]))),
+            ..pin
+        };
+        assert_eq!(crate::data::pinned_row(&chat, &chat_pin), Some(0));
+        chat[0].mine = true;
+        assert_eq!(crate::data::pinned_row(&chat, &chat_pin), None);
     }
 
     #[test]

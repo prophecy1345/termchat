@@ -308,6 +308,15 @@ pub struct Group {
     /// are undone.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub refused: Vec<Ed25519Key>,
+    /// ADR-064: the pinned-message register, as in a chat.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pin: Option<Pin>,
+    /// ADR-064: the register before our oldest unsent pin, for when a roster
+    /// taking the main admin's role from us is accepted first. `Some` only
+    /// while such a pin waits in the outbox; the inner `None` is a register
+    /// that held nothing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pin_undo: Option<Option<Pin>>,
 }
 
 /// The roster ours replaced, to judge a rival of the same number against:
@@ -735,6 +744,10 @@ pub struct Contact {
     /// Where each of their devices but the primary reads us.
     #[serde(default)]
     pub device_addrs: Vec<(Ed25519Key, Addr)>,
+    /// ADR-064: the pinned-message register, in force even right after an
+    /// unpin (its `target` is `None` then); nothing was ever pinned without.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pin: Option<Pin>,
 }
 
 #[derive(Clone, Default, Serialize, Deserialize)]
@@ -1760,6 +1773,84 @@ pub enum QuoteAuthor {
     Member(Ed25519Key),
 }
 
+impl QuoteAuthor {
+    /// The identity key it names: ours for `Mine`.
+    pub fn key(&self, own: &Ed25519Key) -> Ed25519Key {
+        match self {
+            QuoteAuthor::Mine => *own,
+            QuoteAuthor::Member(key) => *key,
+        }
+    }
+}
+
+/// ADR-064: the pinned-message register of a chat or a group. One
+/// last-writer-wins write: the pinned message, or `target: None` after an
+/// unpin; the register itself stays for the ordering.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
+pub struct Pin {
+    /// The sender's clock when it was written, Unix seconds; orders writes.
+    pub at: u64,
+    /// Who wrote it.
+    pub by: QuoteAuthor,
+    /// The message, as its id and its author; `None` after an unpin.
+    pub target: Option<(u64, QuoteAuthor)>,
+}
+
+impl Pin {
+    /// ADR-064, section 4: whether this write replaces the register `old`.
+    /// The larger `at` wins; on a tie the larger author key, then a pin over
+    /// an unpin, then the larger target id and target author. `own` resolves
+    /// `QuoteAuthor::Mine`.
+    pub fn beats(&self, old: Option<&Pin>, own: &Ed25519Key) -> bool {
+        let Some(old) = old else { return true };
+        if self.at != old.at {
+            return self.at > old.at;
+        }
+        let (new_by, old_by) = (self.by.key(own), old.by.key(own));
+        if new_by != old_by {
+            return new_by > old_by;
+        }
+        match (self.target, old.target) {
+            (Some((new_id, new_author)), Some((old_id, old_author))) => {
+                (new_id, new_author.key(own)) > (old_id, old_author.key(own))
+            }
+            (Some(_), None) => true,
+            _ => false,
+        }
+    }
+}
+
+/// Writes `new` into the register if it wins: whether anything changed.
+pub fn apply_pin(slot: &mut Option<Pin>, new: Pin, own: &Ed25519Key) -> bool {
+    if new.beats(slot.as_ref(), own) {
+        *slot = Some(new);
+        true
+    } else {
+        false
+    }
+}
+
+impl Msg {
+    /// ADR-064: whether this message is the pin target `(id, author)`, by id
+    /// and side. Ours answer to `Mine` alone, whatever the key was.
+    pub fn is_pin_target(&self, id: u64, author: QuoteAuthor) -> bool {
+        if self.id != Some(id) || self.deleted {
+            return false;
+        }
+        match author {
+            QuoteAuthor::Mine => self.mine,
+            QuoteAuthor::Member(key) => !self.mine && self.author.is_none_or(|a| a == key),
+        }
+    }
+}
+
+/// The row of the pin's target in `msgs`: the bar is drawn only while the
+/// message is here and not deleted (ADR-064, section 5).
+pub fn pinned_row(msgs: &[Msg], pin: &Pin) -> Option<usize> {
+    let (id, author) = pin.target?;
+    msgs.iter().position(|m| m.is_pin_target(id, author))
+}
+
 impl Msg {
     fn quote_author(&self) -> Option<QuoteAuthor> {
         match self.mine {
@@ -2210,6 +2301,59 @@ fn is_zero(n: &u64) -> bool {
 
 #[cfg(test)]
 mod tests {
+    fn pin(at: u64, by_key: u8, target: Option<(u64, u8)>) -> Pin {
+        let author = |k: u8| match k {
+            0 => QuoteAuthor::Mine,
+            k => QuoteAuthor::Member([k; 32]),
+        };
+        Pin {
+            at,
+            by: author(by_key),
+            target: target.map(|(id, k)| (id, author(k))),
+        }
+    }
+
+    /// ADR-064, section 4: the register is last-writer-wins by `at`, ties go
+    /// to the larger author key, a pin beats an unpin, then the target.
+    #[test]
+    fn pin_writes_order_as_the_adr_says() {
+        let own = [9; 32];
+        let older = pin(100, 1, Some((5, 1)));
+        assert!(pin(101, 1, Some((5, 1))).beats(Some(&older), &own));
+        assert!(!older.beats(Some(&pin(101, 1, Some((5, 1)))), &own));
+        // A tie: the larger key wins, both ways around.
+        let small = pin(100, 1, Some((5, 1)));
+        let large = pin(100, 2, Some((5, 1)));
+        assert!(large.beats(Some(&small), &own) && !small.beats(Some(&large), &own));
+        // Same writer, a tie: a pin beats an unpin, an unpin beats nothing.
+        let write = pin(100, 1, Some((5, 1)));
+        let wipe = pin(100, 1, None);
+        assert!(write.beats(Some(&wipe), &own) && !wipe.beats(Some(&write), &own));
+        assert!(!wipe.beats(Some(&pin(100, 1, None)), &own));
+        // Then the target id and the target's author.
+        assert!(pin(100, 1, Some((6, 1))).beats(Some(&write), &own));
+        assert!(pin(100, 1, Some((5, 2))).beats(Some(&write), &own));
+        assert!(!write.beats(Some(&write), &own));
+        // Mine orders by our own key: it beats a smaller member key.
+        let mine = pin(100, 0, Some((5, 1)));
+        assert!(mine.beats(Some(&small), &own) == ([9u8; 32] > [1u8; 32]));
+        // Into an empty register everything goes, even an unpin.
+        assert!(pin(1, 1, None).beats(None, &own));
+    }
+
+    /// ADR-064: state written before pins existed loads, and nothing pinned
+    /// writes no `pin` key back.
+    #[test]
+    fn state_without_pins_loads_and_stays_silent() {
+        let contact = serde_json::to_string(&Contact::default()).unwrap();
+        assert!(!contact.contains("pin"), "nothing pinned writes no key");
+        let c: Contact = serde_json::from_str(&contact).unwrap();
+        assert_eq!(c.pin, None);
+        let group = serde_json::to_string(&Group::default()).unwrap();
+        assert!(!group.contains("pin"));
+        let g: Group = serde_json::from_str(&group).unwrap();
+        assert_eq!(g.pin, None);
+    }
 
     #[test]
     fn an_approval_question_offers_its_two_replies() {

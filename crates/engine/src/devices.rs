@@ -920,6 +920,14 @@ impl Engine {
         };
         let mut waiting = false;
         for (d, addr) in targets {
+            // ADR-064: a copy of a pin only to a device of ours that reads it;
+            // an older one would call the whole copy malformed.
+            if matches!(body, Body::Pin { .. })
+                && self.lists(&d)
+                && self.own_device_level(&d) < proto::PINS_LEVEL
+            {
+                continue;
+            }
             if !self.core_at(slot).has_session(&d) {
                 // A device of theirs new to us gets this once a session is up,
                 // instead of never (`flush_devices`). Not file chunks, and only
@@ -974,6 +982,16 @@ impl Engine {
             self.flush_devices(i);
         }
         Ok(id)
+    }
+
+    /// What a device of ours said it reads; 0 until known, which keeps new
+    /// kinds off it.
+    fn own_device_level(&self, device: &Ed25519Key) -> u16 {
+        self.data
+            .contacts
+            .iter()
+            .find(|c| c.own && c.key == *device)
+            .map_or(0, |c| c.understands)
     }
 
     /// `body` to one device of contact `key`: now if there is a session with
@@ -1137,6 +1155,38 @@ impl Engine {
             }
             body @ (Body::Edit { .. } | Body::Delete { .. } | Body::React { .. }) => {
                 c.own_change(body);
+            }
+            // ADR-064: what we pinned on another device of ours. The line
+            // says "you": the pin is ours, whoever of our devices wrote it.
+            Body::Pin { target, author, at } => {
+                if author.is_some() || at.saturating_sub(now()) > crate::engine::PIN_CLOCK_AHEAD {
+                    return;
+                }
+                let own = self.me_for(&self.data.contacts[i]);
+                let contact = self.data.contacts[i].key;
+                let new = crate::data::Pin {
+                    at,
+                    by: crate::data::QuoteAuthor::Mine,
+                    target: target.map(|r| {
+                        (
+                            r.id,
+                            if r.theirs {
+                                crate::data::QuoteAuthor::Member(contact)
+                            } else {
+                                crate::data::QuoteAuthor::Mine
+                            },
+                        )
+                    }),
+                };
+                if crate::data::apply_pin(&mut self.data.contacts[i].pin, new, &own) {
+                    self.system(
+                        i,
+                        match new.target {
+                            Some(_) => "you pinned a message",
+                            None => "you unpinned the message",
+                        },
+                    );
+                }
             }
             // A document we sent from another device: its line, not its
             // bytes, which stay on the device that sent it (first chunk only).
