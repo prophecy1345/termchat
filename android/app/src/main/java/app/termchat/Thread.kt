@@ -78,6 +78,14 @@ fun ThreadScreen(m: Model, thread: Screen.Thread) {
                         "copy" -> copySensitive(context, msg.text)
                         "forward" -> forwarding = key
                         "remind" -> reminding = msg.id
+                        "pin" -> {
+                            runCatching { a.pinGroupMessage(thread.index, key) }.onFailure(fail)
+                            m.changed()
+                        }
+                        "unpin" -> {
+                            runCatching { a.unpinGroup(thread.index) }.onFailure(fail)
+                            m.changed()
+                        }
                         "voters" -> {
                             val poll = msg.poll
                             val id = msg.id
@@ -104,7 +112,7 @@ fun ThreadScreen(m: Model, thread: Screen.Thread) {
                             m.changed()
                         }
                     }
-                }, group = true, formatted = m.showFormatting, parse = { a.parseMarkdown(it) }, inThread = true) { }
+                }, group = true, canPin = runCatching { a.canPinGroup(thread.index) }.getOrDefault(false), hasPin = runCatching { a.groupHasPin(thread.index) }.getOrDefault(false), formatted = m.showFormatting, parse = { a.parseMarkdown(it) }, inThread = true) { }
             }
         }
         if (m.note.isNotEmpty()) Text(m.note, style = Tc.small.copy(color = Tc.warn), modifier = Modifier.padding(horizontal = 12.dp))

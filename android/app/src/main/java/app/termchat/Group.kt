@@ -6,6 +6,9 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.runtime.rememberCoroutineScope
+import kotlinx.coroutines.launch
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
@@ -31,6 +34,9 @@ fun Group(m: Model, index: UInt) {
     @Suppress("UNUSED_EXPRESSION") m.version
     val g = a.groups().firstOrNull { it.index == index } ?: return run { m.screen = Screen.Chats }
     val messages = runCatching { a.groupMessages(index) }.getOrDefault(emptyList())
+    // ADR-064: the pin bar and the menu items it drives.
+    val canPinGroup = runCatching { a.canPinGroup(index) }.getOrDefault(false)
+    val hasGroupPin = runCatching { a.groupHasPin(index) }.getOrDefault(false)
     var text by remember(index) {
         val saved = runCatching { a.groupDraft(index) }.getOrDefault("")
         mutableStateOf(TextFieldValue(saved, TextRange(saved.length)))
@@ -96,16 +102,34 @@ fun Group(m: Model, index: UInt) {
     Column(Modifier.fillMaxSize()) {
         GroupHeader(m, g) { dialog = it }
         Line()
+        // ADR-064: the pinned message over the list; a tap scrolls to it or
+        // opens its thread.
+        val listState = rememberLazyListState()
+        val scope = rememberCoroutineScope()
+        runCatching { a.groupPinned(index) }.getOrNull()?.let { pin ->
+            PinBar(pin, parse = { a.parseMarkdown(it) }) {
+                pin.threadRoot?.let { root ->
+                    m.screen = Screen.Thread(index, root)
+                    return@PinBar
+                }
+                val feed = messages.filter { !it.inThread }.asReversed()
+                val pos = feed.indexOfFirst {
+                    it.id == pin.key.id && it.mine == pin.key.mine && it.at == pin.key.at
+                }
+                if (pos >= 0) scope.launch { listState.animateScrollToItem(pos) }
+            }
+        }
         LazyColumn(
             Modifier.weight(1f).fillMaxWidth().padding(horizontal = 12.dp),
             reverseLayout = true,
+            state = listState,
             verticalArrangement = Arrangement.spacedBy(10.dp),
             contentPadding = PaddingValues(vertical = 12.dp),
         ) {
             // W2: a thread's answers live in the thread, not in the group's list.
             items(messages.filter { !it.inThread }.asReversed()) { msg ->
                 val key = MessageKey(msg.id, msg.mine, msg.at)
-                Bubble(msg, true, { what ->
+                Bubble(msg, true, canPin = canPinGroup, hasPin = hasGroupPin, act = { what ->
                     when (what) {
                         // W2: an answer in a group goes into the message's thread; a document keeps a plain answer.
                         "answer" -> {
@@ -127,6 +151,14 @@ fun Group(m: Model, index: UInt) {
                             m.changed()
                         }
                         "remind" -> reminding = msg.id
+                        "pin" -> {
+                            runCatching { a.pinGroupMessage(index, key) }.onFailure(fail)
+                            m.changed()
+                        }
+                        "unpin" -> {
+                            runCatching { a.unpinGroup(index) }.onFailure(fail)
+                            m.changed()
+                        }
                         "voters" -> {
                             val poll = msg.poll
                             val id = msg.id

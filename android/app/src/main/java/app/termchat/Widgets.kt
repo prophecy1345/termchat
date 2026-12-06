@@ -45,6 +45,9 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import app.termchat.engine.icons
+import app.termchat.engine.PinView
+import app.termchat.engine.MarkdownBlock
+import app.termchat.engine.parseMarkdown
 import app.termchat.engine.contactIcons
 import app.termchat.engine.ContactIconDrawing
 import app.termchat.engine.Place
@@ -242,6 +245,20 @@ fun MenuRow(label: String, detail: String = "", color: Color = Tc.text, dot: Boo
 }
 
 /** The shared icons (engine icons.rs): one-pixel line art in an 11×11 square. */
+/** ADR-064: the pinned message as a row over the list; a tap jumps to it. */
+@Composable
+internal fun PinBar(pin: PinView, parse: (String) -> List<MarkdownBlock>? = { parseMarkdown(it) }, onTap: () -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().clickable { onTap() }.padding(horizontal = 12.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        PixelIcon("pin", Tc.lime)
+        val first = pin.text.lineSequence().first().take(80)
+        MarkdownText(if (first.length < pin.text.lineSequence().first().length) "$first…" else first, quote = true, links = false, parse = parse)
+    }
+}
+
 internal val ICONS: Map<String, ByteArray> = icons().associate { it.name to it.pixels }
 
 /** Icon `name` in `color`; its pixels are whole screen pixels, so lines stay fine and sharp. */

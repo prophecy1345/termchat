@@ -15,6 +15,9 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.runtime.rememberCoroutineScope
+import kotlinx.coroutines.launch
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
@@ -168,6 +171,11 @@ fun Chat(m: Model, index: UInt, ask: String? = null) {
     @Suppress("UNUSED_EXPRESSION") m.version
     val c = a.contacts().firstOrNull { it.index == index } ?: return run { m.screen = Screen.Chats }
     val messages = runCatching { a.messages(index) }.getOrDefault(emptyList())
+    // ADR-064: the pin bar and the menu items it drives.
+    val canPin = runCatching { a.canPin(index) }.getOrDefault(false)
+    val hasPin = runCatching { a.hasPin(index) }.getOrDefault(false)
+    val listState = rememberLazyListState()
+    val scope = rememberCoroutineScope()
     // The draft comes back when the chat opens again, also after a lock.
     var text by remember(index) {
         val saved = runCatching { a.draft(index) }.getOrDefault("")
@@ -301,9 +309,19 @@ fun Chat(m: Model, index: UInt, ask: String? = null) {
         val shown = query?.takeIf { it.isNotBlank() }?.let { q ->
             all.filter { !it.value.system && it.value.text.contains(q.trim(), ignoreCase = true) }
         } ?: all
+        // ADR-064: the pinned message over the list; a tap scrolls to it.
+        runCatching { a.pinned(index) }.getOrNull()?.let { pin ->
+            PinBar(pin, parse = { a.parseMarkdown(it) }) {
+                val pos = shown.asReversed().indexOfFirst {
+                    it.value.id == pin.key.id && it.value.mine == pin.key.mine && it.value.at == pin.key.at
+                }
+                if (pos >= 0) scope.launch { listState.animateScrollToItem(pos) }
+            }
+        }
         LazyColumn(
             Modifier.weight(1f).fillMaxWidth().padding(horizontal = 12.dp),
             reverseLayout = true,
+            state = listState,
             verticalArrangement = Arrangement.spacedBy(10.dp),
             contentPadding = PaddingValues(vertical = 12.dp),
         ) {
@@ -329,6 +347,14 @@ fun Chat(m: Model, index: UInt, ask: String? = null) {
                             m.changed()
                         }
                         "remind" -> reminding = msg.id
+                        "pin" -> {
+                            runCatching { a.pinMessage(index, key) }.onFailure { m.note = it.message ?: "$it" }
+                            m.changed()
+                        }
+                        "unpin" -> {
+                            runCatching { a.unpin(index) }.onFailure { m.note = it.message ?: "$it" }
+                            m.changed()
+                        }
                         "pick" -> msg.id?.let { id ->
                             val p = Picked(id, msg.mine)
                             val now = picked.orEmpty()
@@ -349,7 +375,7 @@ fun Chat(m: Model, index: UInt, ask: String? = null) {
                     m.changed()
                 }
                 val marked = msg.id?.let { Picked(it, msg.mine) in picked.orEmpty() } ?: false
-                Bubble(msg, c.rich, act, download = download, view = { viewing = msg.fileId }, star = if (c.notes) ({ runCatching { a.toggleStar(key) }.onFailure { m.note = it.message ?: "$it" }; m.changed() }) else null, picking = picked != null, marked = marked, formatted = m.showFormatting && query == null, parse = { a.parseMarkdown(it) }, askPack = !msg.mine && msg.fileName == null && a.missingEmojiPack(msg.text) != null, answer = { line -> runCatching { a.send(index, line) }.onFailure { m.note = it.message ?: "$it" }; m.changed() }, secret = { code, value -> runCatching { a.sendSecret(index, code, value) }.onFailure { m.note = it.message ?: "$it" }; m.changed() }) { keep ->
+                Bubble(msg, c.rich, act, canPin = canPin, hasPin = hasPin, download = download, view = { viewing = msg.fileId }, star = if (c.notes) ({ runCatching { a.toggleStar(key) }.onFailure { m.note = it.message ?: "$it" }; m.changed() }) else null, picking = picked != null, marked = marked, formatted = m.showFormatting && query == null, parse = { a.parseMarkdown(it) }, askPack = !msg.mine && msg.fileName == null && a.missingEmojiPack(msg.text) != null, answer = { line -> runCatching { a.send(index, line) }.onFailure { m.note = it.message ?: "$it" }; m.changed() }, secret = { code, value -> runCatching { a.sendSecret(index, code, value) }.onFailure { m.note = it.message ?: "$it" }; m.changed() }) { keep ->
                     val id = msg.fileId
                     if (id != null) if (keep) {
                         saving = id
@@ -693,7 +719,7 @@ private fun Header(m: Model, c: ContactView, ask: (String) -> Unit) {
 }
 
 @Composable
-internal fun Bubble(msg: MessageView, rich: Boolean, act: (String) -> Unit, group: Boolean = false, download: () -> Unit = {}, view: () -> Unit = {}, star: (() -> Unit)? = null, picking: Boolean = false, marked: Boolean = false, formatted: Boolean, parse: (String) -> List<MarkdownBlock>? = { parseMarkdown(it) }, askPack: Boolean = false, answer: (String) -> Unit = {}, secret: (code: String, value: String) -> Unit = { _, _ -> }, openThread: (() -> Unit)? = null, inThread: Boolean = false, file: (save: Boolean) -> Unit) {
+internal fun Bubble(msg: MessageView, rich: Boolean, act: (String) -> Unit, group: Boolean = false, canPin: Boolean = false, hasPin: Boolean = false, download: () -> Unit = {}, view: () -> Unit = {}, star: (() -> Unit)? = null, picking: Boolean = false, marked: Boolean = false, formatted: Boolean, parse: (String) -> List<MarkdownBlock>? = { parseMarkdown(it) }, askPack: Boolean = false, answer: (String) -> Unit = {}, secret: (code: String, value: String) -> Unit = { _, _ -> }, openThread: (() -> Unit)? = null, inThread: Boolean = false, file: (save: Boolean) -> Unit) {
     if (msg.system) {
         Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
             val box = Modifier.border(1.dp, Tc.line, corner).padding(horizontal = 12.dp, vertical = 6.dp)
@@ -771,6 +797,9 @@ internal fun Bubble(msg: MessageView, rich: Boolean, act: (String) -> Unit, grou
                 }
                 // ADR-046 amendment 1: in Notes, our reaction is a star.
                 star?.let { go -> if (msg.mine && !msg.deleted) DropdownMenuItem({ Text(if (msg.myReaction != null) "Unstar" else "Star", style = Tc.mono) }, { menu = false; go() }) }
+                // ADR-064: pin the message; while a pin exists, Unpin stands on every menu.
+                if (canPin && rich && msg.pointable) item("Pin", "pin")
+                if (canPin && hasPin) item("Unpin", "unpin")
                 if (msg.fileName == null) item("Copy", "copy")
                 if (msg.forwardable) item("Forward", "forward")
                 if (askPack) item("Ask for pack", "ask-pack")
