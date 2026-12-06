@@ -47,7 +47,7 @@ use crate::{Bridges, Dial, Error, Event, Relay, parse_version, password};
 pub use group::GroupScriptError;
 pub use packs::PackInstall;
 use subtle::ConstantTimeEq;
-pub use threads::{ChatScope, ThreadIndex, ThreadSummary, threads};
+pub use threads::{ThreadIndex, ThreadSummary, threadable, threads};
 
 /// The `Understands` level that reads answers, edits and reactions (ADR-025).
 const RICH_LEVEL: u16 = 1;
@@ -3371,34 +3371,6 @@ impl Engine {
         self.send_text(i, text, Some(target), timer)
     }
 
-    pub fn chat_threads(&self, i: usize) -> Option<ThreadIndex> {
-        let c = self.data.contacts.get(i)?;
-        if c.notes || c.ai {
-            return None;
-        }
-        Some(threads(&c.messages, ChatScope::Direct))
-    }
-
-    pub fn reply_in_thread(&mut self, i: usize, m: usize, text: &str) -> Result<(), String> {
-        let c = self.writable(i)?;
-        if c.notes || c.ai {
-            return Err("threads are not available here".into());
-        }
-        if !self.rich(i) {
-            return Err(OLDER_APP.into());
-        }
-        let index = threads(&c.messages, ChatScope::Direct);
-        let root = index.root(m).ok_or("no thread here")?;
-        let root_msg = c.messages.get(root).ok_or("no thread here")?;
-        let id = root_msg.id.ok_or("no thread here")?;
-        let target = Ref {
-            id,
-            theirs: !root_msg.mine,
-        };
-        let timer = c.expires_in;
-        self.send_text(i, text, Some(target), timer)
-    }
-
     fn send_text(
         &mut self,
         i: usize,
@@ -4822,101 +4794,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_thread_reply_points_at_its_root_even_when_deleted() {
-        let (mut e, dir) = offline("thread-reply");
-        let mut c = contact(7, "alice");
-        c.understands = RICH_LEVEL;
-        c.theirs = Some(Addr {
-            relay_url: e.home(),
-            onion_url: None,
-            send_id: [8; 16],
-        });
-        let i = e.data.push_person(c);
-        let msg = |id, mine, at, reply_to| {
-            let mut m = Msg::default();
-            m.mine = mine;
-            m.text = format!("m{id}");
-            m.at = at;
-            m.status = Status::Received;
-            m.id = Some(id);
-            m.reply_to = reply_to;
-            m
-        };
-        e.data.contacts[i].messages.push(msg(1, false, 1, None));
-        e.data.contacts[i].messages.push(msg(
-            2,
-            true,
-            2,
-            Some(Ref {
-                id: 1,
-                theirs: true,
-            }),
-        ));
-        let index = e.chat_threads(i).unwrap();
-        assert_eq!(index.replies(0), [1]);
-        e.reply_in_thread(i, 1, "in thread").unwrap();
-        let sent = e.data.contacts[i].messages.last().unwrap();
-        assert_eq!(
-            sent.reply_to,
-            Some(Ref {
-                id: 1,
-                theirs: true
-            })
-        );
-        e.data.contacts[i].messages[0].wipe();
-        e.reply_in_thread(i, 1, "still in thread").unwrap();
-        let sent = e.data.contacts[i].messages.last().unwrap();
-        assert_eq!(
-            sent.reply_to,
-            Some(Ref {
-                id: 1,
-                theirs: true
-            })
-        );
-        e.clear_chat(i).unwrap();
-        assert!(e.reply_in_thread(i, 0, "no thread").is_err());
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[tokio::test]
-    async fn expired_and_cleared_roots_leave_no_thread() {
-        let (mut e, dir) = offline("thread-root-gone");
-        let i = e.data.push_person(contact(8, "bob"));
-        let msg = |id, mine, at, reply_to| {
-            let mut m = Msg::default();
-            m.mine = mine;
-            m.text = format!("m{id}");
-            m.at = at;
-            m.status = Status::Received;
-            m.id = Some(id);
-            m.reply_to = reply_to;
-            m
-        };
-        let pair = || {
-            vec![
-                msg(1, false, 1, None),
-                msg(
-                    2,
-                    true,
-                    2,
-                    Some(Ref {
-                        id: 1,
-                        theirs: true,
-                    }),
-                ),
-            ]
-        };
-        e.data.contacts[i].messages = pair();
-        e.data.contacts[i].messages[0].expires_at = Some(now());
-        e.expire();
-        assert!(e.chat_threads(i).unwrap().is_empty());
-        e.data.contacts[i].messages = pair();
-        e.clear_chat(i).unwrap();
-        assert!(e.chat_threads(i).unwrap().is_empty());
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[tokio::test]
     async fn a_group_thread_reply_points_at_its_root() {
         let (mut e, dir) = offline("group-thread-reply");
         let g = e.create_group("ops").unwrap();
@@ -4962,6 +4839,22 @@ mod tests {
                 theirs: true
             })
         );
+        // A deleted root keeps its thread open to answers.
+        e.data.groups[g].messages[0].wipe();
+        e.reply_group_in_thread(g, 1, "still in thread").unwrap();
+        let sent = e.data.groups[g].messages.last().unwrap();
+        assert_eq!(sent.reply_to.map(|r| r.id), Some(1));
+        // A message nobody answered yet starts its own thread.
+        e.data.groups[g].messages.push(msg(5, false, 5, None));
+        let lone = e.data.groups[g].messages.len() - 1;
+        e.reply_group_in_thread(g, lone, "first answer").unwrap();
+        let sent = e.data.groups[g].messages.last().unwrap();
+        assert_eq!(sent.reply_to.map(|r| r.id), Some(5));
+        // A cleared history takes the threads with it.
+        e.clear_group_history(g).unwrap();
+        assert!(e.group_threads(g).unwrap().is_empty());
+        let gone = e.data.groups[g].messages.len();
+        assert!(e.reply_group_in_thread(g, gone, "no thread").is_err());
         let _ = std::fs::remove_dir_all(&dir);
     }
 

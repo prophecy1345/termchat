@@ -2,12 +2,6 @@ use std::collections::HashMap;
 
 use crate::data::{Msg, Status};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ChatScope {
-    Direct,
-    Group,
-}
-
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct ThreadSummary {
     pub count: usize,
@@ -37,10 +31,28 @@ impl ThreadIndex {
     pub fn is_empty(&self) -> bool {
         self.summaries.is_empty()
     }
+
+    /// An answer inside a thread: the main chat leaves it to the thread.
+    pub fn in_thread(&self, row: usize) -> bool {
+        self.root(row).is_some_and(|root| root != row)
+    }
+
+    /// The thread `row` belongs to, root first; a message without answers
+    /// starts one of its own when it can (`threadable`).
+    pub fn rows(&self, row: usize, messages: &[Msg]) -> Vec<usize> {
+        match self.root(row) {
+            Some(root) => std::iter::once(root)
+                .chain(self.replies(root).iter().copied())
+                .collect(),
+            None if messages.get(row).is_some_and(threadable) => vec![row],
+            None => Vec::new(),
+        }
+    }
 }
 
-pub fn threads(messages: &[Msg], scope: ChatScope) -> ThreadIndex {
-    let resolved = resolve_roots(messages, scope);
+/// A group's threads (W2): flat, built from the answers its messages carry.
+pub fn threads(messages: &[Msg]) -> ThreadIndex {
+    let resolved = resolve_roots(messages);
     let mut replies: HashMap<usize, Vec<usize>> = HashMap::new();
     for (row, root) in resolved.iter().copied().enumerate() {
         if let Some(root) = root.filter(|&root| root != row && threadable(&messages[row])) {
@@ -68,12 +80,13 @@ pub fn threads(messages: &[Msg], scope: ChatScope) -> ThreadIndex {
     index
 }
 
-fn threadable(m: &Msg) -> bool {
+/// Text with an id: it can be a thread's root or an answer in one.
+pub fn threadable(m: &Msg) -> bool {
     m.id.is_some() && m.file.is_none() && m.status != Status::System
 }
 
-fn resolve_roots(messages: &[Msg], scope: ChatScope) -> Vec<Option<usize>> {
-    let lookup = lookup(messages, scope);
+fn resolve_roots(messages: &[Msg]) -> Vec<Option<usize>> {
+    let lookup = lookup(messages);
     const UNSEEN: u8 = 0;
     const WALKING: u8 = 1;
     const DONE: u8 = 2;
@@ -94,7 +107,7 @@ fn resolve_roots(messages: &[Msg], scope: ChatScope) -> Vec<Option<usize>> {
             }
             state[at] = WALKING;
             path.push(at);
-            match parent(&lookup, at, messages, scope) {
+            match parent(&lookup, at, messages) {
                 Some(up) if up != at => at = up,
                 Some(_) => break None,
                 None => break Some(at),
@@ -108,35 +121,23 @@ fn resolve_roots(messages: &[Msg], scope: ChatScope) -> Vec<Option<usize>> {
     roots
 }
 
-fn lookup(messages: &[Msg], scope: ChatScope) -> HashMap<(u64, bool), Option<usize>> {
+/// Row by message id; an id seen twice in the group names nothing.
+fn lookup(messages: &[Msg]) -> HashMap<u64, Option<usize>> {
     let mut out = HashMap::new();
     for (row, m) in messages.iter().enumerate() {
         let Some(id) = m.id.filter(|_| threadable(m)) else {
             continue;
         };
-        let key = match scope {
-            ChatScope::Direct => (id, !m.mine),
-            ChatScope::Group => (id, false),
-        };
-        out.entry(key)
+        out.entry(id)
             .and_modify(|hit: &mut Option<usize>| *hit = None)
             .or_insert(Some(row));
     }
     out
 }
 
-fn parent(
-    lookup: &HashMap<(u64, bool), Option<usize>>,
-    row: usize,
-    messages: &[Msg],
-    scope: ChatScope,
-) -> Option<usize> {
+fn parent(lookup: &HashMap<u64, Option<usize>>, row: usize, messages: &[Msg]) -> Option<usize> {
     let reference = messages[row].reply_to?;
-    let key = match scope {
-        ChatScope::Direct => (reference.id, reference.theirs),
-        ChatScope::Group => (reference.id, false),
-    };
-    lookup.get(&key).copied().flatten()
+    lookup.get(&reference.id).copied().flatten()
 }
 
 #[cfg(test)]
@@ -170,11 +171,15 @@ mod tests {
         let mut msgs = vec![msg(1, false, 1), reply(2, true, 2, 1, true)];
         msgs.push(reply(3, false, 3, 2, false));
         msgs.push(reply(4, true, 4, 3, true));
-        let index = threads(&msgs, ChatScope::Direct);
+        let index = threads(&msgs);
         assert_eq!(rows(&index, 0), [1, 2, 3]);
         assert_eq!(index.summary(0).unwrap().count, 3);
         assert_eq!(index.summary(0).unwrap().last_at, 4);
         assert_eq!(index.root(3), Some(0));
+        assert!(!index.in_thread(0) && index.in_thread(3));
+        assert_eq!(index.rows(2, &msgs), [0, 1, 2, 3]);
+        let lone = [msg(9, false, 9)];
+        assert_eq!(threads(&lone).rows(0, &lone), [0]);
     }
 
     #[test]
@@ -192,7 +197,7 @@ mod tests {
             }
             msgs.push(m);
         }
-        let index = threads(&msgs, ChatScope::Direct);
+        let index = threads(&msgs);
         assert!(index.root(0).is_none() && index.root(1).is_none() && index.root(2).is_none());
         assert_eq!(index.summary(3).unwrap().count, 199);
     }
@@ -200,11 +205,11 @@ mod tests {
     #[test]
     fn an_unknown_reference_only_becomes_a_fragment_when_answered() {
         let msgs = vec![reply(2, false, 2, 99, true)];
-        let index = threads(&msgs, ChatScope::Direct);
+        let index = threads(&msgs);
         assert!(index.is_empty());
         let mut msgs = msgs;
         msgs.push(reply(3, true, 3, 2, true));
-        let index = threads(&msgs, ChatScope::Direct);
+        let index = threads(&msgs);
         assert_eq!(rows(&index, 0), [1]);
         assert_eq!(index.root(1), Some(0));
     }
@@ -213,35 +218,23 @@ mod tests {
     fn a_deleted_root_keeps_its_thread_but_a_gone_root_does_not() {
         let mut msgs = vec![msg(1, false, 1), reply(2, true, 2, 1, true)];
         msgs[0].wipe();
-        let index = threads(&msgs, ChatScope::Direct);
+        let index = threads(&msgs);
         assert_eq!(rows(&index, 0), [1]);
         msgs.remove(0);
-        let index = threads(&msgs, ChatScope::Direct);
+        let index = threads(&msgs);
         assert!(index.is_empty());
     }
 
     #[test]
-    fn direct_refs_need_the_right_side_group_refs_need_one_unique_id() {
-        let direct = vec![
+    fn a_repeated_id_is_ambiguous() {
+        let mut group = vec![
             msg(7, false, 1),
             msg(7, true, 2),
             reply(8, true, 3, 7, true),
         ];
-        let index = threads(&direct, ChatScope::Direct);
-        assert_eq!(rows(&index, 0), [2]);
-        assert!(index.summary(1).is_none());
-
-        let group = vec![
-            msg(7, false, 1),
-            msg(7, true, 2),
-            reply(8, true, 3, 7, true),
-        ];
-        let index = threads(&group, ChatScope::Group);
-        assert!(index.is_empty(), "a repeated group id is ambiguous");
-        let mut group = group;
+        assert!(threads(&group).is_empty());
         group.remove(1);
-        let index = threads(&group, ChatScope::Group);
-        assert_eq!(rows(&index, 0), [1]);
+        assert_eq!(rows(&threads(&group), 0), [1]);
     }
 
     #[test]
@@ -264,7 +257,7 @@ mod tests {
             reply(5, true, 5, 2, true),
             reply(6, true, 6, 3, true),
         ];
-        let index = threads(&msgs, ChatScope::Group);
+        let index = threads(&msgs);
         assert!(index.summary(0).is_none());
         assert!(index.summary(1).is_none());
         assert_eq!(rows(&index, 2), [5]);
@@ -276,7 +269,7 @@ mod tests {
             r#"{"mine":false,"text":"x","at":1,"expires_at":null,"status":"Received"}"#,
         )
         .unwrap();
-        let index = threads(&[old], ChatScope::Direct);
+        let index = threads(&[old]);
         assert!(index.is_empty());
     }
 }

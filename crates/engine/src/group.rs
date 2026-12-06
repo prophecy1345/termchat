@@ -975,10 +975,7 @@ impl Engine {
 
     pub fn group_threads(&self, g: usize) -> Option<crate::engine::ThreadIndex> {
         let group = self.data.groups.get(g)?;
-        Some(crate::engine::threads(
-            &group.messages,
-            crate::engine::ChatScope::Group,
-        ))
+        Some(crate::engine::threads(&group.messages))
     }
 
     pub fn reply_group_in_thread(&mut self, g: usize, m: usize, text: &str) -> Result<(), String> {
@@ -986,8 +983,11 @@ impl Engine {
         if group.left {
             return Err("you are not in this group any more".into());
         }
-        let index = crate::engine::threads(&group.messages, crate::engine::ChatScope::Group);
-        let root = index.root(m).ok_or("no thread here")?;
+        let index = crate::engine::threads(&group.messages);
+        let root = *index
+            .rows(m, &group.messages)
+            .first()
+            .ok_or("no thread here")?;
         let root_msg = group.messages.get(root).ok_or("no thread here")?;
         let id = root_msg.id.ok_or("no thread here")?;
         let target = Ref {
