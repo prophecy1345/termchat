@@ -1,0 +1,1 @@
+Downloads, stars and emoji pack requests act on the message you tapped, and cancelling a message for later never cancels another.

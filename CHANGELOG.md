@@ -3,6 +3,14 @@
 Shown inside termchat.app: Ctrl+P, n in the terminal, Settings → What's new in
 the desktop app.
 
+## 0.59.6
+
+- Android: downloading a document, starring a note and asking for an
+  emoji pack act on the message you tapped even if an older one just
+  disappeared; cancelling a message for later never cancels another.
+- Desktop: Edit in the thread panel puts the text in the thread's own
+  field; Esc or a click on "Editing" cancels.
+
 ## 0.59.5
 
 - In a group, a quote and a thread stay with the message they answered:
