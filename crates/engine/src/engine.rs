@@ -2874,7 +2874,9 @@ impl Engine {
             // run at most a day ahead of ours. No unread, no alert: the bar
             // and the line wait for whoever opens the chat.
             Body::Pin { target, author, at } => {
-                if author.is_some() || at.saturating_sub(now()) > PIN_CLOCK_AHEAD {
+                let c = &self.data.contacts[i];
+                if c.notes || c.ai || author.is_some() || at.saturating_sub(now()) > PIN_CLOCK_AHEAD
+                {
                     return self.persist();
                 }
                 let own = self.me_for(&self.data.contacts[i]);
@@ -4789,12 +4791,14 @@ mod tests {
                 ..
             })
         ));
+        let pin_at = pin.at;
         e.unpin(i).unwrap();
         let pin = e.data.contacts[i].pin.unwrap();
         assert_eq!(pin.target, None);
+        assert!(pin.at > pin_at, "the unpin orders after the pin");
         assert!(matches!(
             e.data.contacts[i].outbox.last(),
-            Some(Body::Pin { target: None, at, .. }) if *at > pin.at || *at >= pin.at
+            Some(Body::Pin { target: None, at, .. }) if *at == pin.at
         ));
         assert!(e.unpin(i).is_err(), "nothing pinned any more");
         let _ = std::fs::remove_dir_all(&dir);
