@@ -3,6 +3,14 @@
 Shown inside termchat.app: Ctrl+P, n in the terminal, Settings → What's new in
 the desktop app.
 
+## 0.59.1
+
+- Threads are now for groups only, and they keep the group's chat clean:
+  answers to a message move into its thread, and the chat shows only
+  "N replies" under the message. **Answer** in a group opens the thread.
+  Direct chats have no threads again: answers stay in the chat with their
+  quote. Members on older versions still see every answer in the chat.
+
 ## 0.59.0
 
 - Threads: a message with answers shows "N replies" and the time of the
