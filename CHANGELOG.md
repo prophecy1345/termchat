@@ -3,6 +3,18 @@
 Shown inside termchat.app: Ctrl+P, n in the terminal, Settings → What's new in
 the desktop app.
 
+## 0.59.2
+
+- A thread has a field of its own: what you type there no longer shows
+  up in the group's field, and the group's text no longer in the thread.
+  In the terminal, Esc out of a thread used to leave its text where Enter
+  sent it to the whole group.
+- Desktop: the thread panel has its own formatting buttons and emoji,
+  its field and SEND sit at the bottom, and opening a thread puts the
+  cursor there.
+- Android: formatting buttons and emoji in a thread, and answers there no
+  longer repeat the first message as a quote.
+
 ## 0.59.1
 
 - Threads are now for groups only, and they keep the group's chat clean:
