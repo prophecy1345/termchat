@@ -330,6 +330,10 @@ pub struct Main {
     pub note_filter: NoteFilter,
     pub compose: Compose,
     pub thread: Option<MsgKey>,
+    /// The group's own text while a thread is open: the two fields stay apart.
+    group_input: Option<Input>,
+    /// What was typed in the last closed thread, for when it opens again.
+    thread_draft: Option<(MsgKey, Input)>,
     pub threads: Option<ThreadIndex>,
     pub idle: Idle,
     path: PathBuf,
@@ -776,6 +780,8 @@ impl Main {
             note_filter: NoteFilter::All,
             compose: Compose::New,
             thread: None,
+            group_input: None,
+            thread_draft: None,
             threads: None,
             idle: Idle::default(),
             path: path.to_owned(),
@@ -805,7 +811,10 @@ impl Main {
         if matches!(self.compose, Compose::Thread(_)) {
             self.compose = Compose::New;
         }
-        self.thread = None;
+        if let Some(key) = self.thread.take() {
+            let group = self.group_input.take().unwrap_or_default();
+            self.thread_draft = Some((key, std::mem::replace(&mut self.input, group)));
+        }
     }
 
     /// Group threads (W2); a direct chat keeps plain answers.
@@ -842,6 +851,16 @@ impl Main {
             return;
         };
         let key = MsgKey::of(msg);
+        if self.thread.is_none() {
+            self.group_input = Some(std::mem::take(&mut self.input));
+        }
+        self.input = match self.thread_draft.take() {
+            Some((k, typed)) if k == key => typed,
+            other => {
+                self.thread_draft = other;
+                Input::default()
+            }
+        };
         self.thread = Some(key);
         self.compose = Compose::Thread(key);
         self.picked = None;
@@ -969,9 +988,10 @@ impl Main {
     /// Text being typed becomes the open chat's draft; an edit of a sent
     /// message does not.
     fn stash_draft(&mut self) {
-        let text = match self.compose {
-            Compose::Edit(_) => String::new(),
-            _ => self.input.to_string(),
+        let text = match (&self.group_input, self.compose) {
+            (Some(group), _) => group.to_string(),
+            (None, Compose::Edit(_)) => String::new(),
+            (None, _) => self.input.to_string(),
         };
         if let Some(draft) = self.draft_slot() {
             *draft = text;
@@ -1459,8 +1479,8 @@ impl Main {
         self.scroll = 0;
         self.picked = None;
         self.marked.clear();
+        self.close_thread();
         self.compose = Compose::New;
-        self.thread = None;
         match i.checked_sub(n) {
             Some(g) => self.engine.data.groups[g].unread = 0,
             None => self.engine.data.contacts[i].unread = 0,
@@ -3421,7 +3441,17 @@ mod tests {
         );
         assert!(main.thread.is_none());
         assert!(matches!(main.compose, Compose::New));
-        assert_eq!(&*main.input, "half typed");
+        assert_eq!(
+            &*main.input, "",
+            "the thread's text stays out of the group's field"
+        );
+        main.picked = Some(0);
+        main.on_key(
+            KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+            false,
+            &mut Settings::default(),
+        );
+        assert_eq!(&*main.input, "half typed", "and comes back with the thread");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
