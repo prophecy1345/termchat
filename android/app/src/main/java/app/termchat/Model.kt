@@ -280,10 +280,17 @@ class Model(private val context: Context) : Listener {
         if (account != null) context.getSystemService(android.app.NotificationManager::class.java).cancel(ID_MESSAGE)
     }
 
+    /** A half-typed thread answer is message text: it goes with the keys. */
+    private fun dropThreadDraft() {
+        threadDraft = ""
+        threadDraftKey = ""
+    }
+
     /** Saves and drops every key and message from memory. */
     fun lock() {
         account?.destroy()
         account = null
+        dropThreadDraft()
         screen = Screen.Start
         notice = null
         leaving = false
@@ -315,6 +322,7 @@ class Model(private val context: Context) : Listener {
         eraseBackups()
         account?.destroy()
         account = null
+        dropThreadDraft()
         leaving = false
         wipeAnyway = null
         wipedNote = note
