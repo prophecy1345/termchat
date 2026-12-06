@@ -3,6 +3,13 @@
 Shown inside termchat.app: Ctrl+P, n in the terminal, Settings → What's new in
 the desktop app.
 
+## 0.58.2
+
+- Four built-in emoji are redrawn so you can tell what they are: thinking,
+  clap, broken heart and party.
+- Desktop: scroll bars no longer cover messages or the emoji picker; they
+  have their own column.
+
 ## 0.58.1
 
 - Android: emoji in messages are drawn again, the picker closes after you
