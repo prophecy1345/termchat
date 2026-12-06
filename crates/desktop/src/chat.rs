@@ -209,6 +209,11 @@ pub struct Chat {
     /// ADR-061: the emoji picker floating over its button: the search
     /// text and the tab (0 built-in, then one per pack).
     emoji: Option<(String, usize)>,
+    /// The picker was opened from the thread panel: its pick goes there.
+    emoji_thread: bool,
+    /// The thread panel's own field, kept for the thread it was typed in.
+    thread_input: String,
+    thread_input_of: Option<MsgKey>,
     /// Folded list sections: archived, contacts, groups.
     folded: [bool; 3],
     focus_search: bool,
@@ -283,6 +288,9 @@ impl Chat {
             linking: false,
             search: None,
             emoji: None,
+            emoji_thread: false,
+            thread_input: String::new(),
+            thread_input_of: None,
             focus_search: false,
             folded: [false; 3],
             notify: false,
@@ -1141,11 +1149,52 @@ impl Chat {
             });
         });
         ui.separator();
-        let height = (ui.available_height() - 110.0).max(80.0);
+        if self.thread_input_of != Some(key) {
+            self.thread_input.clear();
+            self.thread_input_of = Some(key);
+        }
+        // The composer at the very bottom, SEND on the right as in the chat.
+        let mut send = false;
+        egui::Panel::bottom("thread-composer")
+            .frame(egui::Frame::NONE.inner_margin(egui::Margin {
+                top: 6,
+                ..Default::default()
+            }))
+            .show(ui, |ui| {
+                // Its own formatting and emoji: they act on this field only.
+                let id = thread_field_id();
+                let (format, emoji) = markdown::toolbar(ui, p);
+                let ctrl_j = ui.memory(|m| m.has_focus(id))
+                    && ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::J));
+                if emoji.clicked() || ctrl_j {
+                    self.toggle_emoji(true);
+                }
+                self.emoji_picker(ui.ctx(), p, emoji.rect, true);
+                if let Some(icon) = format {
+                    let mut state = egui::TextEdit::load_state(ui.ctx(), id).unwrap_or_default();
+                    let cursor =
+                        markdown::insert(&mut self.thread_input, state.cursor.char_range(), icon);
+                    state
+                        .cursor
+                        .set_char_range(Some(egui::text::CCursorRange::one(cursor)));
+                    state.store(ui.ctx(), id);
+                    ui.memory_mut(|m| m.request_focus(id));
+                }
+                ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
+                    send = crate::synth::button(ui, p, "SEND", egui::vec2(64.0, 28.0)).clicked();
+                    ui.add(
+                        egui::TextEdit::multiline(&mut self.thread_input)
+                            .id(id)
+                            .desired_width(ui.available_width())
+                            .desired_rows(2)
+                            .hint_text("Reply in thread")
+                            .font(egui::TextStyle::Monospace),
+                    );
+                });
+            });
         egui::ScrollArea::vertical()
             .auto_shrink(false)
             .stick_to_bottom(true)
-            .max_height(height)
             .show(ui, |ui| {
                 let msgs = self.msgs(at);
                 let group = self.open_group().map(|g| &self.engine.data.groups[g]);
@@ -1198,40 +1247,32 @@ impl Chat {
                     });
                 }
             });
-        ui.separator();
-        ui.add(
-            egui::TextEdit::multiline(&mut self.input)
-                .id_salt("thread-composer")
-                .desired_width(f32::INFINITY)
-                .desired_rows(2)
-                .hint_text("Reply in thread")
-                .font(egui::TextStyle::Monospace),
-        );
-        let send = ui.button("Send").clicked();
         if close {
             self.thread = None;
             return;
         }
-        if !send || self.input.trim().is_empty() {
+        if !send || self.thread_input.trim().is_empty() {
             return;
         }
         self.threads_dirty = true;
-        let text = std::mem::take(&mut self.input);
+        let text = std::mem::take(&mut self.thread_input);
         let done = match key.row(self.msgs(at)) {
             Some(row) => self.engine.reply_group_in_thread(g, row, &text),
             None => Err("the thread is gone".into()),
         };
-        match done {
-            Ok(()) => {
-                if let Some(draft) = self.draft_slot() {
-                    draft.clear();
-                }
-            }
-            Err(e) => {
-                self.input = text;
-                self.status = e;
-            }
+        if let Err(e) = done {
+            self.thread_input = text;
+            self.status = e;
         }
+    }
+
+    /// Open the emoji picker for the chat's field or the thread's, or close it.
+    fn toggle_emoji(&mut self, thread: bool) {
+        self.emoji = match self.emoji {
+            Some(_) if self.emoji_thread == thread => None,
+            _ => Some((String::new(), 0)),
+        };
+        self.emoji_thread = thread;
     }
 
     fn act(&mut self, at: Open, act: Act) {
@@ -1691,9 +1732,12 @@ impl Chat {
     /// ADR-061: the picker floats above its button and leaves the chat
     /// usable. A pick inserts and keeps it open; Esc, the button or a click
     /// elsewhere closes it.
-    fn emoji_picker(&mut self, ctx: &egui::Context, p: &Pal, anchor: egui::Rect) {
+    fn emoji_picker(&mut self, ctx: &egui::Context, p: &Pal, anchor: egui::Rect, thread: bool) {
         const CELL: f32 = 34.0;
         const GAP: f32 = 4.0;
+        if self.emoji_thread != thread {
+            return;
+        }
         let Some((mut query, mut tab)) = self.emoji.take() else {
             return;
         };
@@ -1815,8 +1859,13 @@ impl Chat {
             keep = false;
         }
         if let Some(reference) = chosen {
-            self.input.push_str(&reference);
-            self.focus_input = true;
+            if thread {
+                self.thread_input.push_str(&reference);
+                ctx.memory_mut(|m| m.request_focus(thread_field_id()));
+            } else {
+                self.input.push_str(&reference);
+                self.focus_input = true;
+            }
         }
         if keep {
             self.emoji = Some((query, tab));
@@ -1902,12 +1951,9 @@ impl Chat {
         let (format, emoji) = markdown::toolbar(ui, p);
         let ctrl_j = ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::J));
         if emoji.clicked() || ctrl_j {
-            self.emoji = match self.emoji {
-                Some(_) => None,
-                None => Some((String::new(), 0)),
-            };
+            self.toggle_emoji(false);
         }
-        self.emoji_picker(ui.ctx(), p, emoji.rect);
+        self.emoji_picker(ui.ctx(), p, emoji.rect, false);
         if let Some(icon) = format {
             let mut state = egui::TextEdit::load_state(ui.ctx(), id).unwrap_or_default();
             let selection = if self.focus_input {
@@ -2346,6 +2392,11 @@ fn my_group_reaction(g: &Group, m: &Msg, me: Key) -> Option<u8> {
 }
 
 /// The history; what a click on a message asks for.
+/// The thread panel's field; one panel is open at a time.
+fn thread_field_id() -> egui::Id {
+    egui::Id::unique("thread-composer")
+}
+
 fn messages(ui: &mut egui::Ui, p: &Pal, v: View) -> Option<Act> {
     let width = ui.available_width();
     let mut act = None;
