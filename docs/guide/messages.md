@@ -56,17 +56,19 @@ A contact on 0.8 or older cannot read these. Until their app says it can, yours 
 
 ## Threads
 
-A message with answers can grow into a thread: a flat list of everything said to it, opened on top of the chat. Threads are only a way of looking at the chat. Nothing extra goes on the wire: a thread reply is an ordinary answer pointing at the thread's first message, so contacts on older versions read it as a plain answer. The main history keeps every message in its place; nothing is hidden or moved.
+In a group, answers live in threads, so the group's chat stays readable. Under a message with answers the group shows "N replies" with the time of the last one; the answers themselves are in the thread, not in the chat. A direct chat has no threads: answers there stay in the chat with their quote, as before.
 
-Under a message with answers the chat shows "N replies" with the time of the last one — a count of all of them, not of unread ones. Open the thread with a click or a tap on it, or:
+Answer a message in a group and its thread opens, with its own field at the bottom:
 
-- **Terminal:** pick the message with **Shift+↑** or **Ctrl+N** and press **t**. The thread takes the whole window; **Esc** closes it.
-- **Desktop:** **Open thread** in the right-click menu, or the replies line itself. The thread opens as a panel on the right; its **Close**, or **Open thread** again on the same message, closes it.
-- **Android:** the replies line opens the thread as a screen of its own; back leaves it.
+- **Terminal:** pick the message with **Shift+↑** or **Ctrl+N** and press **Enter**. The thread takes the whole window; **Esc** closes it.
+- **Desktop:** **Answer** in the right-click menu, a double-click, or the replies line. The thread opens as a panel on the right; its **Close**, or **Open thread** again, closes it.
+- **Android:** **Answer** in the long-press menu, or a tap on the replies line, opens the thread as a screen of its own; back leaves it.
 
-The thread shows its first message on top, then every answer by time, oldest first, and its own field at the bottom. What you send there answers the first message, not the newest one — so the thread stays flat even when you answer someone's answer. Closing the thread keeps what you typed.
+The thread shows its first message on top, then every answer by time, oldest first. What you send there answers the first message, so the thread stays flat even when you answer someone's answer. Closing the thread keeps what you typed. The count is of all answers, not unread ones. A search in the group finds answers inside threads too.
 
-If the first message is deleted, the thread stays readable and can still be answered. If it disappeared on its timer or the history was cleared, the thread is gone with it; what is left is ordinary answers in the chat. Notes and the AI chats have no threads.
+Nothing extra goes on the wire: a thread answer is an ordinary answer. Members on 0.58 or older see every answer in the chat with its quote, as before.
+
+If the first message is deleted, the thread stays readable and can still be answered. If it disappeared on its timer, the thread comes apart: the answers to it show up in the chat again. A document is answered in the chat, not in a thread.
 
 ## Emoji
 
