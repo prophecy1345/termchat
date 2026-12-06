@@ -20,7 +20,7 @@ type Item = [title: string, text: string, link?: [label: string, href: string]];
 
 const en = {
   lang: "en",
-  title: "termchat.app: encrypted messenger without a phone number, for terminal, desktop and Android",
+  title: "termchat.app: encrypted messenger without a phone number",
   description:
     "A free, open-source end-to-end encrypted messenger for text and documents: in the terminal, as a desktop app and on Android. No phone number, no accounts, Tor built in, run your own relay.",
   other: { href: "/ru/", label: "RU" },
@@ -186,7 +186,7 @@ const en = {
 
 const ru: typeof en = {
   lang: "ru",
-  title: "termchat.app: зашифрованный мессенджер без номера телефона для терминала, компьютера и Android",
+  title: "termchat.app: зашифрованный мессенджер без номера телефона",
   description:
     "Бесплатный мессенджер с открытым кодом и сквозным шифрованием для текста и документов: в терминале, в приложении для компьютера и на Android. Без номера телефона и аккаунтов, Tor встроен, свой relay по желанию.",
   other: { href: "/", label: "EN" },
