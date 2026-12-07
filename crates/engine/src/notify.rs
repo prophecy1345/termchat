@@ -163,7 +163,7 @@ fn custom_command(path: &Path, os: SoundOs) -> Command {
                 "-NoProfile",
                 "-NonInteractive",
                 "-Command",
-                "$ErrorActionPreference = 'Stop'; Add-Type -AssemblyName System.Media; (New-Object -TypeName System.Media.SoundPlayer -ArgumentList $env:TERMCHAT_SOUND).PlaySync()",
+                "$ErrorActionPreference = 'Stop'; (New-Object -TypeName System.Media.SoundPlayer -ArgumentList $env:TERMCHAT_SOUND).PlaySync()",
             ]);
             command.env("TERMCHAT_SOUND", path);
             command
