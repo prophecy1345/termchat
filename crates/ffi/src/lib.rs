@@ -157,6 +157,16 @@ impl From<AiPreset> for EngineAiPreset {
     }
 }
 
+/// ADR-065: one display-ready moderation row, newest first.
+#[derive(uniffi::Record)]
+pub struct ModLogRow {
+    pub at: u64,
+    pub actor: String,
+    pub action: String,
+    pub subject: Option<String>,
+    pub uncertain: bool,
+}
+
 #[derive(uniffi::Record)]
 pub struct AiSettingsView {
     pub index: u32,
@@ -1930,6 +1940,22 @@ impl Account {
     pub fn group_pinned(&self, group: u32) -> Result<Option<PinView>> {
         self.with_group(group, |e, g| {
             pin_view(&e.data.groups[g].messages, e.data.groups[g].pin)
+        })
+    }
+
+    /// ADR-065: the group's local moderation log, newest first.
+    pub fn group_modlog(&self, group: u32) -> Result<Vec<ModLogRow>> {
+        self.with_group(group, |e, g| {
+            e.group_modlog(g)
+                .into_iter()
+                .map(|row| ModLogRow {
+                    at: row.at,
+                    actor: row.actor,
+                    action: row.action,
+                    subject: row.subject,
+                    uncertain: row.uncertain,
+                })
+                .collect()
         })
     }
 
