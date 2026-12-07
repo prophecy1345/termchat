@@ -3,6 +3,14 @@
 Shown inside termchat.app: Ctrl+P, n in the terminal, Settings → What's new in
 the desktop app.
 
+## Unreleased
+
+- Groups: the main admin can make ordinary members moderators. Moderators
+  and admins can remove ordinary members' text messages for everyone and
+  mute ordinary members for 1 hour, 1 day or 7 days; removals name the
+  moderator, and the muted member's input shows the local end time. The
+  timeout is cooperative, not a cryptographic ban.
+
 ## 0.62.1
 
 - Fixes from the code audit of 2026-12-07: a wipe finds every registered

@@ -157,7 +157,7 @@ that shows when someone was active, for as long as Prometheus keeps it.
   moves the group; if the main admin's device is lost, the group then stops
   for good. Only the main admin or whoever invited a member can drop that
   member's devices, and a main admin's token comes only from the main admin
-  before them (ADR-042, amendment 4). The main admin also picks the group's pinned message (ADR-064): every member checks the writer against the admin list in force, but a dishonest admin can date a pin up to a day ahead, holding it against pins other devices write meanwhile. Every device keeps a bounded local record of the moderation actions it verified in a group; the record is never sent and follows the erasure rules of ADR-065.
+  before them (ADR-042, amendment 4). The main admin also picks the group's pinned message (ADR-064): every member checks the writer against the admin list in force, but a dishonest admin can date a pin up to a day ahead, holding it against pins other devices write meanwhile. A moderation timeout is cooperative rather than cryptographic: honest clients stop offering input and hide what the muted member writes during it, but a modified client can still write. Every device keeps a bounded local record of the moderation actions it verified in a group; the record is never sent and follows the erasure rules of ADR-065.
 - **Several devices** (ADR-028). Every device has keys of its own and reads
   everything sent to you, so each one is a way in: a stolen unlocked laptop
   reads like your phone would. Remove a lost device from the main one; it then
