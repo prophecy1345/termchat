@@ -3,6 +3,14 @@
 Shown inside termchat.app: Ctrl+P, n in the terminal, Settings → What's new in
 the desktop app.
 
+## Unreleased
+
+- Desktop and terminal: a custom notification sound file can be chosen
+  in Settings; Default sound returns to the system sound and Play checks
+  the choice. Only the file name is shown; the path is not part of a backup.
+- Android: Notification sound in Settings opens the system sound choice
+  for the messages channel.
+
 ## 0.60.1
 
 - Desktop and Android: the pinned message's menu offers Unpin instead

@@ -51,7 +51,7 @@ English version: [desktop.md](desktop.md).
 **Settings** под списком контактов:
 
 - **Appearance:** тема (как в терминале и на Android), **Show formatting** и **Keep running in the tray when the window is closed**.
-- **Notifications:** системный звук и уведомление о новых сообщениях, отметки о доставке и прочтении.
+- **Notifications:** звук и системное уведомление о новых сообщениях, отметки о доставке и прочтении. **Choose sound** выбирает свой звуковой файл, **Default sound** возвращает системный звук, **Play** проверяет выбор. Приложение показывает только имя файла. Оно хранит путь, а не копию файла, и путь не входит в резервную копию. Форматы: macOS `.aiff`, `.aif`, `.wav`, `.mp3`, `.m4a`; Linux `.wav`, `.ogg`, `.oga`, `.flac`, иногда `.mp3` (лучше первые четыре: поддержка MP3 зависит от системной libsndfile); Windows — только локальный `.wav` на диске вроде `C:\`, никогда сетевой путь. Размер файла — до 1 МиБ.
 - **Contacts and devices:** **One connection for all contacts** и **Connect the open chat at once** (см. [Tor и мосты](tor.ru.md)); **Devices** — список ваших устройств, **Link to my main device** — на новом устройстве (см. [Устройства](devices.ru.md)).
 - **AI:** необязательный локальный AI-псевдоконтакт, описанный в разделе [AI-контакт](ai.ru.md).
 - **Security:** **Lock after** 1, 5, 15 или 30 минут, **Back up your identity**, **Change password**, **Set a duress password**, **Turn Tor on/off**, **Tor bridges**, **What's new in this version** и **Wipe everything** (см. [Копии, блокировка, стирание](safety.ru.md)). Точка на вкладке значит, что резервной копии ещё нет.

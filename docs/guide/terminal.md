@@ -97,3 +97,7 @@ A new member does not see what was said before they joined.
 ## Mouse
 
 Click a contact to open it; right-click it for everything you can do with it. Drag the edge of the contact list to resize it. While the mouse is on, the terminal's own text selection needs **Shift** held while dragging (Option in some macOS terminals); or turn the mouse off in settings.
+
+## Notification sound
+
+In settings, **Notifications**, **Choose sound** asks for the absolute path of your own sound file; the app shows only its name. **Default sound** returns to the system sound, and **Play** checks the choice. The app stores the path, not a copy of the file, and the path is not part of a backup. Formats: macOS `.aiff`, `.aif`, `.wav`, `.mp3`, `.m4a`; Linux `.wav`, `.ogg`, `.oga`, `.flac` and sometimes `.mp3` (prefer the first four; MP3 support depends on the system's libsndfile); Windows only a local `.wav` on a drive such as `C:\`, never a network path. The file can be at most 1 MiB.

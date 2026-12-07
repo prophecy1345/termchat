@@ -51,7 +51,7 @@ A new member does not see what was said before they joined. Documents go to the 
 **Settings** under the contact list, in five tabs:
 
 - **Appearance:** the theme (the same as in the terminal and on Android), **Show formatting**, and **Keep running in the tray when the window is closed**.
-- **Notifications:** the system sound and notification for new messages, delivery and read receipts.
+- **Notifications:** the sound and system notification for new messages, delivery and read receipts. **Choose sound** picks your own sound file, **Default sound** returns to the system sound, and **Play** checks the choice. The app shows only the file name. It stores the path, not a copy of the file, and the path is not part of a backup. Formats: macOS `.aiff`, `.aif`, `.wav`, `.mp3`, `.m4a`; Linux `.wav`, `.ogg`, `.oga`, `.flac` and sometimes `.mp3` (prefer the first four; MP3 support depends on the system's libsndfile); Windows only a local `.wav` on a drive such as `C:\`, never a network path. The file can be at most 1 MiB.
 - **Contacts and devices:** **One connection for all contacts** and **Connect the open chat at once** (see [Tor and bridges](tor.md)); **Devices** lists your devices, **Link to my main device** on a new one (see [Devices](devices.md)).
 - **AI:** the optional local AI pseudo-contact, described in [AI contact](ai.md).
 - **Security:** **Lock after** 1, 5, 15 or 30 minutes, **Back up your identity**, **Change password**, **Set a duress password**, **Turn Tor on/off**, **Tor bridges**, **What's new in this version**, and **Wipe everything** (see [Backups, locking, wiping](safety.md)). A dot on the tab means there is no backup yet.

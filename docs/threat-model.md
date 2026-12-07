@@ -236,7 +236,9 @@ that shows when someone was active, for as long as Prometheus keeps it.
   before. The code is open, so an adversary knows about the feature. Destroying
   data after a seizure can be a crime and can increase the pressure.
 - **Interface traces outside encryption (ADR-008).** The settings file (theme,
-  sound, mouse) is plain and says only that termchat.app is installed; it is wiped
+  sound, mouse) is plain and says that termchat.app is installed; when a custom
+  notification sound is chosen, it also contains that file's path, which may
+  include the operating-system user name. The path is not in backups and is wiped
   with the data. The window title shows only the unread count. The system
   notification is off by default and always carries one fixed text, because the
   operating system keeps a notification history outside termchat. The card in
@@ -285,6 +287,12 @@ that shows when someone was active, for as long as Prometheus keeps it.
   a received file, but the program that later opens it may have holes, and
   the file may be harmful. A saved file lives outside the encrypted state, so
   a wipe or the duress password does not erase it.
+- **A custom notification sound** (ADR-008, amendment 1). termchat treats the
+  file as opaque bytes and never decodes it; the external OS player and its
+  system libraries decode it in their own process. A malformed file can attack
+  that player or decoder, not termchat's process directly; the process boundary
+  is the only isolation promised. A contact cannot choose or change the file
+  through termchat, but an accepted contact can trigger playback with a message.
 - **What a report contains.** The reporter chooses the text it sends (ADR-006);
   the relay cannot prove the reported key wrote it. Operators should treat a
   report as a claim.
