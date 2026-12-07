@@ -3,6 +3,13 @@
 Shown inside termchat.app: Ctrl+P, n in the terminal, Settings → What's new in
 the desktop app.
 
+## Unreleased
+
+- Groups: a local Moderation log in the terminal, desktop and Android apps
+  shows verified member, admin and pin actions, newest first. It is never
+  sent or included in backups, starts when this device joins, and follows
+  Clear history, leaving and rejoining.
+
 ## 0.61.0
 
 - Desktop and terminal: a custom notification sound file can be chosen
