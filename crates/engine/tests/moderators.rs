@@ -195,7 +195,7 @@ async fn a_non_moderator_cannot_remove_or_mute_and_admins_are_safe() {
     let alice = e[ALICE].me();
     assert!(!e[CAROL].can_mute_member(0, &alice));
     assert_eq!(
-        e[CAROL].mute_member(0, &alice, 3600),
+        e[CAROL].mute_member(0, &alice, termchat_proto::MUTE_HOUR),
         Err("not allowed".into())
     );
 }
@@ -211,7 +211,9 @@ async fn a_mute_hides_new_content_and_unmute_lets_it_through() {
     })
     .await;
 
-    e[CAROL].mute_member(0, &bob, 3600).unwrap();
+    e[CAROL]
+        .mute_member(0, &bob, termchat_proto::MUTE_HOUR)
+        .unwrap();
     pump(&mut e, |e| {
         e.iter().all(|x| {
             x.data.groups[0]

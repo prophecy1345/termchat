@@ -3745,10 +3745,8 @@ impl Engine {
         if list_no != group.current_admin_no()
             || !Self::can_moderate(group, &sender, &member)
             || !group.members().iter().any(|m| m.ed25519 == member)
-            || at > clock_now.saturating_add(300)
-            || until.is_some_and(|end| {
-                end < at || ![3600, 86_400, 604_800].contains(&end.saturating_sub(at))
-            })
+            || at > clock_now.saturating_add(crate::engine::PIN_CLOCK_AHEAD)
+            || proto::check_mute_time(at, until).is_err()
         {
             return;
         }
@@ -3882,7 +3880,7 @@ impl Engine {
     /// ADR-042, amendment 5: queue a mute of exactly one hour, one day or
     /// seven days, applied locally as the sender's own write.
     pub fn mute_member(&mut self, g: usize, who: &Ed25519Key, seconds: u64) -> Result<(), String> {
-        if ![3600, 86_400, 604_800].contains(&seconds) {
+        if ![proto::MUTE_HOUR, proto::MUTE_DAY, proto::MUTE_WEEK].contains(&seconds) {
             return Err("choose 1 hour, 1 day or 7 days".into());
         }
         if !self.can_mute_member(g, who) {
@@ -5350,6 +5348,40 @@ mod tests {
             ]
         );
     }
+    /// ADR-042, amendment 5: clock skew uses the same 24-hour bound as a
+    /// pin; only farther future writes are dropped.
+    #[tokio::test]
+    async fn a_mute_write_is_accepted_within_the_pin_clock_bound() {
+        let (mut e, dir) = offline_engine("mute-clock");
+        let g = e.create_group("ops").unwrap();
+        let me = e.me();
+        let moderator = [9; 32];
+        let member = |key: Ed25519Key, byte: u8| RosterMember {
+            ed25519: key,
+            curve25519: [byte; 32],
+            nickname: byte.to_string(),
+            reader: [byte; 16],
+        };
+        let near = [7; 32];
+        let far = [6; 32];
+        e.data.groups[g].roster.as_mut().unwrap().members = vec![
+            member(me, 1),
+            member(moderator, 9),
+            member(near, 7),
+            member(far, 6),
+        ];
+        e.make_moderator(g, &moderator).unwrap();
+        let list_no = e.data.groups[g].current_admin_no();
+        let base = now();
+        let at = base + crate::engine::PIN_CLOCK_AHEAD;
+        e.hear_mod_mute(g, me, near, list_no, at, Some(at + proto::MUTE_HOUR));
+        assert!(e.data.groups[g].mute_of(&near).is_some());
+        let at = base + crate::engine::PIN_CLOCK_AHEAD + 1;
+        e.hear_mod_mute(g, me, far, list_no, at, Some(at + proto::MUTE_HOUR));
+        assert!(e.data.groups[g].mute_of(&far).is_none());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     /// ADR-042, amendment 5: because the companion names one exact admin
     /// list, the main admin reissues even an unchanged moderator set on each
     /// fresh list. Otherwise eight bounded chain entries would hide it.
