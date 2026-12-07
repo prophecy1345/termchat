@@ -2313,6 +2313,14 @@ pub fn wipe(path: &Path) -> io::Result<()> {
         let Some((id, p)) = line.split_once(' ') else {
             continue;
         };
+        let p = match p.strip_prefix(B64_PATH) {
+            Some(enc) => match B64.decode(enc).ok().and_then(|b| String::from_utf8(b).ok()) {
+                Some(p) => p,
+                None => continue,
+            },
+            None => p.to_owned(), // before 0.62.1: the path as is
+        };
+        let p = p.as_str();
         // Only the file we wrote: a planted line must not erase anything else.
         // A read-only or missing stick must not stop the wipe either.
         if fs::read(p)
@@ -2396,13 +2404,18 @@ fn backups(state: &Path) -> PathBuf {
     state.with_file_name("backups")
 }
 
+/// Marks an encoded path; a canonical path never starts with it.
+const B64_PATH: &str = "b64:";
+
 /// Notes `backup` (a file with `bytes`) in the list `wipe` reads.
 pub fn remember_backup(state: &Path, backup: &Path, bytes: &[u8]) -> io::Result<()> {
     let Some(id) = file_id(bytes) else {
         return Ok(());
     };
     let backup = fs::canonicalize(backup)?;
-    let line = format!("{} {}\n", B64.encode(id), backup.display());
+    // Encoded: a newline in the name must not split the line (audit 2026-12-07, finding 1).
+    let path = B64.encode(backup.to_string_lossy().as_bytes());
+    let line = format!("{} {B64_PATH}{path}\n", B64.encode(id));
     let mut list = fs::read_to_string(backups(state)).unwrap_or_default();
     if !list.contains(&line) {
         list.push_str(&line);
@@ -3067,12 +3080,22 @@ mod tests {
         write_atomic(&tor_dir(&path).join("state").join("guards"), b"[]").unwrap();
         // A known backup goes; one replaced by another file at its path stays.
         let header = |b: u8| vec![b; 200];
-        let (ours, theirs) = (dir.join("ours"), dir.join("theirs"));
+        let (ours, theirs) = (dir.join("ours\nline"), dir.join("theirs"));
         for (p, b) in [(&ours, 1), (&theirs, 2)] {
             write_atomic(p, &header(b)).unwrap();
             remember_backup(&path, p, &header(b)).unwrap();
         }
         write_atomic(&theirs, &header(3)).unwrap();
+        // A list line from before 0.62.1 (plain path) is still read.
+        let old = dir.join("old");
+        write_atomic(&old, &header(4)).unwrap();
+        let mut list = fs::read_to_string(backups(&path)).unwrap();
+        list.push_str(&format!(
+            "{} {}\n",
+            B64.encode(file_id(&header(4)).unwrap()),
+            fs::canonicalize(&old).unwrap().display()
+        ));
+        write_atomic(&backups(&path), list.as_bytes()).unwrap();
         // A crash between write and rename leaves a temp file; it goes too.
         fs::write(tmp_of(&path, 7), b"secret").unwrap();
         // A link planted under such a name goes, its target stays whole.
@@ -3084,7 +3107,7 @@ mod tests {
             victim
         };
         wipe(&path).unwrap();
-        assert!(!ours.exists() && theirs.exists() && !backups(&path).exists());
+        assert!(!ours.exists() && !old.exists() && theirs.exists() && !backups(&path).exists());
         fs::remove_file(&theirs).unwrap();
         assert!(!path.exists() && tmps_of(&path).is_empty());
         #[cfg(unix)]
