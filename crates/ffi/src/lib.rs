@@ -461,6 +461,10 @@ pub struct MessageView {
     pub remindable: bool,
     pub edited: bool,
     pub deleted: bool,
+    /// In a group: who removed it through moderation, cleaned for display.
+    pub removed_by: Option<String>,
+    /// In a group: the local user may remove it through moderation.
+    pub moderator_removable: bool,
     /// The source of the reply preview, or a note that the message is gone.
     pub quote: Option<String>,
     pub quote_markdown: bool,
@@ -539,6 +543,8 @@ pub struct GroupView {
     pub admin: bool,
     /// We are the main admin: we remove, name, set the timer, make admins.
     pub main_admin: bool,
+    /// We are a moderator (ADR-042, amendment 5).
+    pub moderator: bool,
     /// What leaving says: who runs the group after us (ADR-042).
     pub leave_note: String,
     /// We left or were removed: read-only.
@@ -550,6 +556,8 @@ pub struct GroupView {
     pub mute: String,
     /// As for a chat: the local icon's name, `None` for the letter.
     pub icon: Option<String>,
+    /// Our own moderation timeout ends then (ADR-042, amendment 5).
+    pub own_muted_until: Option<u64>,
     /// Its link has not reached the relay yet (ADR-038).
     pub connecting: bool,
 }
@@ -572,6 +580,10 @@ pub struct MemberView {
     pub admin: bool,
     /// The main admin.
     pub main_admin: bool,
+    /// A moderator (ADR-042, amendment 5).
+    pub moderator: bool,
+    /// Their active moderation timeout ends then.
+    pub muted_until: Option<u64>,
     pub me: bool,
 }
 
@@ -1172,6 +1184,8 @@ fn msg_view(
         remindable: !m.deleted && m.expires_at.is_none(),
         edited: m.edited,
         deleted: m.deleted,
+        removed_by: None,
+        moderator_removable: false,
         quote: m.reply_to.map(|_| {
             quoted.map_or_else(
                 || "message no longer here".into(),
@@ -1247,6 +1261,10 @@ fn group_msg_view(
         e.me(),
         threads,
     );
+    view.removed_by = m
+        .removed_by
+        .map(|key| engine::clean(x.name_of(&key).unwrap_or("someone")));
+    view.moderator_removable = e.can_mod_delete(g, row);
     view.poll = e.group_poll(g, row).map(|poll| PollView {
         author: hex(&m.author.unwrap_or_else(|| e.identity_key())),
         options: poll
@@ -1721,12 +1739,14 @@ impl Account {
                 unread: u32::try_from(x.unread).unwrap_or(u32::MAX),
                 admin: x.is_admin(),
                 main_admin: x.is_admin() && x.main_admin() == Some(e.me()),
+                moderator: x.moderator_keys().contains(&e.me()),
                 leave_note: x.leave_note(e.me()),
                 left: x.left,
                 expires_in: x.timer(),
                 last_at: x.messages.last().map_or(0, |m| m.at),
                 mute: engine::mute_label(x.muted_until),
                 icon: known_icon(x.icon.as_deref()),
+                own_muted_until: e.group_own_muted_until(g),
                 connecting: e.group_connecting(g),
             })
             .collect()
@@ -1764,6 +1784,8 @@ impl Account {
         self.with_group(group, |e, g| {
             let x = &e.data.groups[g];
             let admins = x.admin_keys();
+            let moderators = x.moderator_keys();
+            let at = engine::now();
             x.members()
                 .iter()
                 .map(|m| MemberView {
@@ -1771,6 +1793,11 @@ impl Account {
                     fingerprint: termchat_core::fingerprint(&m.ed25519),
                     admin: admins.contains(&m.ed25519),
                     main_admin: admins.first() == Some(&m.ed25519),
+                    moderator: moderators.contains(&m.ed25519),
+                    muted_until: x
+                        .mute_of(&m.ed25519)
+                        .and_then(|write| write.until)
+                        .filter(|end| *end > at),
                     me: m.ed25519 == e.me(),
                 })
                 .collect()
@@ -1936,6 +1963,15 @@ impl Account {
         })??)
     }
 
+    /// ADR-042, amendment 5: remove another member's text or poll for the
+    /// members who accept the removal.
+    pub fn moderator_delete_group_message(&self, group: u32, msg: MessageKey) -> Result<()> {
+        Ok(self.with_group(group, |e, g| {
+            let m = row(&e.data.groups[g].messages, msg)?;
+            e.mod_delete_message(g, m)
+        })??)
+    }
+
     /// By key, looked up under the lock: rows move as older ones expire.
     pub fn react_group(&self, group: u32, msg: MessageKey, reaction: Option<u8>) -> Result<()> {
         Ok(self.with_group(group, |e, g| {
@@ -2014,6 +2050,45 @@ impl Account {
         Ok(self.with_group(group, |e, g| {
             let who = member_key(e, g, &fingerprint)?;
             e.remove_admin(g, &who)
+        })??)
+    }
+
+    /// ADR-042, amendment 5: the main admin makes member `fingerprint` a moderator.
+    pub fn make_moderator(&self, group: u32, fingerprint: String) -> Result<()> {
+        Ok(self.with_group(group, |e, g| {
+            let who = member_key(e, g, &fingerprint)?;
+            e.make_moderator(g, &who)
+        })??)
+    }
+
+    /// ADR-042, amendment 5: the main admin takes the moderator role back.
+    pub fn remove_moderator(&self, group: u32, fingerprint: String) -> Result<()> {
+        Ok(self.with_group(group, |e, g| {
+            let who = member_key(e, g, &fingerprint)?;
+            e.remove_moderator(g, &who)
+        })??)
+    }
+
+    /// ADR-042, amendment 5: the local user may mute this member now.
+    pub fn can_mute_member(&self, group: u32, fingerprint: String) -> Result<bool> {
+        self.with_group(group, |e, g| {
+            member_key(e, g, &fingerprint).is_ok_and(|who| e.can_mute_member(g, &who))
+        })
+    }
+
+    /// ADR-042, amendment 5: mute for exactly 1 hour, 1 day or 7 days.
+    pub fn mute_member(&self, group: u32, fingerprint: String, seconds: u64) -> Result<()> {
+        Ok(self.with_group(group, |e, g| {
+            let who = member_key(e, g, &fingerprint)?;
+            e.mute_member(g, &who, seconds)
+        })??)
+    }
+
+    /// ADR-042, amendment 5: lift the member's current timeout.
+    pub fn unmute_member(&self, group: u32, fingerprint: String) -> Result<()> {
+        Ok(self.with_group(group, |e, g| {
+            let who = member_key(e, g, &fingerprint)?;
+            e.unmute_member(g, &who)
         })??)
     }
 
@@ -2919,6 +2994,90 @@ mod tests {
         // At the unlock the engine rings 100 and 200 again: said already; 300 not.
         assert!(!reminder_unsaid(200, early.rung_until));
         assert!(reminder_unsaid(300, early.rung_until));
+    }
+
+    /// ADR-042, amendment 5: Android sees the role, the removal line and
+    /// the timeout controls through plain values and methods.
+    #[test]
+    fn moderator_role_and_actions_are_exposed() {
+        let dir = std::env::temp_dir().join(format!("termchat-ffi-mod-{}", std::process::id()));
+        let a = setup(
+            dir.display().to_string(),
+            "ws://localhost:1/".into(),
+            None,
+            false,
+            "ffi".into(),
+            "correct horse battery staple 42".into(),
+            Arc::new(Quiet),
+        )
+        .unwrap();
+        a.poll.abort();
+        let g = a.create_group("team".into()).unwrap();
+        let member = [7; 32];
+        let fingerprint = termchat_core::fingerprint(&member);
+        {
+            let mut e = a.lock();
+            let me = e.me();
+            let row = |key: Ed25519Key, byte: u8| termchat_core::proto::RosterMember {
+                ed25519: key,
+                curve25519: [byte; 32],
+                nickname: byte.to_string(),
+                reader: [byte; 16],
+            };
+            let group = &mut e.data.groups[g as usize];
+            group.roster.as_mut().unwrap().members = vec![row(me, 1), row(member, 7)];
+            e.make_moderator(g as usize, &member).unwrap();
+            e.data.groups[g as usize].messages.push(Msg {
+                text: "paper".into(),
+                at: engine::now(),
+                status: Status::Received,
+                file: None,
+                poll: None,
+                author: Some(member),
+                id: Some(77),
+                ..Default::default()
+            });
+        }
+        let members = a.group_members(g).unwrap();
+        let view = members
+            .iter()
+            .find(|m| m.fingerprint == fingerprint)
+            .unwrap();
+        assert!(view.moderator && !view.admin && view.muted_until.is_none());
+        assert!(
+            !a.groups()[g as usize].moderator,
+            "the main admin is not one"
+        );
+        let msg = a.group_messages(g).unwrap().pop().unwrap();
+        assert!(msg.moderator_removable);
+        let key = MessageKey {
+            id: msg.id,
+            mine: msg.mine,
+            at: msg.at,
+            author: msg.author_key.clone(),
+        };
+        a.moderator_delete_group_message(g, key).unwrap();
+        let msg = a.group_messages(g).unwrap().pop().unwrap();
+        assert!(msg.deleted && msg.removed_by.as_deref() == Some("1"));
+        assert!(a.can_mute_member(g, fingerprint.clone()).unwrap());
+        a.mute_member(g, fingerprint.clone(), 3600).unwrap();
+        let view = a
+            .group_members(g)
+            .unwrap()
+            .into_iter()
+            .find(|m| m.fingerprint == fingerprint)
+            .unwrap();
+        assert!(view.muted_until.is_some());
+        a.unmute_member(g, fingerprint).unwrap();
+        let view = a
+            .group_members(g)
+            .unwrap()
+            .into_iter()
+            .find(|m| m.fingerprint == termchat_core::fingerprint(&member))
+            .unwrap();
+        assert!(view.muted_until.is_none());
+        drop(a);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
