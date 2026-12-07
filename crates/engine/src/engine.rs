@@ -2842,6 +2842,7 @@ impl Engine {
             | Body::GroupLeave { .. }
             | Body::GroupMove { .. }
             | Body::GroupAdmins { .. }
+            | Body::GroupModerators { .. }
             | Body::GroupAdminKeys { .. }
                 if got.request =>
             {
@@ -2853,6 +2854,7 @@ impl Engine {
             | Body::GroupMove { .. }
             | Body::GroupLeave { .. }
             | Body::GroupAdmins { .. }
+            | Body::GroupModerators { .. }
             | Body::GroupAdminKeys { .. }) => {
                 self.group_from_contact(i, body);
                 return self.persist();
@@ -2864,6 +2866,8 @@ impl Engine {
             Body::Poll { .. } | Body::Vote { .. } | Body::PollClose { .. } => {
                 return self.persist();
             }
+            // ADR-042, amendment 5: these bodies only have meaning inside a group.
+            Body::ModDelete { .. } | Body::ModMute { .. } => return self.persist(),
             // Pointing at messages waits for the request to be accepted.
             Body::Edit { .. } | Body::Delete { .. } | Body::React { .. } | Body::Pin { .. }
                 if got.request =>

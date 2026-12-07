@@ -729,6 +729,27 @@ pub enum Body {
         author: Option<Ed25519Key>,
         at: u64,
     },
+    /// ADR-042, amendment 5: the moderator list bound to one exact admin
+    /// list. It may travel wherever the admin chain travels.
+    GroupModerators {
+        group: GroupId,
+        list: ModeratorList,
+    },
+    /// ADR-042, amendment 5: remove `(author, target.id)` for those who
+    /// accept the removal. Group traffic only.
+    ModDelete {
+        target: Ref,
+        author: Ed25519Key,
+        list_no: u64,
+    },
+    /// ADR-042, amendment 5: write `member`'s mute register; `None` unmutes.
+    /// Group traffic only.
+    ModMute {
+        member: Ed25519Key,
+        list_no: u64,
+        at: u64,
+        until: Option<u64>,
+    },
     /// A kind this version does not know, from a newer client (ADR-025): its
     /// `seq` counts, nothing is shown. Never on the wire; keep it last, and
     /// put new kinds above it.
@@ -740,15 +761,19 @@ pub enum Body {
 pub const MAX_GROUP_MEMBERS: usize = 32;
 
 /// Kinds of `Body` on the wire: every variant but `Unknown`.
-const KNOWN_KINDS: u32 = 47;
+const KNOWN_KINDS: u32 = 50;
 
 /// What `Understands` says this version reads: 1 = ADR-025, 2 = groups
 /// (ADR-027), 3 = devices (ADR-028), 4 = devices that prove themselves and
 /// copies that name their chat (ADR-030), 5 = receipts (ADR-041), 6 = several
 /// group admins (ADR-042), 7 = documents on request (ADR-043), 8 =
 /// introductions (ADR-045), 9 = notes to self (ADR-046), 10 = polls (ADR-057),
-/// 11 = pinned messages (ADR-064).
-pub const UNDERSTANDS: u16 = PINS_LEVEL;
+/// 11 = pinned messages (ADR-064), 12 = group moderators (ADR-042,
+/// amendment 5).
+pub const UNDERSTANDS: u16 = MODERATION_LEVEL;
+
+/// The level from which a member takes moderator state and actions (ADR-042).
+pub const MODERATION_LEVEL: u16 = 12;
 
 /// The level from which a contact takes a pinned message (ADR-064).
 pub const PINS_LEVEL: u16 = 11;
@@ -955,6 +980,72 @@ impl AdminList {
     }
 }
 
+/// The complete moderator set bound to one exact admin list (ADR-042,
+/// amendment 5). The object is a companion to that list, never a delta.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ModeratorList {
+    pub group: GroupId,
+    pub no: u64,
+    pub signer: Ed25519Key,
+    #[serde(with = "serde_big_array")]
+    pub admin_signature: Signature,
+    pub moderators: Vec<Ed25519Key>,
+    #[serde(with = "serde_big_array")]
+    pub signature: Signature,
+}
+
+impl ModeratorList {
+    /// What the signer signs: everything but the signature.
+    pub fn signed_bytes(&self) -> Vec<u8> {
+        // `serde_big_array` writes a 64-byte signature as two 32-byte halves;
+        // the signed bytes must be exactly the bytes the wire struct means.
+        let mut first = [0u8; 32];
+        let mut second = [0u8; 32];
+        first.copy_from_slice(&self.admin_signature[..32]);
+        second.copy_from_slice(&self.admin_signature[32..]);
+        let admin_signature = (first, second);
+        let fields = (
+            self.group,
+            self.no,
+            self.signer,
+            admin_signature,
+            &self.moderators,
+        );
+        postcard::to_allocvec(&fields).unwrap_or_default()
+    }
+
+    pub fn check(&self) -> Result<(), Error> {
+        if self.moderators.len() > MAX_GROUP_MEMBERS {
+            return Err(Error::TooLarge);
+        }
+        let doubled = self
+            .moderators
+            .iter()
+            .enumerate()
+            .any(|(i, m)| self.moderators[..i].contains(m));
+        if doubled {
+            return Err(Error::Malformed);
+        }
+        Ok(())
+    }
+}
+
+/// The three mute durations of ADR-042, amendment 5, in seconds.
+pub const MUTE_HOUR: u64 = 60 * 60;
+pub const MUTE_DAY: u64 = 24 * MUTE_HOUR;
+pub const MUTE_WEEK: u64 = 7 * MUTE_DAY;
+
+/// Whether `until` is one exact permitted duration after `at`.
+pub fn check_mute_time(at: u64, until: Option<u64>) -> Result<(), Error> {
+    let Some(until) = until else {
+        return Ok(());
+    };
+    match until.checked_sub(at) {
+        Some(MUTE_HOUR) | Some(MUTE_DAY) | Some(MUTE_WEEK) => Ok(()),
+        _ => Err(Error::Malformed),
+    }
+}
+
 /// The main admin's word that they leave the role at roster `roster_no`
 /// (ADR-042), signed by their identity key. The group is the list's own.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1154,6 +1245,10 @@ impl Inner {
     }
 
     fn check_limits(&self) -> Result<(), Error> {
+        // ADR-042, amendment 5: moderation actions are group traffic only.
+        if matches!(self.body, Body::ModDelete { .. } | Body::ModMute { .. }) {
+            return Err(Error::Malformed);
+        }
         check_body(&self.body)
     }
 }
@@ -1316,7 +1411,11 @@ fn check_body(body: &Body) -> Result<(), Error> {
         Body::Vote { choices, .. } => check_choices(choices, MAX_POLL_OPTIONS, true),
         // One level: a copy of a copy is no message anyone sent.
         // ADR-042: the admin token goes to the admin's primary device alone.
-        Body::Copy { body, .. } if matches!(**body, Body::Copy { .. }) || direct_only(body) => {
+        Body::Copy { body, .. }
+            if matches!(**body, Body::Copy { .. })
+                || matches!(**body, Body::ModDelete { .. } | Body::ModMute { .. })
+                || direct_only(body) =>
+        {
             Err(Error::Malformed)
         }
         Body::Copy { body, .. } => check_body(body),
@@ -1336,6 +1435,9 @@ fn check_body(body: &Body) -> Result<(), Error> {
         }
         Body::GroupRoster { roster } | Body::GroupMove { roster, .. } => roster.check(),
         Body::GroupAdmins { group, chain } => check_admin_chain(group, chain),
+        Body::GroupModerators { group, list } if list.group == *group => list.check(),
+        Body::GroupModerators { .. } => Err(Error::Malformed),
+        Body::ModMute { at, until, .. } => check_mute_time(*at, *until),
         Body::GroupKey { key, .. } if key.0.len() > MAX_GROUP_KEY_BYTES => Err(Error::TooLarge),
         Body::LinkedContact { contact } => {
             check_nickname(&contact.nickname)?;
@@ -1650,14 +1752,15 @@ mod tests {
         };
         let raw = postcard::to_allocvec(&with(note)).unwrap();
         assert_eq!(raw[head.len()], 42);
-        let raw = postcard::to_allocvec(&with(Body::Pin {
-            target: None,
-            author: None,
+        let raw = postcard::to_allocvec(&with(Body::ModMute {
+            member: [3; 32],
+            list_no: 1,
             at: 1,
+            until: None,
         }))
         .unwrap();
         assert_eq!(u32::from(raw[head.len()]), KNOWN_KINDS - 1);
-        assert_eq!(raw[head.len()], 46);
+        assert_eq!(raw[head.len()], 49);
     }
 
     #[test]
@@ -3141,5 +3244,148 @@ mod tests {
         // And it does not show in logs.
         let shown = format!("{:?}", admin_keys());
         assert!(shown.ends_with("grant: AdminGrant { .. } }"), "{shown}");
+    }
+
+    fn moderator_list(moderators: Vec<Ed25519Key>) -> ModeratorList {
+        ModeratorList {
+            group: [7; 16],
+            no: 3,
+            signer: [1; 32],
+            admin_signature: [2; 64],
+            moderators,
+            signature: [4; 64],
+        }
+    }
+
+    #[test]
+    fn adr_042_amendment_5_moderator_kinds_round_trip() {
+        let list = moderator_list(vec![[5; 32], [6; 32]]);
+        let body = Body::GroupModerators {
+            group: [7; 16],
+            list,
+        };
+        let inner = with(body.clone());
+        assert_eq!(Inner::from_padded(&inner.to_padded().unwrap()), Ok(inner));
+        let group = GroupInner {
+            sender: [1; 32],
+            group: [7; 16],
+            body,
+        };
+        assert_eq!(
+            GroupInner::from_padded(&group.to_padded().unwrap()),
+            Ok(group)
+        );
+        for body in [
+            Body::ModDelete {
+                target: Ref {
+                    id: 9,
+                    theirs: true,
+                },
+                author: [5; 32],
+                list_no: 3,
+            },
+            Body::ModMute {
+                member: [5; 32],
+                list_no: 3,
+                at: 10,
+                until: Some(10 + MUTE_HOUR),
+            },
+            Body::ModMute {
+                member: [5; 32],
+                list_no: 3,
+                at: 11,
+                until: None,
+            },
+        ] {
+            let group = GroupInner {
+                sender: [1; 32],
+                group: [7; 16],
+                body,
+            };
+            assert_eq!(
+                GroupInner::from_padded(&group.to_padded().unwrap()),
+                Ok(group)
+            );
+        }
+    }
+
+    #[test]
+    fn adr_042_amendment_5_bad_lists_are_refused() {
+        let good = moderator_list(vec![[5; 32]]);
+        assert!(good.signed_bytes().len() > 32 + 64);
+        let doubled = moderator_list(vec![[5; 32], [5; 32]]);
+        assert_eq!(doubled.check(), Err(Error::Malformed));
+        let many = moderator_list((0..=MAX_GROUP_MEMBERS as u8).map(|k| [k; 32]).collect());
+        assert_eq!(many.check(), Err(Error::TooLarge));
+        let mut wrong_group = good.clone();
+        wrong_group.group = [6; 16];
+        let body = with(Body::GroupModerators {
+            group: [7; 16],
+            list: wrong_group,
+        });
+        assert_eq!(body.to_padded(), Err(Error::Malformed));
+        let raw = pad(postcard::to_allocvec(&body).unwrap());
+        assert_eq!(Inner::from_padded(&raw), Err(Error::Malformed));
+    }
+
+    #[test]
+    fn adr_042_amendment_5_actions_are_group_only() {
+        for body in [
+            Body::ModDelete {
+                target: Ref {
+                    id: 9,
+                    theirs: true,
+                },
+                author: [5; 32],
+                list_no: 3,
+            },
+            Body::ModMute {
+                member: [5; 32],
+                list_no: 3,
+                at: 10,
+                until: Some(10 + MUTE_DAY),
+            },
+        ] {
+            let inner = with(body.clone());
+            assert_eq!(inner.to_padded(), Err(Error::Malformed));
+            let raw = pad(postcard::to_allocvec(&inner).unwrap());
+            assert_eq!(Inner::from_padded(&raw), Err(Error::Malformed));
+            for wrapper in [
+                Body::Copy {
+                    contact: [2; 32],
+                    body: Box::new(body.clone()),
+                },
+                Body::Note {
+                    body: Box::new(body.clone()),
+                },
+            ] {
+                assert_eq!(with(wrapper).to_padded(), Err(Error::Malformed));
+            }
+        }
+    }
+
+    #[test]
+    fn adr_042_amendment_5_mute_durations_are_exact() {
+        for seconds in [MUTE_HOUR, MUTE_DAY, MUTE_WEEK] {
+            assert_eq!(check_mute_time(100, Some(100 + seconds)), Ok(()));
+        }
+        for bad in [0, 1, MUTE_HOUR - 1, MUTE_HOUR + 1, MUTE_WEEK + 1] {
+            assert_eq!(check_mute_time(100, Some(100 + bad)), Err(Error::Malformed));
+        }
+        assert_eq!(check_mute_time(100, Some(99)), Err(Error::Malformed));
+        assert_eq!(check_mute_time(100, None), Ok(()));
+        let bad = GroupInner {
+            sender: [1; 32],
+            group: [7; 16],
+            body: Body::ModMute {
+                member: [5; 32],
+                list_no: 3,
+                at: 10,
+                until: Some(11),
+            },
+        };
+        assert_eq!(bad.to_padded(), Err(Error::Malformed));
+        let raw = pad(postcard::to_allocvec(&bad).unwrap());
+        assert_eq!(GroupInner::from_padded(&raw), Err(Error::Malformed));
     }
 }

@@ -42,6 +42,7 @@ const ROSTER_CONTEXT: &[u8] = b"termchat-roster-v1";
 const DEVICES_CONTEXT: &[u8] = b"termchat-devices-v1";
 /// ADR-042: what an admin signs for a group's admin list.
 const ADMINS_CONTEXT: &[u8] = b"termchat-admins-v1";
+const MODERATORS_CONTEXT: &[u8] = b"termchat-moderators-v1";
 /// ADR-042: what the main admin signs when leaving the role.
 const RESIGN_CONTEXT: &[u8] = b"termchat-resign-v1";
 
@@ -800,6 +801,13 @@ impl Client {
             .to_bytes()
     }
 
+    /// Our signature over a group's moderator list (ADR-042, amendment 5).
+    pub fn sign_moderators(&self, list: &proto::ModeratorList) -> Signature {
+        self.account
+            .sign([MODERATORS_CONTEXT, &list.signed_bytes()].concat())
+            .to_bytes()
+    }
+
     /// Our word that we leave the main admin's role at roster `roster_no`
     /// (ADR-042).
     pub fn sign_resign(&self, group: &proto::GroupId, roster_no: u64) -> proto::Resign {
@@ -1080,6 +1088,18 @@ pub fn verify_admins(list: &proto::AdminList) -> Result<(), Error> {
     )
 }
 
+/// Whether a moderator list is well formed and signed by its signer
+/// (ADR-042, amendment 5). Whether the signer may make that change and
+/// whether the named admin list is the verified one are the caller's checks.
+pub fn verify_moderators(list: &proto::ModeratorList) -> Result<(), Error> {
+    list.check()?;
+    verify_message(
+        &list.signer,
+        &[MODERATORS_CONTEXT, &list.signed_bytes()].concat(),
+        &list.signature,
+    )
+}
+
 /// Whether a device list is well formed and signed by its identity (ADR-028).
 pub fn verify_devices(list: &DeviceList) -> Result<(), Error> {
     list.check()?;
@@ -1309,5 +1329,31 @@ mod tests {
         other.signature = a.sign_admins(&other);
         assert_eq!(change(&[&a], &other), no);
         assert_eq!(check_admin_change(&GROUP, &[], 3, &list(&a, 4, &[&a])), no);
+    }
+
+    #[test]
+    fn adr_042_amendment_5_a_moderator_list_is_checked_for_its_signature() {
+        let [a, b, m] = [(); 3].map(|_| Client::default());
+        let admins = list(&a, 4, &[&a, &b]);
+        let mut moderators = proto::ModeratorList {
+            group: GROUP,
+            no: admins.no,
+            signer: key(&a),
+            admin_signature: admins.signature,
+            moderators: vec![key(&m)],
+            signature: [0; 64],
+        };
+        moderators.signature = a.sign_moderators(&moderators);
+        assert_eq!(verify_moderators(&moderators), Ok(()));
+        let mut tampered = moderators.clone();
+        tampered.moderators.push(key(&b));
+        assert_eq!(verify_moderators(&tampered), Err(Error::BadSignature));
+        let mut wrong_signer = moderators.clone();
+        wrong_signer.signer = key(&b);
+        assert_eq!(verify_moderators(&wrong_signer), Err(Error::BadSignature));
+        // Another context: an admin-list signature is no moderator list.
+        let mut wrong_context = moderators;
+        wrong_context.signature = a.sign_admins(&admins);
+        assert_eq!(verify_moderators(&wrong_context), Err(Error::BadSignature));
     }
 }
