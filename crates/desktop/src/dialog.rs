@@ -71,6 +71,10 @@ pub enum Dialog {
     /// Delete our message of the open chat for both sides (ADR-025)?
     /// By key: rows move while the dialog is open.
     DeleteMessage(data::MsgKey),
+    /// ADR-042, amendment 5: a moderator removes this group message.
+    ModerateMessage(data::MsgKey),
+    /// ADR-042, amendment 5: mute this member, or lift their timeout.
+    MuteMember([u8; 32]),
     Forward {
         key: data::MsgKey,
         confirm_ai: Option<usize>,
@@ -1017,6 +1021,80 @@ impl Chat {
                 }
                 stay
             }
+            Dialog::ModerateMessage(m) => {
+                let Some(g) = self.open_group() else {
+                    return false;
+                };
+                ui.heading("Delete the message");
+                ui.label("Delete it for everyone in the group? Apps that accept the removal wipe it and show who removed it; a copy or screenshot someone made stays.");
+                let (go, stay) = buttons(ui, p, "Delete for everyone");
+                if go {
+                    let n = m.row(&self.engine.data.groups[g].messages);
+                    let done = n.ok_or_else(|| GONE.to_string());
+                    if let Err(e) = done.and_then(|n| self.engine.mod_delete_message(g, n)) {
+                        self.status = e;
+                    }
+                    return false;
+                }
+                stay
+            }
+            Dialog::MuteMember(who) => {
+                let Some(g) = self.open_group() else {
+                    return false;
+                };
+                let name = self.engine.data.groups[g]
+                    .name_of(who)
+                    .map(termchat_engine::clean)
+                    .unwrap_or_default();
+                ui.set_width(560.0);
+                ui.heading("Mute a member");
+                ui.add_space(6.0);
+                ui.label(format!(
+                    "Mute {name} for a bounded time? Their app stops offering the input, and apps hide what they write during the timeout. A modified client can still write: this is a cooperative timeout, not a ban."
+                ));
+                let active = self.engine.data.groups[g]
+                    .mute_of(who)
+                    .and_then(|write| write.until)
+                    .filter(|end| *end > termchat_engine::engine::now());
+                if let Some(end) = active {
+                    ui.add_space(6.0);
+                    ui.label(format!(
+                        "Muted until {} UTC now.",
+                        termchat_engine::engine::utc_minute(end)
+                    ));
+                }
+                ui.add_space(10.0);
+                let mut choice = None;
+                let mut unmute = false;
+                let close = actions(ui, |ui| {
+                    let close = close_clicked(ui);
+                    for (label, seconds) in [
+                        ("1 hour", termchat_core::proto::MUTE_HOUR),
+                        ("1 day", termchat_core::proto::MUTE_DAY),
+                        ("7 days", termchat_core::proto::MUTE_WEEK),
+                    ] {
+                        if ui.button(label).clicked() {
+                            choice = Some(seconds);
+                        }
+                    }
+                    if active.is_some() && ui.button("Unmute").clicked() {
+                        unmute = true;
+                    }
+                    close
+                });
+                let done = match (choice, unmute) {
+                    (Some(seconds), _) => Some(self.engine.mute_member(g, who, seconds)),
+                    (None, true) => Some(self.engine.unmute_member(g, who)),
+                    _ => None,
+                };
+                if let Some(done) = done {
+                    if let Err(e) = done {
+                        self.status = e;
+                    }
+                    return false;
+                }
+                !close
+            }
             Dialog::DeleteMessage(m) if self.open_group().is_some() => {
                 let Some(g) = self.open_group() else {
                     return false;
@@ -1081,6 +1159,7 @@ impl Chat {
                 let group = &self.engine.data.groups[g];
                 let me = self.engine.me();
                 let admins = group.admin_keys();
+                let moderators = group.moderator_keys();
                 let main = admins.first() == Some(&me) && group.is_admin();
                 ui.set_width(560.0);
                 ui.heading(format!(
@@ -1092,6 +1171,7 @@ impl Chat {
                 ui.add_space(12.0);
                 let mut remove = None;
                 let mut change = None;
+                let mut mute = None;
                 for m in group.members() {
                     row(ui, p, |ui| {
                         let icon = self
@@ -1112,7 +1192,17 @@ impl Chat {
                             match admins.iter().position(|k| *k == m.ed25519) {
                                 Some(0) => under.push_str(" · MAIN ADMIN"),
                                 Some(_) => under.push_str(" · ADMIN"),
+                                None if moderators.contains(&m.ed25519) => {
+                                    under.push_str(" · MODERATOR")
+                                }
                                 None => {}
+                            }
+                            if group
+                                .mute_of(&m.ed25519)
+                                .and_then(|write| write.until)
+                                .is_some_and(|end| end > termchat_engine::engine::now())
+                            {
+                                under.push_str(" · MUTED");
                             }
                             ui.label(RichText::new(under).monospace().small().color(p.dim));
                         });
@@ -1134,6 +1224,22 @@ impl Chat {
                                 if ui.button(label).clicked() {
                                     change = Some((what, m.ed25519));
                                 }
+                                if !admins.contains(&m.ed25519) {
+                                    let (label, what) = if moderators.contains(&m.ed25519) {
+                                        ("Remove moderator", AdminChange::RemoveModerator)
+                                    } else {
+                                        ("Make moderator", AdminChange::MakeModerator)
+                                    };
+                                    if ui.button(label).clicked() {
+                                        change = Some((what, m.ed25519));
+                                    }
+                                }
+                            }
+                            if m.ed25519 != me
+                                && self.engine.can_mute_member(g, &m.ed25519)
+                                && ui.button("Mute").clicked()
+                            {
+                                mute = Some(m.ed25519);
                             }
                             if helper && m.ed25519 == me && ui.button("Step down").clicked() {
                                 change = Some((AdminChange::StepDown, me));
@@ -1162,6 +1268,10 @@ impl Chat {
                 }
                 if let Some((what, k)) = change {
                     self.dialog = Some(Dialog::Admin(what, k));
+                    return false;
+                }
+                if let Some(k) = mute {
+                    self.dialog = Some(Dialog::MuteMember(k));
                     return false;
                 }
                 if invite {
@@ -1314,6 +1424,20 @@ impl Chat {
                         ),
                         "Hand over",
                     ),
+                    AdminChange::MakeModerator => (
+                        "Make a moderator",
+                        format!(
+                            "Make {name} a moderator? They can remove ordinary members' messages and mute ordinary members. They cannot invite, remove members, pin, or act on admins and other moderators."
+                        ),
+                        "Make moderator",
+                    ),
+                    AdminChange::RemoveModerator => (
+                        "Remove a moderator",
+                        format!(
+                            "Take the moderator role from {name}? They stay a member. Making them an admin or removing them from the group ends the role too."
+                        ),
+                        "Remove moderator",
+                    ),
                 };
                 ui.heading(title);
                 ui.add_space(6.0);
@@ -1329,6 +1453,8 @@ impl Chat {
                         AdminChange::Unmake => self.engine.remove_admin(g, who),
                         AdminChange::StepDown => self.engine.step_down(g),
                         AdminChange::HandOver(leave) => self.engine.hand_over_group(g, who, leave),
+                        AdminChange::MakeModerator => self.engine.make_moderator(g, who),
+                        AdminChange::RemoveModerator => self.engine.remove_moderator(g, who),
                     };
                     if let Err(e) = done {
                         self.status = e;
@@ -2655,6 +2781,8 @@ pub enum AdminChange {
     StepDown,
     /// Hand the group over; `true`: and leave it.
     HandOver(bool),
+    MakeModerator,
+    RemoveModerator,
 }
 
 /// One row of a list in a dialog: a framed line.

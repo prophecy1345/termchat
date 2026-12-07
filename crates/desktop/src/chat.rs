@@ -263,6 +263,8 @@ enum Act {
     Unpin,
     Edit(usize),
     Delete(usize),
+    /// ADR-042, amendment 5: a moderator removes this group message.
+    Moderate(usize),
     React(usize, u8),
     Vote(usize, u8),
     PollVoters(usize),
@@ -1240,6 +1242,16 @@ impl Chat {
                 ..Default::default()
             }))
             .show(ui, |ui| {
+                if let Some(end) = self.engine.group_own_muted_until(g) {
+                    ui.label(
+                        RichText::new(format!(
+                            "Muted until {} UTC",
+                            termchat_engine::engine::utc_minute(end)
+                        ))
+                        .color(p.warn),
+                    );
+                    return;
+                }
                 // Its own formatting and emoji: they act on this field only.
                 let id = thread_field_id();
                 if self.thread_edit.is_some() {
@@ -1520,6 +1532,9 @@ impl Chat {
             }
             Act::Delete(n) => {
                 self.dialog = msgs.get(n).map(|m| Dialog::DeleteMessage(MsgKey::of(m)));
+            }
+            Act::Moderate(n) => {
+                self.dialog = msgs.get(n).map(|m| Dialog::ModerateMessage(MsgKey::of(m)));
             }
             Act::React(n, r) => {
                 let done = match at {
@@ -2002,6 +2017,20 @@ impl Chat {
     fn input_row(&mut self, ui: &mut egui::Ui, p: &Pal, at: Open) {
         if self.picked.is_some() {
             return self.pick_bar(ui, p);
+        }
+        if let Open::Group(g) = at
+            && let Some(end) = self.engine.group_own_muted_until(g)
+        {
+            ui.add_space(8.0);
+            ui.label(
+                RichText::new(format!(
+                    "Muted until {} UTC",
+                    termchat_engine::engine::utc_minute(end)
+                ))
+                .color(p.warn),
+            );
+            ui.label(RichText::new("A moderator can lift it.").color(p.dim));
+            return;
         }
         let ai = matches!(at, Open::Chat(i) if self.engine.data.contacts[i].ai);
         let timer = match at {
@@ -2686,7 +2715,16 @@ fn messages(ui: &mut egui::Ui, p: &Pal, v: View) -> Option<Act> {
                     }
                     match () {
                         _ if m.deleted => {
-                            ui.label(RichText::new("message deleted").italics().color(p.dim));
+                            let removed = m.removed_by.map(|key| {
+                                let who =
+                                    v.group.and_then(|g| g.name_of(&key)).unwrap_or("someone");
+                                format!("Message removed by {}", clean_text(who))
+                            });
+                            ui.label(
+                                RichText::new(removed.unwrap_or_else(|| "message deleted".into()))
+                                    .italics()
+                                    .color(p.dim),
+                            );
                         }
                         _ if m.file.is_some() => {
                             sprites::lead(ui, Icon::Document, 1.0, p.accent, |ui| {
@@ -2836,6 +2874,13 @@ fn messages(ui: &mut egui::Ui, p: &Pal, v: View) -> Option<Act> {
                     };
                     if m.mine && ui.button(delete).clicked() {
                         act = Some(Act::Delete(n));
+                        ui.close();
+                    }
+                    if !m.mine
+                        && v.polls.is_some_and(|(e, g)| e.can_mod_delete(g, n))
+                        && ui.button("Delete for everyone").clicked()
+                    {
+                        act = Some(Act::Moderate(n));
                         ui.close();
                     }
                     if ui.button("Select").clicked() {
