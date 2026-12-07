@@ -91,6 +91,8 @@ pub enum AdminChange {
     Unmake,
     StepDown,
     HandOver,
+    MakeModerator,
+    RemoveModerator,
 }
 
 pub enum Popup {
@@ -193,6 +195,10 @@ pub enum Popup {
     },
     /// Remove this member from the open group?
     RemoveMember(Ed25519Key),
+    /// ADR-042, amendment 5: mute this member, or lift their timeout.
+    MuteMember(Ed25519Key),
+    /// ADR-042, amendment 5: remove another member's message for everyone?
+    RemoveForEveryone(MsgKey),
     /// ADR-042: a change of admins in the open group, to confirm.
     Admin(AdminChange, Ed25519Key),
     /// Leave the open group?
@@ -1512,7 +1518,14 @@ impl Main {
                     self.status = "no Markdown links in this message".into();
                 }
             }
-            KeyCode::Char('d') if !mine => self.status = not_ours.into(),
+            KeyCode::Char('d') if !mine => {
+                let removable = group.is_some_and(|g| self.engine.can_mod_delete(g, at));
+                if removable {
+                    self.popup = Some(Popup::RemoveForEveryone(MsgKey::of(msg)));
+                } else {
+                    self.status = not_ours.into();
+                }
+            }
             KeyCode::Char('d') => self.popup = Some(Popup::Unsend(MsgKey::of(msg))),
             KeyCode::Char(c @ '1'..='9') => {
                 let n = c as u8 - b'1';
@@ -2176,6 +2189,16 @@ impl Main {
 
     fn send(&mut self) {
         self.scroll = 0;
+        if let Some(end) = self
+            .group_index()
+            .and_then(|g| self.engine.group_own_muted_until(g))
+        {
+            self.status = format!(
+                "muted until {} UTC",
+                termchat_engine::engine::utc_minute(end)
+            );
+            return;
+        }
         let text = std::mem::take(&mut self.input);
         if text.trim().is_empty() && (self.current().is_some() || self.group_index().is_some()) {
             return;
@@ -2770,6 +2793,7 @@ impl Main {
                 let admin = group.is_admin();
                 let me = self.engine.me();
                 let admins = group.admin_keys();
+                let moderators = group.moderator_keys();
                 let main = admin && admins.first() == Some(&me);
                 let helper = admin && !main && admins.contains(&me);
                 // The highlighted member, not us.
@@ -2778,6 +2802,8 @@ impl Main {
                     .get(at)
                     .map(|m| m.ed25519)
                     .filter(|k| *k != me);
+                let moderator_choice = main && other.is_some_and(|key| !admins.contains(&key));
+                let can_mute = other.is_some_and(|key| self.engine.can_mute_member(g, &key));
                 match k.code {
                     KeyCode::Up => Some(Popup::Members(at.saturating_sub(1))),
                     KeyCode::Down => Some(Popup::Members((at + 1).min(n.saturating_sub(1)))),
@@ -2792,6 +2818,15 @@ impl Main {
                         };
                         Popup::Admin(what, k)
                     }),
+                    KeyCode::Char('o') if moderator_choice => other.map(|k| {
+                        let what = if moderators.contains(&k) {
+                            AdminChange::RemoveModerator
+                        } else {
+                            AdminChange::MakeModerator
+                        };
+                        Popup::Admin(what, k)
+                    }),
+                    KeyCode::Char('t') if can_mute => other.map(Popup::MuteMember),
                     KeyCode::Char('h') if main => {
                         other.map(|k| Popup::Admin(AdminChange::HandOver, k))
                     }
@@ -3027,6 +3062,41 @@ impl Main {
                 }
                 None
             }
+            Popup::MuteMember(who) => {
+                let Some(g) = self.group_index() else { return };
+                let seconds = match k.code {
+                    KeyCode::Char('1') => Some(termchat_core::proto::MUTE_HOUR),
+                    KeyCode::Char('2') => Some(termchat_core::proto::MUTE_DAY),
+                    KeyCode::Char('3') => Some(termchat_core::proto::MUTE_WEEK),
+                    _ => None,
+                };
+                let done = match (seconds, k.code) {
+                    (Some(seconds), _) => self.engine.mute_member(g, &who, seconds),
+                    (None, KeyCode::Char('u')) => self.engine.unmute_member(g, &who),
+                    _ => Ok(()),
+                };
+                if let Err(e) = done {
+                    self.status = e;
+                }
+                None
+            }
+            Popup::RemoveForEveryone(key) => {
+                if k.code == KeyCode::Char('y') {
+                    let at = key
+                        .row(self.messages())
+                        .ok_or_else(|| "the message is gone".to_string());
+                    let done = match (at, self.group_index()) {
+                        (Ok(at), Some(g)) => self.engine.mod_delete_message(g, at),
+                        (Err(e), _) => Err(e),
+                        _ => Err("not in a group".into()),
+                    };
+                    if let Err(e) = done {
+                        self.status = e;
+                    }
+                }
+                self.picked = None;
+                None
+            }
             Popup::Admin(what, who) => {
                 let Some(g) = self.group_index() else { return };
                 let done = match (what, k.code) {
@@ -3038,6 +3108,12 @@ impl Main {
                     }
                     (AdminChange::HandOver, KeyCode::Char('l')) => {
                         self.engine.hand_over_group(g, &who, true)
+                    }
+                    (AdminChange::MakeModerator, KeyCode::Char('y')) => {
+                        self.engine.make_moderator(g, &who)
+                    }
+                    (AdminChange::RemoveModerator, KeyCode::Char('y')) => {
+                        self.engine.remove_moderator(g, &who)
                     }
                     _ => Ok(()),
                 };

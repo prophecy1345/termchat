@@ -980,7 +980,13 @@ fn chat_pane(
         }
         if msg.deleted {
             let gone = muted.add_modifier(Modifier::ITALIC);
-            lines.push(Line::styled("message deleted", gone).style(row));
+            let removed = msg.removed_by.map(|key| {
+                let who = group.and_then(|g| g.name_of(&key)).unwrap_or("someone");
+                format!("Message removed by {}", clean(who))
+            });
+            lines.push(
+                Line::styled(removed.unwrap_or_else(|| "message deleted".into()), gone).style(row),
+            );
             if m.thread.is_none()
                 && let Some(line) = thread_line(t, m.threads.as_ref(), n, width)
             {
@@ -1145,19 +1151,29 @@ fn chat_pane(
         scrollbar(f, t, history.inner(Margin::new(0, 1)), max, top);
     }
     if let Some(at) = m.picked {
-        // Only one's own messages can be edited or deleted.
-        let hint = match msgs.get(at).is_some_and(|p| p.mine) {
+        // Only one's own messages can be edited or deleted; ADR-042,
+        // amendment 5 adds a moderator's removal where the engine allows it.
+        let mine = msgs.get(at).is_some_and(|p| p.mine);
+        let can_remove = group_index.is_some_and(|g| m.engine.can_mod_delete(g, at));
+        let hint = match mine {
             _ if msgs.get(at).is_some_and(|p| p.poll.is_some()) => {
-                " v poll · ↵ answer · 1–7 react · d delete own · esc "
+                " v poll · ↵ answer · 1–7 react · d delete own · esc ".to_string()
             }
             _ if in_notes => {
-                " c copy · l link · e edit · d delete · s star · f forward · m remind · space mark · x delete here · esc "
+                " c copy · l link · e edit · d delete · s star · f forward · m remind · space mark · x delete here · esc ".to_string()
             }
             true => {
-                " c copy · l link · ↵ answer · e edit · d delete · 1–7 react · m remind · space mark · x delete here · esc "
+                " c copy · l link · ↵ answer · e edit · d delete · 1–7 react · m remind · space mark · x delete here · esc ".to_string()
             }
             false => {
-                " c copy · l link · ↵ answer · 1–7 react · m remind · space mark · x delete here · esc "
+                let remove = if can_remove {
+                    " · d delete for everyone"
+                } else {
+                    ""
+                };
+                format!(
+                    " c copy · l link · ↵ answer · 1–7 react{remove} · m remind · space mark · x delete here · esc "
+                )
             }
         };
         let hint = Span::styled(hint, Style::new().bg(t.panel_bg).fg(t.accent));
@@ -1302,6 +1318,23 @@ fn input_bar(
 ) {
     let style = Style::new().bg(t.surface0).fg(t.text);
     f.render_widget(Block::new().style(style), area);
+    if let Some(end) = m
+        .group_index()
+        .and_then(|g| m.engine.group_own_muted_until(g))
+    {
+        let line = Line::from(vec![
+            Span::styled(
+                format!(
+                    " muted until {} UTC",
+                    termchat_engine::engine::utc_minute(end)
+                ),
+                Style::new().fg(t.peach),
+            ),
+            Span::styled("  · a moderator can lift it", Style::new().fg(t.overlay0)),
+        ]);
+        f.render_widget(Paragraph::new(line), area.inner(Margin::new(1, 1)));
+        return;
+    }
     // What Enter will do, on the field's top edge (ADR-025).
     let banner = match m.compose {
         Compose::New => None,
@@ -2331,6 +2364,8 @@ fn popup_pane(
             let Some(g) = m.current_group() else { return };
             let me = m.engine.me();
             let admins = g.admin_keys();
+            let moderators = g.moderator_keys();
+            let at_now = termchat_engine::engine::now();
             let rows: Vec<(char, String)> = g
                 .members()
                 .iter()
@@ -2342,7 +2377,14 @@ fn popup_pane(
                     match admins.iter().position(|k| *k == x.ed25519) {
                         Some(0) => label.push_str("  main admin"),
                         Some(_) => label.push_str("  admin"),
+                        None if moderators.contains(&x.ed25519) => label.push_str("  moderator"),
                         None => {}
+                    }
+                    if g.mute_of(&x.ed25519)
+                        .and_then(|write| write.until)
+                        .is_some_and(|end| end > at_now)
+                    {
+                        label.push_str("  muted");
                     }
                     ('·', format!("{label}  {}", &fingerprint(&x.ed25519)[..11]))
                 })
@@ -2358,6 +2400,16 @@ fn popup_pane(
             if main {
                 buttons.push(("x remove", false, key(KeyCode::Char('x'))));
                 buttons.push(("m admin on/off", false, key(KeyCode::Char('m'))));
+                buttons.push(("o moderator on/off", false, key(KeyCode::Char('o'))));
+            }
+            if let Some(gi) = m.group_index()
+                && g.members()
+                    .get(*at)
+                    .is_some_and(|x| x.ed25519 != me && m.engine.can_mute_member(gi, &x.ed25519))
+            {
+                buttons.push(("t timeout", false, key(KeyCode::Char('t'))));
+            }
+            if main {
                 buttons.push(("h hand over", false, key(KeyCode::Char('h'))));
             } else if g.is_admin() {
                 buttons.push(("d step down", false, key(KeyCode::Char('d'))));
@@ -2627,6 +2679,46 @@ fn popup_pane(
             ];
             window(f, t, h, "remove a device", lines, &buttons, 60, true);
         }
+        Popup::MuteMember(who) => {
+            let group = m.current_group();
+            let name = group
+                .and_then(|g| g.name_of(who))
+                .map_or_else(String::new, clean);
+            let mut lines = plain(&format!(
+                "Mute {name} for a bounded time?\nTheir app stops offering the input, and apps hide what they write during the timeout. A modified client can still write: this is a cooperative timeout, not a ban."
+            ));
+            let active = group
+                .and_then(|g| g.mute_of(who))
+                .and_then(|write| write.until)
+                .filter(|end| *end > termchat_engine::engine::now());
+            if let Some(end) = active {
+                lines.push(Line::from(""));
+                lines.push(Line::from(format!(
+                    "Muted until {} UTC now.",
+                    termchat_engine::engine::utc_minute(end)
+                )));
+            }
+            let mut buttons = vec![
+                ("1 1 hour", true, key(KeyCode::Char('1'))),
+                ("2 1 day", false, key(KeyCode::Char('2'))),
+                ("3 7 days", false, key(KeyCode::Char('3'))),
+            ];
+            if active.is_some() {
+                buttons.push(("u unmute", false, key(KeyCode::Char('u'))));
+            }
+            buttons.push(("esc cancel", false, esc));
+            window(f, t, h, "mute a member", lines, &buttons, 66, true);
+        }
+        Popup::RemoveForEveryone(_) => {
+            let lines = plain(
+                "Delete this message for everyone?\nApps that accept the removal wipe it and show who removed it. A copy, screenshot or old client can keep what it already had.",
+            );
+            let buttons = [
+                ("y delete", true, key(KeyCode::Char('y'))),
+                ("esc keep", false, esc),
+            ];
+            window(f, t, h, "delete for everyone", lines, &buttons, 64, true);
+        }
         Popup::Admin(what, who) => {
             let name = m
                 .current_group()
@@ -2654,6 +2746,18 @@ fn popup_pane(
                     "hand the group over",
                     format!(
                         "Make {name} the main admin?\nYou can no longer remove people, set the timer or\nmake admins. They move the group to a new queue."
+                    ),
+                ),
+                AdminChange::MakeModerator => (
+                    "make a moderator",
+                    format!(
+                        "Make {name} a moderator?\nThey can remove ordinary members' messages and mute\nordinary members. They cannot invite, remove members,\npin, or act on admins and other moderators."
+                    ),
+                ),
+                AdminChange::RemoveModerator => (
+                    "remove a moderator",
+                    format!(
+                        "Take the moderator role from {name}?\nThey stay a member. Making them an admin or removing\nthem from the group ends the role too."
                     ),
                 ),
             };
