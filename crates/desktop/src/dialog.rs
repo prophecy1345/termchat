@@ -1182,7 +1182,7 @@ impl Chat {
                 let rows = self.engine.group_modlog(g);
                 if rows.is_empty() {
                     ui.label(
-                        "No moderation actions are known yet. The log starts when this device joins                          the group and starts anew after Clear history or a rejoin.",
+                        "No moderation actions are known yet. The log starts when this device joins the group and starts anew after Clear history or a rejoin.",
                     );
                 } else {
                     egui::ScrollArea::vertical()
