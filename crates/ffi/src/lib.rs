@@ -374,19 +374,27 @@ fn picked_rows(msgs: &[Msg], picked: &[Picked], group: bool) -> Vec<usize> {
 /// A message named across time, from its `MessageView`: an answer, an edit,
 /// a delete or a forward that waits on the person keeps this, since rows
 /// move as older messages expire.
-#[derive(uniffi::Record, Clone, Copy)]
+#[derive(uniffi::Record, Clone)]
 pub struct MessageKey {
     pub id: Option<u64>,
     pub mine: bool,
     pub at: u64,
+    /// A group message's author key: ids alone can collide (ADR-062).
+    pub author: Option<Vec<u8>>,
 }
 
 /// Where message `k` is in `msgs` now.
 fn row(msgs: &[Msg], k: MessageKey) -> std::result::Result<usize, String> {
+    let author = k
+        .author
+        .map(|a| <[u8; 32]>::try_from(a.as_slice()))
+        .transpose()
+        .map_err(|_| String::from("the message is gone"))?;
     let key = MsgKey {
         id: k.id,
         mine: k.mine,
         at: k.at,
+        author,
     };
     key.row(msgs)
         .ok_or_else(|| String::from("the message is gone"))
@@ -397,11 +405,7 @@ fn pin_view(msgs: &[Msg], pin: Option<termchat_engine::data::Pin>) -> Option<Pin
     let row = termchat_engine::data::pinned_row(msgs, pin.as_ref()?)?;
     let m = &msgs[row];
     let threads = engine::threads(msgs);
-    let key_of = |r: usize| MessageKey {
-        id: msgs[r].id,
-        mine: msgs[r].mine,
-        at: msgs[r].at,
-    };
+    let key_of = |r: usize| msg_key(&msgs[r]);
     Some(PinView {
         key: key_of(row),
         thread_root: threads.root(row).filter(|&root| root != row).map(key_of),
@@ -470,6 +474,8 @@ pub struct MessageView {
     pub my_reaction: Option<u8>,
     /// In a group: who wrote it, when not us (ADR-027).
     pub author: Option<String>,
+    /// That author's key, for the `MessageKey` the app builds from this.
+    pub author_key: Option<Vec<u8>>,
     /// The colour of that name, as an index into the theme's slots.
     pub author_slot: Option<u32>,
     /// In a group: each reaction once, with how many chose it.
@@ -1080,6 +1086,7 @@ fn msg_key(m: &Msg) -> MessageKey {
         id: m.id,
         mine: m.mine,
         at: m.at,
+        author: m.author.map(Vec::from),
     }
 }
 
@@ -1136,6 +1143,7 @@ fn msg_view(
         .and_then(|root| threads.and_then(|index| index.summary(root)));
     MessageView {
         mine: m.mine,
+        author_key: m.author.map(Vec::from),
         id: m.id.filter(|_| !m.deleted),
         text: engine::clean_text(
             &m.file
@@ -2727,6 +2735,20 @@ mod tests {
     impl Listener for Quiet {
         fn on_event(&self, _: Event) {}
         fn on_change(&self) {}
+    }
+
+    #[test]
+    fn a_key_tells_two_authors_of_one_id_apart() {
+        // Audit 2026-12-07, finding 4: same id, same second, two members.
+        let msgs: Vec<Msg> = [1u8, 2]
+            .map(|a| {
+                let mut m = Msg::default();
+                (m.id, m.at, m.author) = (Some(7), 100, Some([a; 32]));
+                m
+            })
+            .into();
+        assert_eq!(row(&msgs, msg_key(&msgs[1])), Ok(1));
+        assert_eq!(row(&msgs, msg_key(&msgs[0])), Ok(0));
     }
 
     #[test]

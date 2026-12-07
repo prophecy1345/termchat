@@ -133,7 +133,7 @@ fun Group(m: Model, index: UInt) {
         ) {
             // W2: a thread's answers live in the thread, not in the group's list.
             items(messages.filter { !it.inThread }.asReversed()) { msg ->
-                val key = MessageKey(msg.id, msg.mine, msg.at)
+                val key = MessageKey(msg.id, msg.mine, msg.at, msg.authorKey)
                 Bubble(msg, true, canPin = canPinGroup, pinned = groupPin?.key == key, openMenu = pinMenu && groupPin?.key == key, menuShown = { pinMenu = false }, act = { what ->
                     when (what) {
                         // W2: an answer in a group goes into the message's thread; a document keeps a plain answer.

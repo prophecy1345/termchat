@@ -2043,6 +2043,9 @@ pub struct MsgKey {
     pub id: Option<u64>,
     pub mine: bool,
     pub at: u64,
+    /// In a group two members may pick one id in one second (ADR-062;
+    /// audit 2026-12-07, finding 4).
+    pub author: Option<Ed25519Key>,
 }
 
 impl MsgKey {
@@ -2051,6 +2054,7 @@ impl MsgKey {
             id: m.id,
             mine: m.mine,
             at: m.at,
+            author: m.author,
         }
     }
 

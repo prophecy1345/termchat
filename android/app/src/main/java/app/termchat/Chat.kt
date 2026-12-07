@@ -327,7 +327,7 @@ fun Chat(m: Model, index: UInt, ask: String? = null) {
             contentPadding = PaddingValues(vertical = 12.dp),
         ) {
             items(shown.asReversed()) { (_, msg) ->
-                val key = MessageKey(msg.id, msg.mine, msg.at)
+                val key = MessageKey(msg.id, msg.mine, msg.at, msg.authorKey)
                 val act: (String) -> Unit = { what ->
                     when (what) {
                         "answer" -> compose = Compose(key, false, msg.text.lineSequence().first())

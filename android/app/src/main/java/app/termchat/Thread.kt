@@ -66,7 +66,7 @@ fun ThreadScreen(m: Model, thread: Screen.Thread) {
             contentPadding = PaddingValues(vertical = 12.dp),
         ) {
             items(msgs) { msg ->
-                val key = MessageKey(msg.id, msg.mine, msg.at)
+                val key = MessageKey(msg.id, msg.mine, msg.at, msg.authorKey)
                 // In the thread every answer is to its first message: no quote, as on the desktop.
                 Bubble(msg.copy(quote = null), true, { what ->
                     when (what) {
