@@ -3663,7 +3663,8 @@ impl Engine {
     }
 
     /// ADR-042, amendment 5: apply one mute write when it wins the register:
-    /// first `at`, then the writer key, then mute over unmute.
+    /// first `at`, then the writer key; on the same key a mute beats an
+    /// unmute, and between two mutes the later `until` wins.
     fn apply_mod_mute(
         &mut self,
         g: usize,
@@ -3683,7 +3684,14 @@ impl Engine {
         let wins = match self.data.groups[g].mute_of(&member) {
             None => true,
             Some(old) => {
-                (write.at, write.by, write.until.is_some()) > (old.at, old.by, old.until.is_some())
+                (write.at, write.by) > (old.at, old.by)
+                    || (write.at == old.at
+                        && write.by == old.by
+                        && match (write.until, old.until) {
+                            (Some(new), Some(old_end)) => new > old_end,
+                            (Some(_), None) => true,
+                            _ => false,
+                        })
             }
         };
         if !wins {
@@ -3890,7 +3898,10 @@ impl Engine {
             return Err("not allowed".into());
         }
         let list_no = self.data.groups[g].current_admin_no();
-        let at = now();
+        let now = now();
+        let at = self.data.groups[g]
+            .mute_of(who)
+            .map_or(now, |old| now.max(old.at.saturating_add(1)));
         let until = Some(at.saturating_add(seconds));
         self.apply_mod_mute(g, self.me(), *who, list_no, at, until);
         self.send_group_body(
@@ -3911,7 +3922,10 @@ impl Engine {
             return Err("not allowed".into());
         }
         let list_no = self.data.groups[g].current_admin_no();
-        let at = now();
+        let now = now();
+        let at = self.data.groups[g]
+            .mute_of(who)
+            .map_or(now, |old| now.max(old.at.saturating_add(1)));
         self.apply_mod_mute(g, self.me(), *who, list_no, at, None);
         self.send_group_body(
             g,
@@ -5351,6 +5365,43 @@ mod tests {
             ]
         );
     }
+    /// ADR-042, amendment 5: a sender's next write wins even inside one
+    /// second; equal-time conflicts follow the wire ordering rule.
+    #[tokio::test]
+    async fn a_next_mute_write_wins_and_equal_time_follows_the_rule() {
+        let (mut e, dir) = offline_engine("mute-order");
+        let g = e.create_group("ops").unwrap();
+        let me = e.me();
+        let member = [7; 32];
+        let row = |key: Ed25519Key, byte: u8| RosterMember {
+            ed25519: key,
+            curve25519: [byte; 32],
+            nickname: byte.to_string(),
+            reader: [byte; 16],
+        };
+        e.data.groups[g].roster.as_mut().unwrap().members = vec![row(me, 1), row(member, 7)];
+        e.mute_member(g, &member, proto::MUTE_HOUR).unwrap();
+        let first = e.data.groups[g].mute_of(&member).copied().unwrap();
+        e.unmute_member(g, &member).unwrap();
+        let lifted = e.data.groups[g].mute_of(&member).copied().unwrap();
+        assert!(lifted.until.is_none() && lifted.at > first.at);
+
+        let base = lifted.at + 1;
+        e.apply_mod_mute(g, me, member, 0, base, Some(base + proto::MUTE_HOUR));
+        e.apply_mod_mute(g, me, member, 0, base, Some(base + proto::MUTE_DAY));
+        assert_eq!(
+            e.data.groups[g].mute_of(&member).unwrap().until,
+            Some(base + proto::MUTE_DAY)
+        );
+        e.apply_mod_mute(g, me, member, 0, base, None);
+        assert_eq!(
+            e.data.groups[g].mute_of(&member).unwrap().until,
+            Some(base + proto::MUTE_DAY),
+            "on one key and time a mute still beats an unmute"
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     /// ADR-042, amendment 5: the direction bit is part of the target, so a
     /// forged opposite-direction reference cannot remove the author's line.
     #[tokio::test]
