@@ -22,6 +22,9 @@ pub struct Settings {
     pub show_formatting: bool,
     /// A system sound for new messages (ADR-008).
     pub sound: bool,
+    /// A custom sound file for new messages; only its path is stored, never in
+    /// a backup (ADR-008, amendment 1).
+    pub sound_file: Option<PathBuf>,
     /// A system notification for new messages, without name or text.
     pub notify: bool,
     /// The desktop window's theme; it starts with the Android look (ADR-018).
@@ -47,6 +50,7 @@ impl Default for Settings {
             sidebar: 28,
             show_formatting: true,
             sound: true,
+            sound_file: None,
             notify: false,
             desktop_theme: "termchat".into(),
             keep_in_tray: false,
@@ -137,6 +141,7 @@ mod tests {
             theme: "nord".into(),
             show_formatting: false,
             keep_in_tray: true,
+            sound_file: Some(PathBuf::from("/tmp/sound.wav")),
             ..Settings::default()
         };
         s.save(&path).unwrap();
@@ -145,6 +150,7 @@ mod tests {
         let old = Settings::load(&path);
         assert!(old.show_formatting);
         assert!(!old.keep_in_tray);
+        assert_eq!(old.sound_file, None);
         std::fs::write(&path, b"{oops").unwrap();
         assert_eq!(Settings::load(&path), Settings::default());
         let _ = std::fs::remove_dir_all(&dir);
