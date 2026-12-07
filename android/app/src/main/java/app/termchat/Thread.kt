@@ -50,10 +50,12 @@ fun ThreadScreen(m: Model, thread: Screen.Thread) {
     // An edit of our message, by key: rows move as older ones expire.
     var edit by remember(thread.root) { mutableStateOf<Pair<MessageKey, String>?>(null) }
     var unsend by remember(thread.root) { mutableStateOf<MessageKey?>(null) }
+    var moddelete by remember(thread.root) { mutableStateOf<MessageKey?>(null) }
     var forwarding by remember(thread.root) { mutableStateOf<MessageKey?>(null) }
     var reminding by remember(thread.root) { mutableStateOf<ULong?>(null) }
     var voters by remember(thread.root) { mutableStateOf<Pair<String, ULong>?>(null) }
-    val gid = a.groups().firstOrNull { it.index == thread.index }?.id
+    val group = a.groups().firstOrNull { it.index == thread.index }
+    val gid = group?.id
     Column(Modifier.fillMaxSize()) {
         Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
             IconTap("back", "Back to the chat") { back() }
@@ -75,6 +77,7 @@ fun ThreadScreen(m: Model, thread: Screen.Thread) {
                             text = TextFieldValue(msg.text, TextRange(msg.text.length))
                         }
                         "delete" -> unsend = key
+                        "mod-delete" -> moddelete = key
                         "copy" -> copySensitive(context, msg.text)
                         "forward" -> forwarding = key
                         "remind" -> reminding = msg.id
@@ -129,7 +132,7 @@ fun ThreadScreen(m: Model, thread: Screen.Thread) {
         // The same formatting and emoji as the group's field, for this field.
         val focus = remember(thread.root) { FocusRequester() }
         var emoji by remember { mutableStateOf(false) }
-        FormatBar(
+        if (group?.ownMutedUntil == null) FormatBar(
             runCatching { a.emojiSprite(":smile:")?.rows }.getOrNull(),
             if (emoji) {
                 {
@@ -146,7 +149,12 @@ fun ThreadScreen(m: Model, thread: Screen.Thread) {
             updateText(mark.insert(text))
             focus.requestFocus()
         }
-        Row(Modifier.fillMaxWidth().padding(12.dp), verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        group?.ownMutedUntil?.let { end ->
+            Row(Modifier.fillMaxWidth().padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text("Muted until ${laterAt(context, end)}", style = Tc.mono.copy(color = Tc.warn))
+            }
+        }
+        if (group?.ownMutedUntil == null) Row(Modifier.fillMaxWidth().padding(12.dp), verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             Field(text, updateText, "Answer in the thread", Modifier.weight(1f).heightIn(min = 48.dp).focusRequester(focus), singleLine = false, maxLines = 6)
             Flat(if (edit != null) "Save" else "Send", enabled = text.text.isNotBlank(), color = Tc.lime, modifier = Modifier.height(48.dp)) {
                 runCatching {
@@ -191,6 +199,23 @@ fun ThreadScreen(m: Model, thread: Screen.Thread) {
                 }
             },
             dismissButton = { Flat("Cancel", color = Tc.dim) { unsend = null } },
+        )
+    }
+    moddelete?.let { at ->
+        AlertDialog(
+            onDismissRequest = { moddelete = null },
+            containerColor = Tc.surface,
+            shape = corner,
+            title = { Text("Delete the message?", style = Tc.name) },
+            text = { Text("Apps that accept the removal wipe it and show who removed it. A copy or screenshot someone made stays.", style = Tc.mono) },
+            confirmButton = {
+                Flat("Delete for everyone", color = Tc.danger) {
+                    runCatching { a.moderatorDeleteGroupMessage(thread.index, at) }.onFailure(fail)
+                    moddelete = null
+                    m.changed()
+                }
+            },
+            dismissButton = { Flat("Cancel", color = Tc.dim) { moddelete = null } },
         )
     }
 }

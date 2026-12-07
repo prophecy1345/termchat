@@ -768,7 +768,7 @@ internal fun Bubble(msg: MessageView, rich: Boolean, act: (String) -> Unit, grou
                     }
                 }
                 when {
-                    msg.deleted -> Text("message deleted", style = gone)
+                    msg.deleted -> Text(msg.removedBy?.let { "Message removed by $it" } ?: "message deleted", style = gone)
                     msg.fileName != null -> Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         PixelIcon("document", Tc.lime, 14.dp)
                         Text(msg.text, style = Tc.mono)
@@ -812,6 +812,7 @@ internal fun Bubble(msg: MessageView, rich: Boolean, act: (String) -> Unit, grou
                     if (msg.poll == null) item("Edit", "edit")
                     item(if (group) "Delete for everyone" else if (star != null) "Delete" else "Delete for both", "delete")
                 }
+                if (rich && msg.pointable && !msg.mine && msg.moderatorRemovable) item("Delete for everyone", "mod-delete")
                 if (msg.id != null && !inThread) item("Select", "pick")
             }
         }

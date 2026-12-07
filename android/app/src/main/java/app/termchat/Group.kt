@@ -54,6 +54,7 @@ fun Group(m: Model, index: UInt) {
         text = it
     }
     var unsend by remember(index) { mutableStateOf<MessageKey?>(null) }
+    var moddelete by remember(index) { mutableStateOf<MessageKey?>(null) }
     var forwarding by remember(index) { mutableStateOf<MessageKey?>(null) }
     var reminding by remember(index) { mutableStateOf<ULong?>(null) }
     var voters by remember(g.id) { mutableStateOf<Pair<String, ULong>?>(null) }
@@ -143,6 +144,7 @@ fun Group(m: Model, index: UInt) {
                         }
                         "edit" -> { compose = Triple(key, true, ""); text = TextFieldValue(msg.text, TextRange(msg.text.length)); a.setGroupDraft(index, "") }
                         "delete" -> unsend = key
+                        "mod-delete" -> moddelete = key
                         "copy" -> copySensitive(context, msg.text)
                         "forward" -> forwarding = key
                         "ask-pack" -> a.missingEmojiPack(msg.text)?.split('/')?.let { (p, n) ->
@@ -227,7 +229,7 @@ fun Group(m: Model, index: UInt) {
             PickBar(p.size, { dialog = "delete-here" }) { picked = null }
         }
         var emoji by remember { mutableStateOf(false) }
-        if (picked == null && !g.left) FormatBar(
+        if (picked == null && !g.left && g.ownMutedUntil == null) FormatBar(
             runCatching { a.emojiSprite(":smile:")?.rows }.getOrNull(),
             if (emoji) {
                 {
@@ -244,7 +246,12 @@ fun Group(m: Model, index: UInt) {
             updateText(mark.insert(text))
             focus.requestFocus()
         }
-        if (picked == null) Row(Modifier.fillMaxWidth().padding(12.dp), verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        if (picked == null && g.ownMutedUntil != null) {
+            Row(Modifier.fillMaxWidth().padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text("Muted until ${laterAt(context, g.ownMutedUntil!!)}", style = Tc.mono.copy(color = Tc.warn))
+            }
+        }
+        if (picked == null && g.ownMutedUntil == null) Row(Modifier.fillMaxWidth().padding(12.dp), verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             if (g.expiresIn != null) IconText("timer", span(g.expiresIn), Tc.small, Tc.lime)
             Box(
                 Modifier.size(48.dp).border(1.dp, Tc.line, corner)
@@ -307,6 +314,13 @@ fun Group(m: Model, index: UInt) {
                 "unmake" -> Confirm(m, "Remove $name as admin?", "They stay a member. The group moves to a new queue, so the key they held opens nothing.", "Remove admin", { dialog = null }) {
                     runCatching { a.removeAdmin(index, fp) }.onFailure(fail)
                 }
+                "makemod" -> Confirm(m, "Make $name a moderator?", "They can remove ordinary members' messages and mute ordinary members. They cannot invite, remove members, pin, or act on admins and other moderators.", "Make moderator", { dialog = null }) {
+                    runCatching { a.makeModerator(index, fp) }.onFailure(fail)
+                }
+                "unmakemod" -> Confirm(m, "Remove $name as moderator?", "They stay a member. Making them an admin or removing them from the group ends the role too.", "Remove moderator", { dialog = null }) {
+                    runCatching { a.removeModerator(index, fp) }.onFailure(fail)
+                }
+                "mute" -> MuteMember(m, index, fp, name, fail) { dialog = null }
                 "hand", "handleave" -> Confirm(
                     m, "Hand the group to $name?",
                     "They become the main admin and move the group to a new queue. You can no longer remove people, set the timer or make admins." +
@@ -330,6 +344,11 @@ fun Group(m: Model, index: UInt) {
             runCatching { a.deleteGroupMessage(index, at) }.onFailure(fail)
         }
     }
+    moddelete?.let { at ->
+        Confirm(m, "Delete the message?", "Apps that accept the removal wipe it and show who removed it. A copy or screenshot someone made stays.", "Delete for everyone", { moddelete = null }) {
+            runCatching { a.moderatorDeleteGroupMessage(index, at) }.onFailure(fail)
+        }
+    }
 }
 
 @Composable
@@ -340,6 +359,44 @@ private fun RemoveMember(m: Model, index: UInt, fp: String, name: String, fail: 
     }
 }
 
+
+@Composable
+private fun MuteMember(m: Model, index: UInt, fp: String, name: String, fail: (Throwable) -> Unit, close: () -> Unit) {
+    val a = m.account ?: return
+    val member = runCatching { a.groupMembers(index) }.getOrDefault(emptyList()).firstOrNull { it.fingerprint == fp }
+    val context = androidx.compose.ui.platform.LocalContext.current
+    AlertDialog(
+        onDismissRequest = close,
+        containerColor = Tc.surface,
+        shape = corner,
+        title = { Text("Mute $name?", style = Tc.name) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("Their app stops offering the input, and apps hide what they write during the timeout. A modified client can still write: this is a cooperative timeout, not a ban.", style = Tc.mono)
+                member?.mutedUntil?.let { Text("Muted until ${laterAt(context, it)} now.", style = Tc.small.copy(color = Tc.warn)) }
+            }
+        },
+        confirmButton = {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                listOf("1 hour" to 3600uL, "1 day" to 86400uL, "7 days" to 604800uL).forEach { (label, seconds) ->
+                    Flat(label, color = Tc.lime) {
+                        runCatching { a.muteMember(index, fp, seconds) }.onFailure(fail)
+                        close()
+                    }
+                }
+            }
+        },
+        dismissButton = {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (member?.mutedUntil != null) Flat("Unmute", color = Tc.warn) {
+                    runCatching { a.unmuteMember(index, fp) }.onFailure(fail)
+                    close()
+                }
+                Flat("Close", color = Tc.dim, onClick = close)
+            }
+        },
+    )
+}
 
 @Composable
 private fun GroupHeader(m: Model, g: GroupView, ask: (String) -> Unit) {
@@ -410,11 +467,17 @@ private fun Members(m: Model, g: GroupView, ask: (String) -> Unit, close: () -> 
                         Avatar(p.name, 32.dp, contacts.firstOrNull { it.fingerprint == p.fingerprint }?.icon)
                         Column(Modifier.weight(1f).padding(start = 10.dp)) {
                             Text(p.name + if (p.me) " (you)" else "", style = Tc.mono)
-                            Text(p.fingerprint.take(11) + if (p.mainAdmin) " · MAIN ADMIN" else if (p.admin) " · ADMIN" else "", style = Tc.small)
+                            Text(
+                                p.fingerprint.take(11) +
+                                    (if (p.mainAdmin) " · MAIN ADMIN" else if (p.admin) " · ADMIN" else if (p.moderator) " · MODERATOR" else "") +
+                                    (if (p.mutedUntil != null) " · MUTED" else ""),
+                                style = Tc.small,
+                            )
                         }
                         // ADR-042: the main admin acts on others; a helper steps down.
                         val stepDown = p.me && p.admin && !p.mainAdmin && g.admin
-                        if ((g.mainAdmin && !p.me) || stepDown) Box {
+                        val canMute = !p.me && runCatching { a.canMuteMember(g.index, p.fingerprint) }.getOrDefault(false)
+                        if ((g.mainAdmin && !p.me) || stepDown || canMute) Box {
                             IconTap("menu", "Member actions") { actions = true }
                             DropdownMenu(actions, { actions = false }) {
                                 val item = @Composable { label: String, go: String ->
@@ -423,11 +486,18 @@ private fun Members(m: Model, g: GroupView, ask: (String) -> Unit, close: () -> 
                                 if (stepDown) {
                                     item("Step down", "stepdown")
                                 } else {
-                                    if (p.admin) item("Remove admin", "unmake:${p.fingerprint}")
-                                    else item("Make admin", "make:${p.fingerprint}")
-                                    item("Hand over", "hand:${p.fingerprint}")
-                                    item("Hand over and leave", "handleave:${p.fingerprint}")
-                                    item("Remove", p.fingerprint)
+                                    if (g.mainAdmin) {
+                                        if (p.admin) item("Remove admin", "unmake:${p.fingerprint}")
+                                        else item("Make admin", "make:${p.fingerprint}")
+                                        if (!p.admin) {
+                                            if (p.moderator) item("Remove moderator", "unmakemod:${p.fingerprint}")
+                                            else item("Make moderator", "makemod:${p.fingerprint}")
+                                        }
+                                        item("Hand over", "hand:${p.fingerprint}")
+                                        item("Hand over and leave", "handleave:${p.fingerprint}")
+                                        item("Remove", p.fingerprint)
+                                    }
+                                    if (canMute) item("Mute", "mute:${p.fingerprint}")
                                 }
                             }
                         }
