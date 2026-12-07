@@ -3,7 +3,7 @@
 Shown inside termchat.app: Ctrl+P, n in the terminal, Settings → What's new in
 the desktop app.
 
-## Unreleased
+## 0.61.0
 
 - Desktop and terminal: a custom notification sound file can be chosen
   in Settings; Default sound returns to the system sound and Play checks

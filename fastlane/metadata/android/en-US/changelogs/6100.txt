@@ -1,0 +1,1 @@
+Notification sound in Settings opens the system sound choice for new messages.
