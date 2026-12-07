@@ -49,6 +49,16 @@ So ask more than "can someone read my messages?":
 
 Privacy should be a property of the design, not a promise.
 
+## As minimal as you want it
+
+Software tends to grow into something other than what you chose. A simple messenger turns, a few years later, into stories, feeds, channels, payments and assistants. Even unused, they stay on screen, with dots and banners asking to be tried.
+
+termchat.app takes the other road. Anything beyond plain messaging is something you turn on, not something you learn to ignore. What you do not use is not in your interface: no empty tabs, no idle buttons, no "try this" banners. Two people on the same version can see two different apps, a handful of contacts for one and a daily workspace for the other.
+
+Minimal does not have to mean few features. It means complexity stays optional. If twenty features arrive in the next few years and you need none of them, the app you open should look the way it did on the day you chose it.
+
+Today an AI contact exists only once you add one. Notes is still always shown; it is getting the same switch.
+
 ## What termchat.app is, and what it is not
 
 termchat.app is not meant to replace every messenger, and it does not want to be another place to spend a whole life. It is one more compartment: a separate channel that lives apart from the usual ecosystems.
