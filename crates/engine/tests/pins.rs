@@ -385,7 +385,21 @@ async fn the_main_admin_pins_for_the_whole_group_and_members_cannot() {
 
     // Alice unpins: the bar goes everywhere.
     e[0].unpin_group(0).unwrap();
-    pump(&mut e, |e| e.iter().all(|x| !x.group_has_pin(0))).await;
+    let alice = e[0].me();
+    let unpins = move |x: &Engine| {
+        x.data.groups[0]
+            .modlog
+            .iter()
+            .filter(
+                |row| matches!(row.event, ModLogEvent::MessageUnpinned { by, .. } if by == alice),
+            )
+            .count()
+    };
+    // Alice logs her own unpin only once its echo comes back (ADR-065).
+    pump(&mut e, |e| {
+        e.iter().all(|x| !x.group_has_pin(0) && unpins(x) > 0)
+    })
+    .await;
     assert!(
         e[1].data.groups[0]
             .messages
@@ -393,15 +407,7 @@ async fn the_main_admin_pins_for_the_whole_group_and_members_cannot() {
             .any(|m| m.text.ends_with("unpinned the message"))
     );
     for (n, x) in e.iter().enumerate() {
-        assert_eq!(
-            x.data.groups[0]
-                .modlog
-                .iter()
-                .filter(|row| matches!(row.event, ModLogEvent::MessageUnpinned { by, .. } if by == e[0].me()))
-                .count(),
-            1,
-            "one verified unpin row for {n}"
-        );
+        assert_eq!(unpins(x), 1, "one verified unpin row for {n}");
     }
     std::fs::remove_dir_all(&dir).unwrap();
 }
