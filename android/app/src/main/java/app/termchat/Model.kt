@@ -363,7 +363,7 @@ class Model(private val context: Context) : Listener {
     private fun b64(b: ByteArray) = Base64.encodeToString(b, Base64.NO_WRAP)
 
     /** The id of the document at [uri], from its first bytes: the header is enough. */
-    private fun idAt(uri: Uri): ByteArray? = runCatching {
+    fun idAt(uri: Uri): ByteArray? = runCatching {
         context.contentResolver.openInputStream(uri)?.use { s ->
             val head = ByteArray(4096)
             var n = 0
