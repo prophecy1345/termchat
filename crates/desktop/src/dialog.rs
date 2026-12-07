@@ -146,6 +146,8 @@ pub enum Dialog {
     },
     /// The open group's members.
     Members,
+    /// ADR-065: the open group's local moderation log.
+    ModLog,
     /// Contacts the admin can invite to the open group; why the last failed.
     InviteToGroup(String),
     /// Remove this member from the open group?
@@ -1167,6 +1169,47 @@ impl Chat {
                     return false;
                 }
                 !close
+            }
+            Dialog::ModLog => {
+                let Some(g) = self.open_group() else {
+                    return false;
+                };
+                ui.set_width(640.0);
+                ui.heading("Moderation log");
+                ui.add_space(6.0);
+                ui.label("Times are when this device learned the action, shown in UTC.");
+                ui.add_space(8.0);
+                let rows = self.engine.group_modlog(g);
+                if rows.is_empty() {
+                    ui.label(
+                        "No moderation actions are known yet. The log starts when this device joins                          the group and starts anew after Clear history or a rejoin.",
+                    );
+                } else {
+                    egui::ScrollArea::vertical()
+                        .max_height(430.0)
+                        .show(ui, |ui| {
+                            for row in rows {
+                                let mut text = format!(
+                                    "{} · {} · {}",
+                                    termchat_engine::engine::utc_minute(row.at),
+                                    row.actor,
+                                    row.action
+                                );
+                                if let Some(subject) = row.subject {
+                                    text.push_str(" · ");
+                                    text.push_str(&subject);
+                                }
+                                let text = RichText::new(text).monospace();
+                                ui.label(match row.uncertain {
+                                    true => text.color(p.warn),
+                                    false => text,
+                                });
+                                ui.add_space(4.0);
+                            }
+                        });
+                }
+                ui.add_space(12.0);
+                !close_button(ui)
             }
             Dialog::InviteToGroup(error) => {
                 let Some(g) = self.open_group() else {

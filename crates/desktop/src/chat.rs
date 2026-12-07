@@ -2462,6 +2462,11 @@ fn group_menu(ui: &mut egui::Ui, p: &Pal, group: &Group, admin: bool) -> Option<
     pick(ui, RichText::new("Export"), Menu::Open(Dialog::Export));
     menu_heading(ui, p, "GROUP", false);
     pick(ui, RichText::new("Members"), Menu::Open(Dialog::Members));
+    pick(
+        ui,
+        RichText::new("Moderation log"),
+        Menu::Open(Dialog::ModLog),
+    );
     if admin {
         pick(
             ui,
