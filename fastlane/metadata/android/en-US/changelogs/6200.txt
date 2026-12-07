@@ -1,0 +1,1 @@
+Groups have a Moderation log in the group menu: who added, removed or made whom admin, and who pinned a message, as this device verified it.

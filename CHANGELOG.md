@@ -3,7 +3,7 @@
 Shown inside termchat.app: Ctrl+P, n in the terminal, Settings → What's new in
 the desktop app.
 
-## Unreleased
+## 0.62.0
 
 - Groups: a local Moderation log in the terminal, desktop and Android apps
   shows verified member, admin and pin actions, newest first. It is never
