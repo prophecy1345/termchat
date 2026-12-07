@@ -323,6 +323,10 @@ class Model(private val context: Context) : Listener {
         account?.destroy()
         account = null
         dropThreadDraft()
+        // A pending share or one still importing must not outlive the account
+        // (audit 2026-12-07, finding 8).
+        share = null
+        shareSeq++
         leaving = false
         wipeAnyway = null
         wipedNote = note
