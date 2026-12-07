@@ -579,10 +579,12 @@ async fn connection(shared: Arc<Shared>, mut ws: WebSocket, origin: Origin) {
         if spent {
             over_budget(&mut relay, origin);
         }
-        let n = relay.connections.entry(origin).or_default();
-        let ok = !spent && *n < limits.connections(origin);
+        // Counted only once taken: a refused IP must not stay at zero for
+        // ever (audit 2026-12-07, finding 11).
+        let ok = !spent
+            && relay.connections.get(&origin).copied().unwrap_or(0) < limits.connections(origin);
         if ok {
-            *n += 1;
+            *relay.connections.entry(origin).or_default() += 1;
             relay.stats.connections[via(origin)] += 1;
         }
         ok
