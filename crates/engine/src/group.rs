@@ -2222,8 +2222,19 @@ impl Engine {
         }
         let own = self.identity_key();
         let new = Self::pin_write(sender, target.zip(author), at, &own);
-        if self.data.groups[g].pin == Some(new) {
-            self.modlog_pin(g, sender, new, None);
+        self.modlog_heard_pin(g, sender, new);
+    }
+
+    /// ADR-065: a verified pin write heard from the relay is logged when it
+    /// wins the heard register; an unpin names what that register held.
+    fn modlog_heard_pin(&mut self, g: usize, sender: Ed25519Key, new: crate::data::Pin) {
+        let own = self.identity_key();
+        let group = &mut self.data.groups[g];
+        // Data from 0.62.0 has none yet: the first unpin then goes without
+        // its target, as ADR-065 allows.
+        let previous = group.pin_heard.and_then(|pin| pin.target);
+        if crate::data::apply_pin(&mut group.pin_heard, new, &own) {
+            self.modlog_pin(g, sender, new, previous);
         }
     }
 
@@ -2458,9 +2469,8 @@ impl Engine {
                     return;
                 }
                 let new = Self::pin_write(sender, target.zip(author), at, &own);
-                let previous = self.data.groups[g].pin.and_then(|pin| pin.target);
+                self.modlog_heard_pin(g, sender, new);
                 if crate::data::apply_pin(&mut self.data.groups[g].pin, new, &own) {
-                    self.modlog_pin(g, sender, new, previous);
                     let name = self.member_name(g, &sender);
                     self.group_system(
                         g,

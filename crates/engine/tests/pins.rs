@@ -427,5 +427,35 @@ async fn the_main_admin_pins_for_the_whole_group_and_members_cannot() {
         e[0].send_group(0, "disk is back").unwrap();
         pump(&mut e, |e| e.iter().all(|x| x.group_has_pin(0))).await;
     }
+
+    // A pin and an unpin before either echo comes back: alice logs both, the
+    // unpin with its target, as the others do (audit 2026-12-07, finding 5).
+    e[0].pin_group_message(0, row).unwrap();
+    e[0].unpin_group(0).unwrap();
+    pump(&mut e, |e| e.iter().all(|x| unpins(x) == 2)).await;
+    let pins = |x: &Engine| {
+        x.data.groups[0]
+            .modlog
+            .iter()
+            .filter(|row| matches!(row.event, ModLogEvent::MessagePinned { .. }))
+            .count()
+    };
+    for (n, x) in e.iter().enumerate() {
+        assert_eq!(pins(x), pins(&e[1]), "the same pins for {n}");
+        let last = x.data.groups[0]
+            .modlog
+            .iter()
+            .rev()
+            .find_map(|row| match row.event {
+                ModLogEvent::MessageUnpinned { target, .. } => Some(target),
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(
+            last.map(|t| t.1),
+            Some(bob),
+            "the unpin names its target for {n}"
+        );
+    }
     std::fs::remove_dir_all(&dir).unwrap();
 }

@@ -402,6 +402,11 @@ pub struct Group {
     /// that held nothing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pin_undo: Option<Option<Pin>>,
+    /// ADR-065: the register from writes heard back from the relay only, in
+    /// its order; the log reads this, not our optimistic `pin` (audit
+    /// 2026-12-07, finding 5).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pin_heard: Option<Pin>,
 }
 
 /// The roster ours replaced, to judge a rival of the same number against:
