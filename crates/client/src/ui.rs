@@ -1840,6 +1840,17 @@ fn popup_pane(
             let buttons = [("↵ add pack", true, key(KeyCode::Enter)), cancel];
             window(f, t, h, "add emoji pack", lines, &buttons, 70, false);
         }
+        Popup::ChooseSound(input) => {
+            let lines = vec![
+                Line::from(
+                    "Absolute path of the sound file. Only its name is shown; the path is not in a backup.",
+                ),
+                Line::from(""),
+                field(t, input, Some(input.cursor_chars()), 66),
+            ];
+            let buttons = [("↵ choose", true, key(KeyCode::Enter)), cancel];
+            window(f, t, h, "choose sound", lines, &buttons, 74, false);
+        }
         Popup::Pack { pack, at } => {
             let info = m.engine.emoji_packs().get(*pack).cloned();
             let items = vec![

@@ -11,6 +11,13 @@ use zeroize::Zeroizing;
 
 use crate::chat::{Chat, Pal};
 
+#[cfg(target_os = "macos")]
+const SOUND_EXTENSIONS: &[&str] = &["aiff", "aif", "wav", "mp3", "m4a"];
+#[cfg(all(not(target_os = "macos"), not(windows)))]
+const SOUND_EXTENSIONS: &[&str] = &["wav", "ogg", "oga", "flac", "mp3"];
+#[cfg(windows)]
+const SOUND_EXTENSIONS: &[&str] = &["wav"];
+
 /// A message acted on from a dialog went meanwhile (it expired, or was deleted).
 const GONE: &str = "the message is gone";
 
@@ -1718,7 +1725,42 @@ impl Chat {
                             .spacing([24.0, 10.0])
                             .show(ui, |ui| {
                                 ui.label("New messages");
-                                ui.checkbox(&mut s.sound, "Play the system sound");
+                                ui.checkbox(&mut s.sound, "Play a sound");
+                                ui.end_row();
+                                ui.label("Sound file");
+                                let name = s
+                                    .sound_file
+                                    .as_deref()
+                                    .and_then(|p| p.file_name())
+                                    .map(|n| termchat_engine::clean(&n.to_string_lossy()))
+                                    .unwrap_or_else(|| "system default".into());
+                                ui.label(&name);
+                                ui.end_row();
+                                ui.label("");
+                                ui.horizontal(|ui| {
+                                    if ui.button("Choose sound").clicked()
+                                        && let Some(path) = rfd::FileDialog::new()
+                                            .add_filter("sound", SOUND_EXTENSIONS)
+                                            .pick_file()
+                                    {
+                                        match termchat_engine::notify::validate_sound_file(&path) {
+                                            Ok(()) => s.sound_file = Some(path),
+                                            Err(e) => {
+                                                self.status = format!("sound not changed: {e}")
+                                            }
+                                        }
+                                    }
+                                    if ui.button("Default sound").clicked() {
+                                        s.sound_file = None;
+                                    }
+                                    if ui.button("Play").clicked()
+                                        && !termchat_engine::notify::sound_custom(
+                                            s.sound_file.as_deref(),
+                                        )
+                                    {
+                                        self.status = "no sound player found".into();
+                                    }
+                                });
                                 ui.end_row();
                                 ui.label("");
                                 ui.checkbox(

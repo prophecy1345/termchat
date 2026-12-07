@@ -2,10 +2,11 @@
 //! the message, not even the sender's name, reaches another program.
 
 use std::io::Write;
+use std::path::Path;
 
-/// The system's notification sound; the terminal bell if no player is found.
-pub fn sound() {
-    if !termchat_engine::notify::sound() {
+/// The chosen notification sound; the terminal bell if no player is found.
+pub fn sound(custom: Option<&Path>) {
+    if !termchat_engine::notify::sound_custom(custom) {
         emit("\x07");
     }
 }

@@ -110,6 +110,7 @@ pub enum Popup {
         at: usize,
     },
     AddPack(Input),
+    ChooseSound(Input),
     Pack {
         pack: usize,
         at: usize,
@@ -1832,12 +1833,23 @@ impl Main {
                 .iter()
                 .map(|(name, _)| row(name, *name == s.theme))
                 .collect(),
-            1 => vec![
-                row("sound for new messages", s.sound),
-                row("system notification: \"termchat: new message\"", s.notify),
-                row("delivery receipts: tell contacts it arrived", s.receipts),
-                row("read receipts: send yours, see theirs", s.read_receipts),
-            ],
+            1 => {
+                let name = s
+                    .sound_file
+                    .as_deref()
+                    .and_then(Path::file_name)
+                    .map(|n| engine::clean(&n.to_string_lossy()))
+                    .unwrap_or_else(|| "system default".into());
+                vec![
+                    row("sound for new messages", s.sound),
+                    row(&format!("Choose sound — {name}"), false),
+                    row("Default sound", false),
+                    row("Play", false),
+                    row("system notification: \"termchat: new message\"", s.notify),
+                    row("delivery receipts: tell contacts it arrived", s.receipts),
+                    row("read receipts: send yours, see theirs", s.read_receipts),
+                ]
+            }
             2 => vec![
                 row("mouse (off: the terminal selects text)", s.mouse),
                 row("show formatting", s.show_formatting),
@@ -1970,8 +1982,14 @@ impl Main {
                     .map_or(s.theme.clone(), |t| t.0.into())
             }
             (1, 0) => s.sound = !s.sound,
-            (1, 1) => s.notify = !s.notify,
-            (1, 2) => s.receipts = !s.receipts,
+            (1, 1) => return Some(Popup::ChooseSound(Input::default())),
+            (1, 2) => s.sound_file = None,
+            (1, 3) => {
+                crate::notify::sound(s.sound_file.as_deref());
+                return Some(Popup::Settings { tab, at });
+            }
+            (1, 4) => s.notify = !s.notify,
+            (1, 5) => s.receipts = !s.receipts,
             (1, _) => s.read_receipts = !s.read_receipts,
             (2, 0) => s.mouse = !s.mouse,
             (2, 1) => s.show_formatting = !s.show_formatting,
@@ -2234,6 +2252,27 @@ impl Main {
                 _ => {
                     input.on_key(k);
                     Some(Popup::AddPack(input))
+                }
+            },
+            Popup::ChooseSound(mut input) => match k.code {
+                KeyCode::Esc => None,
+                KeyCode::Enter => {
+                    let path = crate::data::expand(input.trim());
+                    self.status = match termchat_engine::notify::validate_sound_file(&path) {
+                        Ok(()) => {
+                            settings.sound_file = Some(path);
+                            match settings.save(&settings::path(&self.path)) {
+                                Ok(()) => "sound file chosen".into(),
+                                Err(e) => format!("cannot save settings: {e}"),
+                            }
+                        }
+                        Err(e) => format!("sound not changed: {e}"),
+                    };
+                    None
+                }
+                _ => {
+                    input.on_key(k);
+                    Some(Popup::ChooseSound(input))
                 }
             },
             Popup::Pack { pack, at } => {
@@ -3265,7 +3304,7 @@ fn pager(doc: Doc) -> Popup {
 fn chime(last_sound: &mut Option<Instant>, settings: &Settings, focused: Option<bool>) {
     if settings.sound && !last_sound.is_some_and(|t| t.elapsed() < SOUND_GAP) {
         *last_sound = Some(Instant::now());
-        notify::sound();
+        notify::sound(settings.sound_file.as_deref());
     }
     if settings.notify && focused != Some(true) {
         notify::system();

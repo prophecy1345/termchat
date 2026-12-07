@@ -200,6 +200,7 @@ impl eframe::App for App {
         }
         let focused = !hidden && ctx.input(|i| i.viewport().focused.unwrap_or(true));
         chat.notify = self.settings.notify;
+        chat.sound_file = self.settings.sound_file.clone();
         chat.engine.receipts = self.settings.receipts;
         chat.engine.read_receipts = self.settings.read_receipts;
         if chat.notify {

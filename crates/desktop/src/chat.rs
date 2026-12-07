@@ -1,6 +1,7 @@
 //! The unlocked window: contact list, chat, status bar (ADR-018). The look
 //! follows the Android app (ADR-011, section 5).
 
+use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use eframe::egui::{self, Align, Align2, Color32, Layout, RichText, Stroke};
@@ -226,6 +227,8 @@ pub struct Chat {
     focus_search: bool,
     /// The setting: a system notification while the window is not in front.
     pub(crate) notify: bool,
+    /// The chosen sound file, copied from settings by the shell.
+    pub(crate) sound_file: Option<PathBuf>,
     /// Messages picked to delete on this device, by id: rows move as older
     /// messages expire. `None`: not picking.
     picked: Option<Vec<Ref>>,
@@ -307,6 +310,7 @@ impl Chat {
             focus_search: false,
             folded: [false; 3],
             notify: false,
+            sound_file: None,
             picked: None,
         };
         chat.engine.resort();
@@ -524,7 +528,7 @@ impl Chat {
         }
         self.last_sound = Some(Instant::now());
         if sound {
-            notify::sound();
+            notify::sound_custom(self.sound_file.as_deref());
         }
         if shout {
             crate::badge::alert();
