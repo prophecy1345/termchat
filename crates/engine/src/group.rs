@@ -1484,7 +1484,9 @@ impl Engine {
             while self.group_link_up(g)
                 && let Some(body) = self.data.groups[g].outbox.first().cloned()
             {
-                self.send_group_body(g, body);
+                if self.try_send_group_body(g, body).is_err() {
+                    break;
+                }
                 self.data.groups[g].outbox.remove(0);
             }
             if self.data.groups[g].outbox.is_empty() {
@@ -1555,7 +1557,9 @@ impl Engine {
                 }
                 break;
             }
-            self.send_group_body(g, body);
+            if self.try_send_group_body(g, body).is_err() {
+                break;
+            }
             self.data.groups[g].outbox.remove(0);
         }
         // ADR-064: pins still waiting keep their undo; once all are sent the
@@ -3872,6 +3876,12 @@ impl Engine {
     }
 
     fn send_group_body(&mut self, g: usize, body: Body) -> Option<u64> {
+        self.try_send_group_body(g, body).ok().flatten()
+    }
+
+    /// As `send_group_body`; `Err` when the save before sending failed, so a
+    /// queued body must stay queued (audit 2026-12-07, finding 3).
+    fn try_send_group_body(&mut self, g: usize, body: Body) -> Result<Option<u64>, ()> {
         // What leaving queues goes out after it too (ADR-042): the main
         // admin's resign, a helper's last list and roster.
         let goodbye = matches!(
@@ -3882,35 +3892,36 @@ impl Engine {
                 | Body::GroupRoster { .. }
         ) && (self.data.groups[g].left || matches!(body, Body::GroupLeave { .. }));
         if !goodbye && (self.removed() || self.data.groups[g].left) {
-            return None;
+            return Ok(None);
         }
         if !self.group_link_up(g) || (!goodbye && self.group_moving(g)) {
             self.data.groups[g].outbox.push(body);
             self.persist();
-            return None;
+            return Ok(None);
         }
         let gid = self.data.groups[g].id;
         let Ok(bytes) = self.core().group_encrypt(gid, body) else {
-            return None;
+            return Ok(None);
         };
         let client_id = self.data.groups[g].next_client_id;
         self.data.groups[g].next_client_id += 1;
         if !self.persist() {
-            return None;
+            return Err(());
         }
-        self.group_send_ciphertext(
-            g,
-            ClientFrame::Send {
-                client_id,
-                send_id: self.data.groups[g].send_id,
-                envelope: Envelope {
-                    version: proto::VERSION,
-                    olm_type: OLM_TYPE_MEGOLM,
-                    body: bytes,
+        Ok(self
+            .group_send_ciphertext(
+                g,
+                ClientFrame::Send {
+                    client_id,
+                    send_id: self.data.groups[g].send_id,
+                    envelope: Envelope {
+                        version: proto::VERSION,
+                        olm_type: OLM_TYPE_MEGOLM,
+                        body: bytes,
+                    },
                 },
-            },
-        )
-        .then_some(client_id)
+            )
+            .then_some(client_id))
     }
 
     /// Group bodies that come over a chat with contact `i`.

@@ -409,5 +409,23 @@ async fn the_main_admin_pins_for_the_whole_group_and_members_cannot() {
     for (n, x) in e.iter().enumerate() {
         assert_eq!(unpins(x), 1, "one verified unpin row for {n}");
     }
+
+    // A pin made while the disk refuses writes stays queued and reaches the
+    // others once writes work again (audit 2026-12-07, finding 3).
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = |m| std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(m)).unwrap();
+        mode(0o555);
+        e[0].pin_group_message(0, row).unwrap();
+        let queued = e[0].data.groups[0]
+            .outbox
+            .iter()
+            .any(|b| matches!(b, Body::Pin { .. }));
+        mode(0o755);
+        assert!(queued, "an unsaved pin stays queued");
+        e[0].send_group(0, "disk is back").unwrap();
+        pump(&mut e, |e| e.iter().all(|x| x.group_has_pin(0))).await;
+    }
     std::fs::remove_dir_all(&dir).unwrap();
 }
