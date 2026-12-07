@@ -2152,26 +2152,7 @@ impl Engine {
 
     /// ADR-065: one verified goodbye per membership epoch.
     fn modlog_left(&mut self, g: usize, member: Ed25519Key) {
-        let mut seen = false;
-        for row in self.data.groups[g].modlog.iter().rev() {
-            match row.event {
-                ModLogEvent::Added { member: added, .. } if added == member => break,
-                ModLogEvent::Left { member: left, .. } if left == member => {
-                    seen = true;
-                    break;
-                }
-                _ => {}
-            }
-        }
-        if !seen {
-            self.data.groups[g].modlog_push(
-                now(),
-                ModLogEvent::Left {
-                    member,
-                    roster: None,
-                },
-            );
-        }
+        self.data.groups[g].modlog_left(now(), member);
     }
 
     fn modlog_target(

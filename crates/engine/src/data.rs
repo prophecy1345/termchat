@@ -579,6 +579,30 @@ impl Group {
         if self.modlog.iter().any(|row| row.event == event) {
             return;
         }
+        self.modlog_append(at, event);
+    }
+
+    /// ADR-065: one goodbye per membership epoch. A goodbye without a roster
+    /// number looks the same each time, so exact-match dedup would drop the
+    /// one after a re-add; the epoch since the last `Added` decides instead.
+    pub fn modlog_left(&mut self, at: u64, member: Ed25519Key) {
+        for row in self.modlog.iter().rev() {
+            match row.event {
+                ModLogEvent::Added { member: m, .. } if m == member => break,
+                ModLogEvent::Left { member: m, .. } if m == member => return,
+                _ => {}
+            }
+        }
+        self.modlog_append(
+            at,
+            ModLogEvent::Left {
+                member,
+                roster: None,
+            },
+        );
+    }
+
+    fn modlog_append(&mut self, at: u64, event: ModLogEvent) {
         self.modlog.push(ModLogEntry {
             learned_at: at,
             event,
@@ -2496,6 +2520,31 @@ mod tests {
         let old: Group = serde_json::from_str(&json).unwrap();
         assert!(old.modlog.is_empty());
         assert_eq!(old.modlog_dropped, 0);
+    }
+
+    /// ADR-065: a member who leaves, is added back and leaves again gets
+    /// two goodbye rows; a repeated goodbye in one epoch stays one.
+    #[test]
+    fn a_goodbye_after_a_re_add_is_logged_again() {
+        let mut group = Group::default();
+        let member = [7; 32];
+        group.modlog_left(1, member);
+        group.modlog_left(2, member);
+        group.modlog_push(
+            3,
+            ModLogEvent::Added {
+                by: Some([1; 32]),
+                member,
+                roster: 5,
+            },
+        );
+        group.modlog_left(4, member);
+        let left = group
+            .modlog
+            .iter()
+            .filter(|row| matches!(row.event, ModLogEvent::Left { .. }))
+            .count();
+        assert_eq!(left, 2);
     }
 
     /// ADR-065: backups stripped by ADR-003 carry no moderation rows.
