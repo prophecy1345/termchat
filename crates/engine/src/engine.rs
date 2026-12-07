@@ -3686,9 +3686,15 @@ impl Engine {
     /// yet, a document still coming in. Dropped messages are wiped.
     pub fn clear_chat(&mut self, i: usize) -> Result<(), String> {
         let c = self.data.contacts.get_mut(i).ok_or("no such chat")?;
+        let was = c.clone();
         c.messages.retain(on_its_way);
         c.unread = 0;
-        self.persist();
+        // Not saved: put it back, or a restart would bring it back anyway
+        // (audit 2026-12-07, finding 2).
+        if !self.persist() {
+            self.data.contacts[i] = was;
+            return Err(self.take_note());
+        }
         Ok(())
     }
 
@@ -3717,6 +3723,7 @@ impl Engine {
     pub fn clear_group_history(&mut self, g: usize) -> Result<(), String> {
         let own = self.identity_key();
         let group = self.data.groups.get_mut(g).ok_or("no such group")?;
+        let was = group.clone();
         group.messages.retain(on_its_way);
         let kept: Vec<u64> = group.messages.iter().filter_map(|m| m.id).collect();
         group.reactions.retain(|(id, _, _)| kept.contains(id));
@@ -3724,7 +3731,10 @@ impl Engine {
         group.unread = 0;
         group.modlog.clear();
         group.modlog_dropped = 0;
-        self.persist();
+        if !self.persist() {
+            self.data.groups[g] = was;
+            return Err(self.take_note());
+        }
         Ok(())
     }
 
@@ -5292,6 +5302,11 @@ mod tests {
             coming,
         ];
         c.unread = 3;
+        // A failed save clears nothing (audit 2026-12-07, finding 2).
+        e.broken_disk = true;
+        assert!(e.clear_chat(i).is_err());
+        assert_eq!(e.data.contacts[i].messages.len(), 4);
+        e.broken_disk = false;
         e.clear_chat(i).unwrap();
         let c = &e.data.contacts[i];
         let left: Vec<&str> = c.messages.iter().map(|m| m.text.as_str()).collect();
