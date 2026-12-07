@@ -1,0 +1,1 @@
+Groups can have moderators: the main admin names them, and they remove ordinary members' messages for everyone or mute a member for 1 hour, 1 day or 7 days. The mute is cooperative, not a ban.

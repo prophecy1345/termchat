@@ -3,7 +3,7 @@
 Shown inside termchat.app: Ctrl+P, n in the terminal, Settings → What's new in
 the desktop app.
 
-## Unreleased
+## 0.63.0
 
 - Groups: the main admin can make ordinary members moderators. Moderators
   and admins can remove ordinary members' text messages for everyone and
