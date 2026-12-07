@@ -5273,6 +5273,33 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn the_moderation_log_names_namesakes_as_the_contact_list_does() {
+        // Audit 2026-12-07, finding 7.
+        let (mut e, dir) = offline("modlog-names");
+        e.data.push_person(contact(1, "Alex"));
+        e.data.push_person(contact(2, "Alex"));
+        let mut group = data::Group::default();
+        group.modlog_push(
+            1,
+            data::ModLogEvent::Added {
+                by: Some([1; 32]),
+                member: [2; 32],
+                roster: 1,
+            },
+        );
+        e.data.groups.push(group);
+        let row = &e.group_modlog(0)[0];
+        let (a, b) = (e.index(&[1; 32]).unwrap(), e.index(&[2; 32]).unwrap());
+        assert_eq!(row.actor, e.name(&e.data.contacts[a]));
+        assert_eq!(
+            row.subject.as_deref(),
+            Some(e.name(&e.data.contacts[b]).as_str())
+        );
+        assert_ne!(row.actor, row.subject.clone().unwrap());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
     async fn clearing_a_chat_keeps_only_what_is_on_its_way() {
         use data::{FileMsg, Msg};
         let (mut e, dir) = offline("clear");

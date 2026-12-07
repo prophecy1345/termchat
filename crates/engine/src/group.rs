@@ -3363,11 +3363,10 @@ impl Engine {
         if *key == self.identity_key() {
             return "you".into();
         }
+        // As the contact list names it, so two "Alex" stay apart (audit
+        // 2026-12-07, finding 7).
         if let Some(i) = self.index(key) {
-            let name = self.base_name(&self.data.contacts[i]);
-            if !name.is_empty() {
-                return name;
-            }
+            return self.name(&self.data.contacts[i]);
         }
         let short: String = termchat_core::fingerprint(key).chars().take(11).collect();
         let group = &self.data.groups[g];
