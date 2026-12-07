@@ -5480,11 +5480,12 @@ mod tests {
         ];
         e.make_moderator(g, &moderator).unwrap();
         let list_no = e.data.groups[g].current_admin_no();
-        let base = now();
-        let at = base + crate::engine::PIN_CLOCK_AHEAD;
+        // Wall seconds move while the test runs: stay clearly inside and
+        // clearly outside the bound instead of exactly on either edge.
+        let at = now() + crate::engine::PIN_CLOCK_AHEAD - 2;
         e.hear_mod_mute(g, me, near, list_no, at, Some(at + proto::MUTE_HOUR));
         assert!(e.data.groups[g].mute_of(&near).is_some());
-        let at = base + crate::engine::PIN_CLOCK_AHEAD + 1;
+        let at = now() + crate::engine::PIN_CLOCK_AHEAD + 60;
         e.hear_mod_mute(g, me, far, list_no, at, Some(at + proto::MUTE_HOUR));
         assert!(e.data.groups[g].mute_of(&far).is_none());
         let _ = std::fs::remove_dir_all(dir);
