@@ -246,3 +246,171 @@ From review [2026-11-29c](../security/review-2026-11-29c.md), finding F1. Sectio
 - An admin signs no new roster while their last is on its way, at most a minute: two in a row could both lose, and the second would still be taken. Joins wait in line; the timer and admin changes answer "try again in a moment".
 
 Nothing changes on the wire.
+
+## Amendment 5 (Accepted 2026-12-07): moderators
+
+Status: **Accepted (2026-12-07)**. PLAN.md W5. This is an amendment to this ADR, not a separate role mechanism beside it. It builds on [ADR-025](025-replies-edits-reactions.md) (`Delete` is a request), [ADR-062](062-group-quote-author.md) (an id alone does not name a group message), [ADR-064](064-pinned-message.md) (a role action accepted against the admin list in force) and [ADR-065](065-group-moderation-log.md) (the local moderation log).
+
+### 1. The role
+
+A **moderator** stands between an admin and an ordinary member. A moderator may:
+
+- remove another ordinary member's message for the members who accept the removal;
+- mute an ordinary member for a bounded time, and unmute them.
+
+An admin may do both to ordinary members and to moderators. Nobody may use these actions on an admin's message or membership: a problem with an admin is solved by the admin rules of this ADR, not by moderator actions. A moderator may not act on another moderator either; equal roles do not moderate each other. This avoids fights between equal roles and keeps one escalation path: ask an admin.
+
+A moderator may **not** invite or remove members, make or remove admins or moderators, change the name or timer, move the group, or pin. Nothing here widens the ADR-064 pin predicate.
+
+Only the **main admin** makes and removes moderators. Helpers do not. One writer keeps the role state small and avoids a second race between helpers; the role carries no relay token, so removing it does not by itself require a group move. A moderator must be a current member and must not be an admin. Making a moderator an admin removes the moderator role. Removing a moderator from the group removes the role; re-adding the same key later does not restore it unless the main admin appoints them again.
+
+### 2. Where the role lives, and why not inside `AdminList` itself
+
+The first draft of this amendment put `moderators` inside the existing signed `AdminList`. That cannot be done compatibly:
+
+- postcard encodes a Rust struct as positional fields with no field names and no length around the struct. An old decoder does not ignore a new trailing field, and a new decoder does not treat a missing field as a default; either direction fails or misreads the following bytes;
+- `proto` also requires canonical re-encoding (`decode_exact`), so trailing bytes are not accepted;
+- `AdminList::signed_bytes` covers the same positional fields, so even a parseable extension would change what old signatures mean.
+
+The wire format of `AdminList` therefore **does not change**. Instead a small companion object is signed with the same identity-key mechanism and is bound to one exact `AdminList`:
+
+```rust
+pub struct ModeratorList {
+    pub group: GroupId,
+    pub no: u64,                    // roster number of the paired AdminList
+    pub signer: Ed25519Key,         // the same signer
+    pub admin_signature: Signature, // the exact AdminList it extends
+    pub moderators: Vec<Ed25519Key>,// the complete set, not a delta
+    pub signature: Signature,       // MODERATORS_CONTEXT over the fields above
+}
+```
+
+A new plaintext kind carries it:
+
+```rust
+Body::GroupModerators {
+    group: GroupId,
+    list: ModeratorList,
+}
+```
+
+The companion goes immediately after `GroupAdmins` and before the roster it belongs to, wherever that chain is sent: in the group, in an invite, in a move, or in a catch-up resend. `moderators` has no duplicates and at most `MAX_GROUP_MEMBERS` entries; the engine also requires every entry to be a current non-admin member.
+
+A change of the moderator set is one logical ADR-042 change:
+
+1. the main admin signs a roster N+1 (often a roster whose members, name and timer are unchanged) and an `AdminList` for it;
+2. they sign a `ModeratorList` with the same `no` and `signer`, naming that admin list by `admin_signature`;
+3. the roster, admin list and moderator list win or lose the existing section-6 race together. A companion whose roster or admin list loses is dropped with them.
+
+The set is complete. Until the first accepted companion, a group has no moderators. An admin list without a companion does not change the moderator set. If a receiver cannot match `admin_signature` to a verified admin list in its chain, it fails closed: no moderator powers until the main admin reissues the same set on a fresh list.
+
+Only the main admin **of the admin state before the change** may sign a companion whose set differs from the previous set. Because the binding names one exact admin list, the main admin also reissues the unchanged set as a companion whenever they sign a fresh admin list; a byte-for-byte repeat for the same admin list adds no information and is not sent. Since the first appointment always creates an `AdminList`, even in a group that had only the creator before, every later moderation action has a `list_no` to name.
+
+A helper cannot sign or reissue a moderator companion. A sequence of helper-signed admin lists therefore cannot carry the role forward: once the companion's exact admin list has left the bounded chain, receivers fail closed until the main admin signs a later list and reissues the set. This is a known limit of keeping one writer for the role. The helper's admin changes remain valid, but moderation is never extended on an unverifiable companion.
+
+When a roster removal or promotion makes a listed key ineligible, that roster must carry a companion without the key; if the admins otherwise do not change, the main admin signs a no-op `AdminList` for that roster as above. Receivers treat removal from the member list as ending the role even if a stale or pre-W5 client omits the companion. This can make an old admin client disable moderation accidentally; it cannot let that client extend a role.
+
+### 3. Removing somebody else's message
+
+A new kind is needed. Extending `Body::Delete` has the same postcard compatibility problem as extending `AdminList`, and `Delete { id }` still has the ADR-062 ambiguity:
+
+```rust
+Body::ModDelete {
+    target: Ref,
+    author: Ed25519Key,
+    list_no: u64,
+}
+```
+
+`author` is the primary identity key of the target message's author, as in `Pin` and `Vote`; the pair `(author, target.id)` names the message. `target.theirs` must agree with `author != sender`. A moderator deletion of the sender's own message is invalid: the author uses ordinary `Delete` for that.
+
+The receiver applies a `ModDelete` only when all of these hold:
+
+1. it came inside the named group from a device that Megolm and the roster map to the sender identity;
+2. `list_no` is the number of the receiver's current accepted admin list;
+3. the sender was an admin in that list, or a moderator in the moderator set effective at that list;
+4. the target author is below the sender in this order: ordinary member < moderator < admin. In particular, a moderator cannot remove a moderator's or an admin's message, and nobody can remove an admin's message through this kind.
+
+A future `list_no` means the action arrived before the role state it names. The engine may hold at most 16 such actions per group, oldest first, and drops the oldest when full; a stale `list_no` after a newer admin list is accepted is dropped. Once a newer admin list is accepted, a delayed action signed under the old one does **not** apply. This chooses revocation over late application. Redelivery of the same valid action changes nothing twice.
+
+The target may be a text `Message` or a poll: both live in the author's `u64` message-id space. Documents are outside this amendment because they do not have such an id. Making a document removable needs an ADR-017/ADR-025 amendment of its own; this amendment does not add one silently.
+
+An effective removal wipes the target exactly as the author's `Delete` does: text, poll data and reactions go away locally. The row left behind says **“Message removed by <moderator>”**, with the name cleaned by the same engine path as every other nickname. It does not show the removed text. This remains a request, as ADR-025 says for `Delete`: a modified client, a screenshot, a backup or an old client can keep what it already kept.
+
+If the target has not arrived yet, the receiver keeps a tombstone `(author, id)` and applies the removal if that message arrives. Tombstones are bounded: at most 128 per group and at most 14 days, the group queue's retention period; older or excess tombstones are evicted. If the target is already deleted, expired or unknown after that, the action has no further effect.
+
+### 4. Muting a member for a bounded time
+
+The honest part comes first: in end-to-end encryption a relay cannot be told whom a ciphertext is from, and a modified client of the muted member can keep writing. This is a **soft, cooperative timeout**, not a security boundary and not a ban. It is enforced by the muted member's client refusing to send and by the other clients hiding what arrives during the timeout. Documentation and UI must say “mute” or “timeout”, never that the member cannot possibly write.
+
+One kind covers mute and unmute, because both are writes to one per-member register:
+
+```rust
+Body::ModMute {
+    member: Ed25519Key,
+    list_no: u64,
+    at: u64,             // sender clock; orders the register
+    until: Option<u64>,  // Some = muted until then; None = unmute
+}
+```
+
+For a mute, `until - at` must be exactly one hour, one day or seven days. There is deliberately no “forever”; removal from the group is the existing permanent measure. Overflow, subtraction underflow, or any other duration is malformed. `at` more than 24 hours ahead of the receiver's clock is dropped, using the same clock bound as `Pin`.
+
+The sender uses `at = max(now, current.at + 1)` for that member when they know the current register. An incoming write replaces it only if it is greater: larger `at`; on equal `at`, the larger sender key byte-wise; on the same key, a mute beats an unmute and the later `until` wins. Repeats are ignored. The role and freshness checks are the same as for `ModDelete`, including `list_no`.
+
+A target may be muted only under the same role order as in section 3: a moderator acts on ordinary members; an admin acts on ordinary members and moderators; admins are not muted. Any moderator or admin who could have muted that target may unmute them, whoever wrote the mute.
+
+The receiver uses **its own time of first reading the group envelope**, never the muted member's clock:
+
+- a message first read while the member's mute is active locally is not shown, does not notify and does not become unread. Once hidden this way it does not reappear after expiry or unmute;
+- a message first read after the mute has expired or been lifted is shown, even if the muted member claims to have written it during the timeout;
+- a message already accepted and shown before the mute write arrives is not retroactively hidden. If it should go away, that is what `ModDelete` is for;
+- when several devices are offline and catch up at different times, their boundaries can differ. This is inherent to a soft measure and is accepted.
+
+“Message” here means member-authored group content: `Message`, `Poll`, `Vote`, `PollClose`, `Edit`, `React`, `File`, and moderator actions. `GroupLeave` is always accepted. The author's own `Delete` is also accepted, because it removes content rather than adding it. Cryptographic key shares and relay frames are not user content and are outside this filter.
+
+The muted member's own client hides the input for that group and does not queue new content while its local mute state is active. Content already in the outbox is not transmitted during the mute; it is not secretly deleted. The client can still leave the group and delete its own earlier messages.
+
+### 5. Moderation log rows (ADR-065)
+
+ADR-065 gains these local rows, with keys rather than names in storage:
+
+1. `ModeratorMade { by, member, roster }` — the main admin appointed a moderator; `roster` is the paired roster/admin-list number.
+2. `ModeratorRemoved { by, member, roster }` — the role was removed, including removal caused by promotion to admin or removal from the group.
+3. `MessageRemoved { by, author, target, list_no }` — a verified `ModDelete` became effective or was recorded as a tombstone. `target` is `(id, author)`; no message text, file name or poll content is stored.
+4. `MemberMuted { by, member, seconds, list_no }` — a mute write became the current register. `seconds` is one of the three permitted durations. The row is still written if the device learns it only after that duration has passed: it is a verified moderation fact, while hiding is governed by section 4.
+5. `MemberUnmuted { by, member, list_no }` — an unmute write became the current register.
+
+The ADR-065 rules do not change: rows are written only after verification and application, duplicate delivery does not duplicate them, rejected actions never produce rows, the 500-row cap applies, names are only display labels, and the log is local, never sent. A second removal of an already removed message or a repeated mute write produces no second row.
+
+### 6. Interface and rule 18
+
+A group with no moderators shows nothing new to ordinary members, and nothing on the chat list or main screen. The main admin alone sees **Make moderator** in the existing member menu for an eligible member; once someone is a moderator, the main admin sees **Remove moderator** there. A moderator or admin sees **Delete for everyone** only on a message they may remove, and **Mute** only for a member they may mute. The mute choice is a plain list: **1 hour**, **1 day**, **7 days**. No item ends in an ellipsis.
+
+A removed message occupies one line: “Message removed by <name>”. Names go through the same `clean` path as all nicknames. There are no new badges, tabs, banners or pixel icons. The muted member sees only the group's existing input area replaced by the fact that they are muted and, while known, when the timeout ends locally. Role marks, if any, stay inside the existing member list and moderation log, not on the main screen.
+
+### 7. Older clients
+
+`UNDERSTANDS` becomes 12 (`MODERATION_LEVEL = 12`) because new plaintext kinds exist. The feature is still additive:
+
+- `AdminList` and `Roster` bytes are unchanged;
+- a client before level 12 does not understand `GroupModerators`, `ModDelete` or `ModMute`, so it does not apply the role, the removal or the timeout. As with polls, an old group parser can count such a body as a gap;
+- no fallback text is sent, because fallback lines would look like user messages and were rejected in ADR-025;
+- the moderator actions are valid only in group traffic, never in direct chats, Notes or `Copy`. `GroupModerators` may travel over the same direct or reader channels as `GroupAdmins`, because invites and moves need it.
+
+This is acceptable because both moderation actions are best-effort rather than hard guarantees. It also means the apps must never claim that every member's copy was changed.
+
+### 8. What relay and outsiders see
+
+Relay and outsiders see ciphertext only. `GroupModerators`, `ModDelete` and `ModMute` travel inside the existing Megolm group encryption, or inside Olm where admin lists already travel for invites and moves. They are small padded messages; the relay sees that something was sent and when, but not whether it was a text, a role list, a removal or a mute. The relay does not change and cannot enforce a mute.
+
+No new dependency is needed. This is not a new cryptographic protocol: the companion signature is the same vodozemac Ed25519 identity-key signature pattern as the roster and admin list, with its own signing context; the messages themselves use the existing Megolm authentication.
+
+### 9. Rejected inside this amendment
+
+- **A field added to `AdminList` or to `Body::Delete`.** Not wire-compatible in postcard and not canonical under `decode_exact`.
+- **A separate unanchored moderator list.** It would need a second consensus/ordering mechanism. The companion is bound to the exact signed admin list and shares its roster number and race.
+- **Relay-enforced mute.** Impossible without showing the relay which ciphertext belongs to whom, and contrary to the encryption model.
+- **A “forever” mute.** That is removal from the group, which already exists.
+- **Moderator powers over admins or fellow moderators.** Equal or higher roles are not a target; escalation goes to the admin rules.
+- **Retroactive hiding based on the muted member's clock.** The muted member's clock is not evidence. The receiver's first-read time is the only honest local boundary; the moderator's `at` only orders the mute register.

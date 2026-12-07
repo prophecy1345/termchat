@@ -4816,7 +4816,28 @@ impl Engine {
         resign: Option<proto::Resign>,
         members: Option<Vec<RosterMember>>,
     ) -> Result<bool, String> {
-        self.publish_admins_full(g, admins, resign, members, None)
+        // A moderator companion is bound to one exact admin list. When the
+        // main admin signs a fresh list, reissue the unchanged set for it or
+        // it would fall out of the bounded chain after enough admin changes.
+        // A helper cannot sign this companion; their lists fail closed.
+        let me = self.me();
+        let group = &self.data.groups[g];
+        let had_moderators = !group.moderator_keys().is_empty();
+        let moderators = (group.main_admin() == Some(me) && had_moderators).then(|| {
+            // The companion is the set effective on the new roster, not the
+            // old one: keys promoted to admin or removed from the members do
+            // not ride along as ineligible entries.
+            let mut keys = group.moderator_keys();
+            keys.retain(|key| {
+                !admins.contains(key)
+                    && members.as_ref().map_or_else(
+                        || group.members().iter().any(|m| m.ed25519 == *key),
+                        |next| next.iter().any(|m| m.ed25519 == *key),
+                    )
+            });
+            keys
+        });
+        self.publish_admins_full(g, admins, resign, members, moderators)
     }
 
     /// As `publish_admins`; with `moderators`, the same roster carries the
@@ -5203,6 +5224,21 @@ fn verify_roster(r: &Roster) -> Result<(), termchat_core::Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::engine::Setup;
+
+    fn offline_engine(name: &str) -> (Box<Engine>, std::path::PathBuf) {
+        let dir =
+            std::env::temp_dir().join(format!("termchat-group-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let setup = Setup {
+            relay_url: "ws://127.0.0.1:9/",
+            onion_url: None,
+            tor: false,
+            nickname: "me",
+            password: "correct horse battery staple violin",
+        };
+        (Engine::setup(&dir.join("state"), &setup).unwrap(), dir)
+    }
 
     fn member(byte: u8) -> RosterMember {
         RosterMember {
@@ -5313,5 +5349,43 @@ mod tests {
                 },
             ]
         );
+    }
+    /// ADR-042, amendment 5: because the companion names one exact admin
+    /// list, the main admin reissues even an unchanged moderator set on each
+    /// fresh list. Otherwise eight bounded chain entries would hide it.
+    #[tokio::test]
+    async fn moderator_companion_is_reissued_on_nine_admin_lists() {
+        let (mut e, dir) = offline_engine("moderator-chain");
+        let g = e.create_group("ops").unwrap();
+        let me = e.me();
+        let moderator = [9; 32];
+        let helper = [8; 32];
+        let member = |key: Ed25519Key, byte: u8| RosterMember {
+            ed25519: key,
+            curve25519: [byte; 32],
+            nickname: byte.to_string(),
+            reader: [byte; 16],
+        };
+        e.data.groups[g].roster.as_mut().unwrap().members =
+            vec![member(me, 1), member(moderator, 9), member(helper, 8)];
+        e.make_moderator(g, &moderator).unwrap();
+        for round in 0..9 {
+            let mut admins = vec![me];
+            if round % 2 == 0 {
+                admins.push(helper);
+            }
+            // The echo that would settle a roster online is not part of this
+            // state-machine test.
+            e.data.groups[g].unconfirmed = None;
+            e.publish_admins(g, admins, None, None).unwrap();
+        }
+        let group = &e.data.groups[g];
+        assert_eq!(group.admins.len(), proto::MAX_ADMIN_CHAIN);
+        let latest = group.admins.last().unwrap();
+        let companion = group.moderator_list().unwrap();
+        assert_eq!(companion.no, latest.no);
+        assert_eq!(companion.admin_signature, latest.signature);
+        assert_eq!(group.moderator_keys(), vec![moderator]);
+        let _ = std::fs::remove_dir_all(dir);
     }
 }
