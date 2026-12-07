@@ -57,7 +57,7 @@ termchat.app takes the other road. Anything beyond plain messaging is something 
 
 Minimal does not have to mean few features. It means complexity stays optional. If twenty features arrive in the next few years and you need none of them, the app you open should look the way it did on the day you chose it.
 
-Today an AI contact exists only once you add one. Notes is still always shown; it is getting the same switch.
+Notes is the one exception, and it stays: it is part of the core, a private notebook that works even before you have a single contact. Everything else is opt-in; an AI contact, for example, exists only once you add one.
 
 ## What termchat.app is, and what it is not
 
