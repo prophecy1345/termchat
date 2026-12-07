@@ -4,15 +4,15 @@
 
 use super::*;
 use crate::data::{
-    Ballot, FileMsg, Group, GroupInvite, GroupMoving, ModLogEvent, ModLogRow, Poll, PollOption,
-    PollView, Unconfirmed,
+    Ballot, FileMsg, Group, GroupInvite, GroupMoving, ModLogEvent, ModLogRow, ModTombstone,
+    MuteWrite, Poll, PollOption, PollView, Unconfirmed,
 };
 use std::sync::atomic::Ordering;
-use termchat_core::check_admin_change;
 use termchat_core::proto::{
-    AdminList, Envelope, GroupId, OLM_TYPE_MEGOLM, ReaderGrant, Ref, Roster, RosterMember,
-    SecretBytes,
+    AdminList, Envelope, GroupId, ModeratorList, OLM_TYPE_MEGOLM, ReaderGrant, Ref, Roster,
+    RosterMember, SecretBytes,
 };
+use termchat_core::{check_admin_change, verify_moderators};
 use zeroize::Zeroizing;
 
 /// Group messages kept while their sender's key is on its way.
@@ -923,6 +923,9 @@ impl Engine {
         if !self.group_locally_joined(g) {
             return Err(Refused(GROUP_ACCESS_LOST.into()));
         }
+        if Self::member_muted(group, &self.me(), now()) {
+            return Err(Refused("you are muted in this group".into()));
+        }
         let id = getrandom::u64().map_err(|e| State(e.to_string()))?;
         if group.messages.iter().any(|m| m.mine && m.id == Some(id)) {
             return Err(State("group message ID collision".into()));
@@ -1350,12 +1353,17 @@ impl Engine {
         };
         // ADR-042: the admin lists go just before the invite.
         let group = &self.data.groups[g];
+        let gid = group.id;
+        let moderators = group.moderator_list().cloned();
         if !group.admins.is_empty() {
             let lists = Body::GroupAdmins {
-                group: group.id,
+                group: gid,
                 chain: group.admins.clone(),
             };
             self.group_tell(&who, lists);
+            if let Some(list) = moderators {
+                self.group_tell(&who, Body::GroupModerators { group: gid, list });
+            }
         }
         // A linked device of a contact gets its invite alone (ADR-028).
         match self.index(&who) {
@@ -1508,10 +1516,13 @@ impl Engine {
             self.share_key(g);
         }
         let expires_in = self.data.groups[g].timer();
+        let own_key = self.me();
+        let own_muted = Self::member_muted(&self.data.groups[g], &own_key, now());
         for m in 0..self.data.groups[g].messages.len() {
             let msg = &self.data.groups[g].messages[m];
             // Documents go chunk by chunk, at their own pace (`send_chunks`).
             if !msg.mine
+                || own_muted
                 || msg.status != Status::Queued
                 || msg.file.is_some()
                 || msg.expires_at.is_some_and(|expiry| expiry <= now())
@@ -1556,6 +1567,22 @@ impl Engine {
         while self.group_link_up(g)
             && let Some(body) = self.data.groups[g].outbox.first().cloned()
         {
+            // ADR-042, amendment 5: a muted member's queued user content is
+            // held, not transmitted or deleted. Leaving and deleting their own
+            // earlier messages remain possible.
+            if own_muted
+                && matches!(
+                    body,
+                    Body::Edit { .. }
+                        | Body::React { .. }
+                        | Body::Vote { .. }
+                        | Body::PollClose { .. }
+                        | Body::ModDelete { .. }
+                        | Body::ModMute { .. }
+                )
+            {
+                break;
+            }
             if matches!(body, Body::Vote { .. } | Body::PollClose { .. }) {
                 if self.data.groups[g].poll_outbox_id.is_none() {
                     self.data.groups[g].poll_outbox_id = self.send_group_body(g, body);
@@ -2275,6 +2302,25 @@ impl Engine {
             // are not mirrored in groups; mirror them if people miss them.
             return;
         }
+        // ADR-042, amendment 5: first-read time decides. Content of a muted
+        // member never enters the visible history, while GroupLeave and the
+        // author's own Delete still do. Expired writes naturally stop hiding.
+        if Self::member_muted(&self.data.groups[g], &sender, now())
+            && matches!(
+                body,
+                Body::Message { .. }
+                    | Body::Poll { .. }
+                    | Body::Vote { .. }
+                    | Body::PollClose { .. }
+                    | Body::Edit { .. }
+                    | Body::React { .. }
+                    | Body::File { .. }
+                    | Body::ModDelete { .. }
+                    | Body::ModMute { .. }
+            )
+        {
+            return;
+        }
         match body {
             Body::Message {
                 id,
@@ -2313,11 +2359,13 @@ impl Engine {
                 if mine {
                     return;
                 }
-                if self.open_group != Some(group.id) {
+                let alert = self.open_group != Some(group.id);
+                if alert {
                     group.unread += 1;
                 }
-                let id = group.id;
-                self.happened.push(Happened::GroupAlert { group: id });
+                let gid = group.id;
+                self.apply_mod_tombstone(g, sender, id);
+                self.happened.push(Happened::GroupAlert { group: gid });
             }
             Body::Poll {
                 id,
@@ -2348,13 +2396,15 @@ impl Engine {
                     poll: Some(Poll::new(options, multi, expires_in)),
                     ..Default::default()
                 });
-                if !mine {
-                    if self.open_group != Some(group.id) {
-                        group.unread += 1;
-                    }
-                    if !muted(group.muted_until) {
-                        self.happened.push(Happened::GroupAlert { group: group.id });
-                    }
+                let alert = !mine && self.open_group != Some(group.id);
+                if alert {
+                    group.unread += 1;
+                }
+                let notify = !mine && !muted(group.muted_until);
+                let gid = group.id;
+                self.apply_mod_tombstone(g, sender, id);
+                if notify {
+                    self.happened.push(Happened::GroupAlert { group: gid });
                 }
             }
             Body::Vote {
@@ -2412,6 +2462,22 @@ impl Engine {
             {
                 self.hear_admins(g, sender, chain);
             }
+            Body::GroupModerators { group, list }
+                if device == sender && group == self.data.groups[g].id =>
+            {
+                self.hear_moderators(g, sender, list);
+            }
+            Body::ModDelete {
+                target,
+                author,
+                list_no,
+            } => self.hear_mod_delete(g, sender, target, author, list_no),
+            Body::ModMute {
+                member,
+                list_no,
+                at,
+                until,
+            } => self.hear_mod_mute(g, sender, member, list_no, at, until),
             // ADR-042: kept by the helpers for when the main admin's goodbye comes.
             Body::GroupResign { group, resign }
                 if device == sender
@@ -2560,10 +2626,24 @@ impl Engine {
         });
         let no = roster.no;
         let me = self.me();
+        let before_moderators = self.data.groups[g].moderator_keys();
         self.note_inviter(g, &roster);
         self.data.groups[g].set_roster(roster, &me);
         self.data.groups[g].unconfirmed = None;
+        let roster_admin = self.data.groups[g].roster.as_ref().map(|r| r.admin);
         let moves = self.take_admin_lists(g, lists, no);
+        let mut modlog_events = modlog_events;
+        modlog_events.extend(self.take_moderators(g, no));
+        if let Some(by) = roster_admin {
+            let after = self.data.groups[g].moderator_keys();
+            for member in before_moderators.iter().filter(|k| !after.contains(k)) {
+                modlog_events.push(ModLogEvent::ModeratorRemoved {
+                    by,
+                    member: *member,
+                    roster: no,
+                });
+            }
+        }
         self.push_modlog_events(g, modlog_events);
         self.drop_pins_if_not_main(g);
         // Who our lost roster added waits for it to be repeated on top.
@@ -3169,6 +3249,7 @@ impl Engine {
             ));
         }
         let before_admins = self.data.groups[g].admin_keys_at(old_roster.no, old_roster.admin);
+        let before_moderators = self.data.groups[g].moderator_keys();
         modlog_events.extend(settled_modlog_events(
             &old_roster,
             &before_admins,
@@ -3183,6 +3264,20 @@ impl Engine {
         group.set_roster(roster.clone(), &me);
         group.unconfirmed = None;
         let learned = now();
+        let after_moderators = group.moderator_keys();
+        for member in before_moderators
+            .iter()
+            .filter(|k| !after_moderators.contains(k))
+        {
+            group.modlog_push(
+                learned,
+                ModLogEvent::ModeratorRemoved {
+                    by: roster.admin,
+                    member: *member,
+                    roster: roster.no,
+                },
+            );
+        }
         for event in modlog_events {
             group.modlog_push(learned, event);
         }
@@ -3220,6 +3315,14 @@ impl Engine {
                     chain: chain.clone(),
                 };
                 self.group_tell_in(g, who, lists, old_at(who));
+                if let Some(list) = self.data.groups[g].moderator_list().cloned() {
+                    self.group_tell_in(
+                        g,
+                        who,
+                        Body::GroupModerators { group: gid, list },
+                        old_at(who),
+                    );
+                }
             }
             let body = Body::GroupMove {
                 roster: roster.clone(),
@@ -3248,6 +3351,9 @@ impl Engine {
                     chain: chain.clone(),
                 };
                 self.group_tell(who, lists);
+                if let Some(list) = self.data.groups[g].moderator_list().cloned() {
+                    self.group_tell(who, Body::GroupModerators { group: gid, list });
+                }
             }
             self.group_tell(who, body);
         }
@@ -3388,6 +3494,455 @@ impl Engine {
         }
     }
 
+    /// ADR-042, amendment 5: keep an already verified companion, replacing an
+    /// older list for the same admin list.
+    fn accept_moderator_list(&mut self, g: usize, list: ModeratorList) {
+        let group = &mut self.data.groups[g];
+        group
+            .moderators
+            .retain(|old| old.no != list.no && old.admin_signature != list.admin_signature);
+        group.moderators.push(list);
+        group.moderators.sort_by_key(|l| l.no);
+        while group.moderators.len() > 8 {
+            group.moderators.remove(0);
+        }
+    }
+
+    /// ADR-042, amendment 5: a companion heard outside its roster waits with
+    /// its sender, one entry per sender.
+    fn hear_moderators(&mut self, g: usize, from: Ed25519Key, list: ModeratorList) {
+        if verify_moderators(&list).is_err() || list.moderators.len() > 32 {
+            return;
+        }
+        let Some(group) = self.data.groups.get_mut(g) else {
+            return;
+        };
+        if list.group != group.id || !group.members().iter().any(|m| m.ed25519 == from) {
+            return;
+        }
+        group
+            .pending_moderators
+            .retain(|(sender, _)| *sender != from);
+        group.pending_moderators.push((from, list));
+        while group.pending_moderators.len() > 16 {
+            group.pending_moderators.remove(0);
+        }
+    }
+
+    /// ADR-042, amendment 5: companions whose roster is here now. Only the
+    /// main administrator of the preceding role state may replace the set,
+    /// and only entries that are still ordinary members take effect.
+    fn take_moderators(&mut self, g: usize, no: u64) -> Vec<ModLogEvent> {
+        let mut ready = Vec::new();
+        {
+            let group = &mut self.data.groups[g];
+            let mut left = Vec::new();
+            for (sender, list) in group.pending_moderators.drain(..) {
+                match list.no <= no {
+                    true => ready.push((sender, list)),
+                    false => left.push((sender, list)),
+                }
+            }
+            group.pending_moderators = left;
+        }
+        ready.sort_by_key(|(_, list)| list.no);
+        let mut events = Vec::new();
+        for (sender, list) in ready {
+            let group = &self.data.groups[g];
+            if list.no != no
+                || !group
+                    .admins
+                    .iter()
+                    .any(|admin| admin.signature == list.admin_signature)
+            {
+                continue;
+            }
+            let Some(fallback) = group.roster.as_ref().map(|r| r.admin) else {
+                continue;
+            };
+            let before_admins = group.admin_keys_at(list.no.saturating_sub(1), fallback);
+            if before_admins.first() != Some(&list.signer) || sender != list.signer {
+                continue;
+            }
+            let old = group.moderator_keys();
+            self.accept_moderator_list(g, list);
+            let new = self.data.groups[g].moderator_keys();
+            for member in new.iter().filter(|k| !old.contains(k)) {
+                events.push(ModLogEvent::ModeratorMade {
+                    by: sender,
+                    member: *member,
+                    roster: no,
+                });
+            }
+            for member in old.iter().filter(|k| !new.contains(k)) {
+                events.push(ModLogEvent::ModeratorRemoved {
+                    by: sender,
+                    member: *member,
+                    roster: no,
+                });
+            }
+        }
+        let group = &mut self.data.groups[g];
+        group.pending_moderators.retain(|(_, list)| list.no > no);
+        events
+    }
+
+    /// ADR-042, amendment 5: apply one verified removal. A missing target is
+    /// remembered as a bounded tombstone so a late message is wiped on entry.
+    fn apply_mod_delete(
+        &mut self,
+        g: usize,
+        by: Ed25519Key,
+        target: Ref,
+        author: Ed25519Key,
+        list_no: u64,
+    ) -> bool {
+        let learned = now();
+        let own = self.me();
+        let mut changed = false;
+        {
+            let group = &mut self.data.groups[g];
+            if let Some(msg) = group.messages.iter_mut().find(|msg| {
+                msg.id == Some(target.id) && msg.author.unwrap_or(own) == author && !msg.deleted
+            }) {
+                msg.wipe();
+                msg.removed_by = Some(by);
+                changed = true;
+            } else if !group.messages.iter().any(|msg| {
+                msg.id == Some(target.id) && msg.author.unwrap_or(own) == author && msg.deleted
+            }) {
+                group.mod_tombstones.retain(|t| {
+                    t.learned_at.saturating_add(14 * 24 * 3600) > learned
+                        && !(t.author == author && t.id == target.id)
+                });
+                group.mod_tombstones.push(ModTombstone {
+                    author,
+                    id: target.id,
+                    by,
+                    list_no,
+                    learned_at: learned,
+                });
+                while group.mod_tombstones.len() > 128 {
+                    group.mod_tombstones.remove(0);
+                }
+                changed = true;
+            }
+        }
+        if changed {
+            self.data.groups[g].modlog_push(
+                learned,
+                ModLogEvent::MessageRemoved {
+                    by,
+                    author,
+                    target: (target.id, author),
+                    list_no,
+                },
+            );
+        }
+        changed
+    }
+
+    /// ADR-042, amendment 5: a late message matching a removal tombstone is
+    /// wiped before it can notify or become unread.
+    fn apply_mod_tombstone(&mut self, g: usize, author: Ed25519Key, id: u64) {
+        let hit = self.data.groups[g]
+            .mod_tombstones
+            .iter()
+            .find(|t| t.author == author && t.id == id)
+            .copied();
+        if let Some(hit) = hit {
+            let own = self.me();
+            let group = &mut self.data.groups[g];
+            if let Some(msg) = group.messages.iter_mut().find(|msg| {
+                msg.id == Some(id) && msg.author.unwrap_or(own) == author && !msg.deleted
+            }) {
+                msg.wipe();
+                msg.removed_by = Some(hit.by);
+            }
+        }
+    }
+
+    /// ADR-042, amendment 5: apply one mute write when it wins the register:
+    /// first `at`, then the writer key, then mute over unmute.
+    fn apply_mod_mute(
+        &mut self,
+        g: usize,
+        by: Ed25519Key,
+        member: Ed25519Key,
+        list_no: u64,
+        at: u64,
+        until: Option<u64>,
+    ) -> bool {
+        let write = MuteWrite {
+            member,
+            by,
+            list_no,
+            at,
+            until,
+        };
+        let wins = match self.data.groups[g].mute_of(&member) {
+            None => true,
+            Some(old) => {
+                (write.at, write.by, write.until.is_some()) > (old.at, old.by, old.until.is_some())
+            }
+        };
+        if !wins {
+            return false;
+        }
+        let learned = now();
+        let group = &mut self.data.groups[g];
+        group.mutes.retain(|old| old.member != member);
+        group.mutes.push(write);
+        group.mutes.sort_by_key(|m| m.member);
+        let event = match until {
+            Some(end) => ModLogEvent::MemberMuted {
+                by,
+                member,
+                seconds: end.saturating_sub(at),
+                list_no,
+            },
+            None => ModLogEvent::MemberUnmuted {
+                by,
+                member,
+                list_no,
+            },
+        };
+        self.data.groups[g].modlog_push(learned, event);
+        true
+    }
+
+    /// ADR-042, amendment 5: validate and apply a removal heard in the group.
+    fn hear_mod_delete(
+        &mut self,
+        g: usize,
+        sender: Ed25519Key,
+        target: Ref,
+        author: Ed25519Key,
+        list_no: u64,
+    ) {
+        let group = &self.data.groups[g];
+        if list_no != group.current_admin_no() || !Self::can_moderate(group, &sender, &author) {
+            return;
+        }
+        if self.apply_mod_delete(g, sender, target, author, list_no) {
+            self.persist();
+        }
+    }
+
+    /// ADR-042, amendment 5: validate and apply a mute write heard in the
+    /// group. Writes implausibly ahead of this device's clock are dropped.
+    fn hear_mod_mute(
+        &mut self,
+        g: usize,
+        sender: Ed25519Key,
+        member: Ed25519Key,
+        list_no: u64,
+        at: u64,
+        until: Option<u64>,
+    ) {
+        let group = &self.data.groups[g];
+        let clock_now = now();
+        if list_no != group.current_admin_no()
+            || !Self::can_moderate(group, &sender, &member)
+            || !group.members().iter().any(|m| m.ed25519 == member)
+            || at > clock_now.saturating_add(300)
+            || until.is_some_and(|end| {
+                end < at || ![3600, 86_400, 604_800].contains(&end.saturating_sub(at))
+            })
+        {
+            return;
+        }
+        if self.apply_mod_mute(g, sender, member, list_no, at, until) {
+            self.persist();
+        }
+    }
+
+    /// ADR-042, amendment 5: admins rank above moderators and moderators
+    /// above ordinary members. Ineligible moderator entries count as nobody.
+    fn moderation_rank(group: &Group, key: &Ed25519Key) -> u8 {
+        if group.admin_keys().contains(key) {
+            2
+        } else if group.moderator_keys().contains(key) {
+            1
+        } else {
+            0
+        }
+    }
+
+    /// ADR-042, amendment 5: a moderator acts only on ordinary members; an
+    /// admin also acts on moderators. Nobody acts on an admin or on self.
+    fn can_moderate(group: &Group, actor: &Ed25519Key, target: &Ed25519Key) -> bool {
+        actor != target
+            && Self::moderation_rank(group, actor) > Self::moderation_rank(group, target)
+    }
+
+    /// ADR-042, amendment 5: whether key `member` currently has the role.
+    pub fn is_moderator(&self, g: usize, member: &Ed25519Key) -> bool {
+        self.data
+            .groups
+            .get(g)
+            .is_some_and(|group| group.moderator_keys().contains(member))
+    }
+
+    /// ADR-042, amendment 5: the main admin makes an ordinary member a
+    /// moderator. The list is complete, signed for the exact admin list and
+    /// distributed with the same roster.
+    pub fn make_moderator(&mut self, g: usize, who: &Ed25519Key) -> Result<(), String> {
+        let me = self.me();
+        let group = self.data.groups.get(g).ok_or("no such group")?;
+        if group.left || group.main_admin() != Some(me) {
+            return Err("only the main admin".into());
+        }
+        if group.admin_keys().contains(who) || !group.members().iter().any(|m| m.ed25519 == *who) {
+            return Err("choose an ordinary member".into());
+        }
+        let mut keys = group.moderator_keys();
+        if keys.contains(who) {
+            return Err("already a moderator".into());
+        }
+        keys.push(*who);
+        keys.sort();
+        let admins = group.admin_keys();
+        self.publish_admins_full(g, admins, None, None, Some(keys))
+            .map(|_| ())
+    }
+
+    /// ADR-042, amendment 5: the main admin takes the role back; the member
+    /// stays in the group.
+    pub fn remove_moderator(&mut self, g: usize, who: &Ed25519Key) -> Result<(), String> {
+        let me = self.me();
+        let group = self.data.groups.get(g).ok_or("no such group")?;
+        if group.left || group.main_admin() != Some(me) {
+            return Err("only the main admin".into());
+        }
+        let mut keys = group.moderator_keys();
+        if !keys.contains(who) {
+            return Err("not a moderator".into());
+        }
+        keys.retain(|k| k != who);
+        let admins = group.admin_keys();
+        self.publish_admins_full(g, admins, None, None, Some(keys))
+            .map(|_| ())
+    }
+
+    /// ADR-042, amendment 5: the caller may delete this other member's
+    /// message for everyone. Text and polls are covered; files are not.
+    pub fn can_mod_delete(&self, g: usize, m: usize) -> bool {
+        let Some(group) = self.data.groups.get(g) else {
+            return false;
+        };
+        let Some(msg) = group.messages.get(m) else {
+            return false;
+        };
+        let Some(author) = msg.author else {
+            return false;
+        };
+        !msg.mine
+            && !msg.deleted
+            && msg.file.is_none()
+            && msg.id.is_some()
+            && Self::can_moderate(group, &self.me(), &author)
+    }
+
+    /// ADR-042, amendment 5: queue deletion of another member's message.
+    pub fn mod_delete_message(&mut self, g: usize, m: usize) -> Result<(), String> {
+        if !self.can_mod_delete(g, m) {
+            return Err("not allowed".into());
+        }
+        let me = self.me();
+        let group = &self.data.groups[g];
+        let msg = &group.messages[m];
+        let id = msg.id.ok_or("not sent yet")?;
+        let author = msg.author.unwrap_or(me);
+        let list_no = group.current_admin_no();
+        let target = Ref {
+            id,
+            theirs: !msg.mine,
+        };
+        self.apply_mod_delete(g, me, target, author, list_no);
+        self.send_group_body(
+            g,
+            Body::ModDelete {
+                target,
+                author,
+                list_no,
+            },
+        );
+        Ok(())
+    }
+
+    /// ADR-042, amendment 5: the local caller may mute this member.
+    pub fn can_mute_member(&self, g: usize, who: &Ed25519Key) -> bool {
+        self.data
+            .groups
+            .get(g)
+            .is_some_and(|group| Self::can_moderate(group, &self.me(), who))
+    }
+
+    /// ADR-042, amendment 5: queue a mute of exactly one hour, one day or
+    /// seven days, applied locally as the sender's own write.
+    pub fn mute_member(&mut self, g: usize, who: &Ed25519Key, seconds: u64) -> Result<(), String> {
+        if ![3600, 86_400, 604_800].contains(&seconds) {
+            return Err("choose 1 hour, 1 day or 7 days".into());
+        }
+        if !self.can_mute_member(g, who) {
+            return Err("not allowed".into());
+        }
+        let list_no = self.data.groups[g].current_admin_no();
+        let at = now();
+        let until = Some(at.saturating_add(seconds));
+        self.apply_mod_mute(g, self.me(), *who, list_no, at, until);
+        self.send_group_body(
+            g,
+            Body::ModMute {
+                member: *who,
+                list_no,
+                at,
+                until,
+            },
+        );
+        Ok(())
+    }
+
+    /// ADR-042, amendment 5: queue an unmute, represented by `until: None`.
+    pub fn unmute_member(&mut self, g: usize, who: &Ed25519Key) -> Result<(), String> {
+        if !self.can_mute_member(g, who) {
+            return Err("not allowed".into());
+        }
+        let list_no = self.data.groups[g].current_admin_no();
+        let at = now();
+        self.apply_mod_mute(g, self.me(), *who, list_no, at, None);
+        self.send_group_body(
+            g,
+            Body::ModMute {
+                member: *who,
+                list_no,
+                at,
+                until: None,
+            },
+        );
+        Ok(())
+    }
+
+    /// ADR-042, amendment 5: whether `member` is muted by the current local
+    /// register. A missing `until` is an unmute, never an endless mute.
+    fn member_muted(group: &Group, member: &Ed25519Key, at: u64) -> bool {
+        group
+            .mute_of(member)
+            .and_then(|m| m.until)
+            .is_some_and(|until| until > at)
+    }
+
+    /// ADR-042, amendment 5: our own mute deadline, for the input area.
+    pub fn group_own_muted_until(&self, g: usize) -> Option<u64> {
+        let me = self.me();
+        let group = self.data.groups.get(g)?;
+        match Self::member_muted(group, &me, now()) {
+            true => group.mute_of(&me).and_then(|m| m.until),
+            false => None,
+        }
+    }
+
     /// ADR-065: display-ready moderation rows, newest first.
     pub fn group_modlog(&self, g: usize) -> Vec<ModLogRow> {
         let Some(group) = self.data.groups.get(g) else {
@@ -3465,6 +4020,38 @@ impl Engine {
                         target.map(|(_, key)| name(&key)),
                         false,
                     ),
+                    ModLogEvent::ModeratorMade { by, member, .. } => (
+                        name(&by),
+                        "gave the moderator role to".to_string(),
+                        Some(name(&member)),
+                        false,
+                    ),
+                    ModLogEvent::ModeratorRemoved { by, member, .. } => (
+                        name(&by),
+                        "took the moderator role from".to_string(),
+                        Some(name(&member)),
+                        false,
+                    ),
+                    ModLogEvent::MessageRemoved { by, author, .. } => (
+                        name(&by),
+                        "removed a message by".to_string(),
+                        Some(name(&author)),
+                        false,
+                    ),
+                    ModLogEvent::MemberMuted {
+                        by,
+                        member,
+                        seconds,
+                        ..
+                    } => (
+                        name(&by),
+                        format!("muted for {}", crate::engine::span(seconds)),
+                        Some(name(&member)),
+                        false,
+                    ),
+                    ModLogEvent::MemberUnmuted { by, member, .. } => {
+                        (name(&by), "unmuted".to_string(), Some(name(&member)), false)
+                    }
                 };
                 ModLogRow {
                     at: row.learned_at,
@@ -3950,6 +4537,7 @@ impl Engine {
         match body {
             body @ Body::GroupKey { .. } => self.group_key_from(from, body),
             body @ (Body::GroupAdmins { .. }
+            | Body::GroupModerators { .. }
             | Body::GroupMove { .. }
             | Body::GroupLeave { .. }
             | Body::GroupAdminKeys { .. }) => self.group_from(from, None, body),
@@ -3979,6 +4567,16 @@ impl Engine {
                         stash.push((from, group, chain));
                     }
                     None => {}
+                }
+            }
+            Body::GroupModerators { group, list } => {
+                if let Some(g) = self
+                    .data
+                    .groups
+                    .iter()
+                    .position(|x| x.id == group && !x.left)
+                {
+                    self.hear_moderators(g, from, list);
                 }
             }
             Body::GroupAdminKeys {
@@ -4104,6 +4702,7 @@ impl Engine {
                 };
                 let before_roster = self.data.groups[g].roster.clone();
                 let before_admins = self.data.groups[g].admin_keys();
+                let before_moderators = self.data.groups[g].moderator_keys();
                 // ADR-042, amendment 2: only the main admin moves the group.
                 let lists = (send_id != self.data.groups[g].send_id && roster.admin == from)
                     .then(|| self.roster_lists(g, &roster, true))
@@ -4131,6 +4730,19 @@ impl Engine {
                 group.send_id = send_id;
                 group.reader = Some(reader.clone());
                 self.take_admin_lists(g, lists, no);
+                let mut modlog_events = modlog_events;
+                modlog_events.extend(self.take_moderators(g, no));
+                let after_moderators = self.data.groups[g].moderator_keys();
+                for member in before_moderators
+                    .iter()
+                    .filter(|k| !after_moderators.contains(k))
+                {
+                    modlog_events.push(ModLogEvent::ModeratorRemoved {
+                        by: from,
+                        member: *member,
+                        roster: no,
+                    });
+                }
                 self.push_modlog_events(g, modlog_events);
                 let group = &mut self.data.groups[g];
                 group.waiting_for_move = false;
@@ -4204,6 +4816,19 @@ impl Engine {
         resign: Option<proto::Resign>,
         members: Option<Vec<RosterMember>>,
     ) -> Result<bool, String> {
+        self.publish_admins_full(g, admins, resign, members, None)
+    }
+
+    /// As `publish_admins`; with `moderators`, the same roster carries the
+    /// complete moderator set in a companion signed for this exact list.
+    fn publish_admins_full(
+        &mut self,
+        g: usize,
+        admins: Vec<Ed25519Key>,
+        resign: Option<proto::Resign>,
+        members: Option<Vec<RosterMember>>,
+        moderators: Option<Vec<Ed25519Key>>,
+    ) -> Result<bool, String> {
         let me = self.me();
         let group = &self.data.groups[g];
         let mut roster = group.roster.clone().ok_or("the group is not ready yet")?;
@@ -4233,14 +4858,32 @@ impl Engine {
         list.signature = self.core().sign_admins(&list);
         // Our own rules hold for us too: the same check every member makes.
         check_admin_change(&group.id, &old, since, &list).map_err(|_| "not allowed")?;
+        let moderator_list = moderators.map(|keys| {
+            let mut ml = ModeratorList {
+                group: group.id,
+                no: list.no,
+                signer: me,
+                admin_signature: list.signature,
+                moderators: keys,
+                signature: [0; 64],
+            };
+            ml.signature = self.core().sign_moderators(&ml);
+            ml
+        });
         let before = group.roster.clone();
         self.data.groups[g].set_roster(roster.clone(), &me);
         self.data.groups[g].propose(before);
+        if let Some(ml) = moderator_list.clone() {
+            self.accept_moderator_list(g, ml);
+        }
         let moves = self.take_admin_lists(g, vec![list], roster.no);
         let gid = self.data.groups[g].id;
         let chain = self.data.groups[g].admins.clone();
         self.persist();
         self.send_group_body(g, Body::GroupAdmins { group: gid, chain });
+        if let Some(list) = moderator_list {
+            self.send_group_body(g, Body::GroupModerators { group: gid, list });
+        }
         self.send_group_body(g, Body::GroupRoster { roster });
         Ok(moves)
     }

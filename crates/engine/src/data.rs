@@ -15,7 +15,8 @@ use subtle::ConstantTimeEq;
 use termchat_core::store::file_id;
 use termchat_proto::{
     self as proto, AdminGrant, AdminList, Body, DeviceList, Ed25519Key, GroupId, Identity,
-    InviteCode, QueueId, QueueToken, ReaderGrant, Ref, Resign, Roster, RosterMember, SecretBytes,
+    InviteCode, ModeratorList, QueueId, QueueToken, ReaderGrant, Ref, Resign, Roster, RosterMember,
+    SecretBytes,
 };
 use zeroize::{Zeroize, Zeroizing};
 
@@ -239,6 +240,60 @@ pub enum ModLogEvent {
         target: Option<(u64, Ed25519Key)>,
         pin_at: u64,
     },
+    /// ADR-042, amendment 5: the main admin appointed a moderator.
+    ModeratorMade {
+        by: Ed25519Key,
+        member: Ed25519Key,
+        roster: u64,
+    },
+    /// ADR-042, amendment 5: the role ended for any verified reason.
+    ModeratorRemoved {
+        by: Ed25519Key,
+        member: Ed25519Key,
+        roster: u64,
+    },
+    /// ADR-042, amendment 5: `(id, author)` was removed; never its text.
+    MessageRemoved {
+        by: Ed25519Key,
+        author: Ed25519Key,
+        target: (u64, Ed25519Key),
+        list_no: u64,
+    },
+    /// ADR-042, amendment 5: a mute became the current register.
+    MemberMuted {
+        by: Ed25519Key,
+        member: Ed25519Key,
+        seconds: u64,
+        list_no: u64,
+    },
+    /// ADR-042, amendment 5: an unmute became the current register.
+    MemberUnmuted {
+        by: Ed25519Key,
+        member: Ed25519Key,
+        list_no: u64,
+    },
+}
+
+/// ADR-042, amendment 5: one member's mute register. `until` is the
+/// moderator's clock for ordering and duration; local receipt time decides
+/// what this device hides.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
+pub struct MuteWrite {
+    pub member: Ed25519Key,
+    pub by: Ed25519Key,
+    pub list_no: u64,
+    pub at: u64,
+    pub until: Option<u64>,
+}
+
+/// ADR-042, amendment 5: a verified removal whose target is not here yet.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
+pub struct ModTombstone {
+    pub author: Ed25519Key,
+    pub id: u64,
+    pub by: Ed25519Key,
+    pub list_no: u64,
+    pub learned_at: u64,
 }
 
 /// ADR-065: a moderation fact and the local time this device learned it.
@@ -407,6 +462,20 @@ pub struct Group {
     /// 2026-12-07, finding 5).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pin_heard: Option<Pin>,
+    /// ADR-042, amendment 5: accepted moderator lists, oldest first. Each is
+    /// a complete set bound to one exact admin list.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub moderators: Vec<ModeratorList>,
+    /// ADR-042, amendment 5: lists heard before the roster they came with,
+    /// one per sender.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pending_moderators: Vec<(Ed25519Key, ModeratorList)>,
+    /// ADR-042, amendment 5: verified removals whose targets are not here yet.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mod_tombstones: Vec<ModTombstone>,
+    /// ADR-042, amendment 5: at most one current mute register per member.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mutes: Vec<MuteWrite>,
 }
 
 /// The roster ours replaced, to judge a rival of the same number against:
@@ -622,6 +691,40 @@ impl Group {
     /// ADR-042: who moves the group, removes, names it and sets its timer.
     pub fn main_admin(&self) -> Option<Ed25519Key> {
         self.admin_keys().first().copied()
+    }
+
+    /// ADR-042, amendment 5: the number of the admin list in force; zero
+    /// before the first one, when no moderation action can be fresh yet.
+    pub fn current_admin_no(&self) -> u64 {
+        self.admins.last().map_or(0, |l| l.no)
+    }
+
+    /// ADR-042, amendment 5: the latest accepted moderator list at or before
+    /// the current roster, if its exact admin list is still known.
+    pub fn moderator_list(&self) -> Option<&ModeratorList> {
+        let no = self.roster.as_ref().map_or(0, |r| r.no);
+        self.moderators
+            .iter()
+            .rfind(|l| l.no <= no && self.admins.iter().any(|a| a.signature == l.admin_signature))
+    }
+
+    /// ADR-042, amendment 5: the effective moderators now. A key counts only
+    /// while it is a current member and not an admin.
+    pub fn moderator_keys(&self) -> Vec<Ed25519Key> {
+        let Some(list) = self.moderator_list() else {
+            return Vec::new();
+        };
+        let admins = self.admin_keys();
+        list.moderators
+            .iter()
+            .copied()
+            .filter(|k| !admins.contains(k) && self.members().iter().any(|m| m.ed25519 == *k))
+            .collect()
+    }
+
+    /// ADR-042, amendment 5: the current mute register of `member`, if any.
+    pub fn mute_of(&self, member: &Ed25519Key) -> Option<&MuteWrite> {
+        self.mutes.iter().find(|m| m.member == *member)
     }
 
     /// Every message's reactions, gathered in one pass: for a whole history,
@@ -941,9 +1044,13 @@ pub struct Msg {
     pub reply_author: Option<QuoteAuthor>,
     #[serde(default)]
     pub edited: bool,
-    /// Wiped by its author (ADR-025): the text is gone, a line stays.
+    /// Wiped by its author or a verified moderator action: the text is gone,
+    /// a line stays.
     #[serde(default)]
     pub deleted: bool,
+    /// ADR-042, amendment 5: the moderator or admin whose action wiped it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub removed_by: Option<Ed25519Key>,
     /// Our reaction and the contact's, as `proto::REACTIONS` indices.
     #[serde(default)]
     pub my_reaction: Option<u8>,
