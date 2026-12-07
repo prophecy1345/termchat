@@ -55,11 +55,13 @@ below are strict on purpose.
     words ("Save", "Forward", "Rename"), in every app. An ellipsis belongs
     only to text that is cut short or to a status that is still going on
     ("connecting…").
-18. **Complexity is opt-in.** Anything beyond plain messaging and notes (AI
+18. **Complexity is opt-in.** Anything beyond messaging and notes (AI
     contacts, books and the like) is off until the user turns it on, and
     when it is off it leaves no trace in the interface: no empty tab, no
     idle button, no badge, no banner suggesting it. An update never adds
     something new to the screen of a user who did not ask for it.
+    Messaging itself includes emoji, emoji packs, reactions and text
+    formatting: they are part of every chat, not separate switches.
 
 ## Layout
 
