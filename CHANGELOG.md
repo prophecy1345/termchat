@@ -3,6 +3,17 @@
 Shown inside termchat.app: Ctrl+P, n in the terminal, Settings → What's new in
 the desktop app.
 
+## Unreleased
+
+- Fixes from the code audit of 2026-12-07: a wipe finds every registered
+  backup, Clear history keeps nothing half-done when saving fails, a pin made
+  during a write error still reaches the group, Android acts on the right
+  group message when two share an id, the moderation log keeps quick pins,
+  later removals and namesakes apart, Android forgets a pending share on
+  wipe and checks a picked backup without reading it all, a custom sound
+  plays on Windows PowerShell, and the relay forgets refused addresses.
+- Desktop: no stray gap in the empty Moderation log text.
+
 ## 0.62.0
 
 - Groups: a local Moderation log in the terminal, desktop and Android apps
