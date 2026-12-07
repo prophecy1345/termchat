@@ -56,8 +56,8 @@ Shift+Up     pick a message (or Ctrl+N): Enter answer, e edit, d delete,
              Esc back to typing
 Ctrl+P       menu: backup, password, duress, Tor, theme, mouse, wipe,
              q AI settings, d add AI contact, g new group
-In a group   Ctrl+R members (l moderation log; admin: a invite, x remove),
-             Ctrl+T timer
+In a group   Ctrl+R members (l log; admin: a invite, x remove, m admin,
+             o moderator; moderator/admin: t timeout), Ctrl+T timer
              (admin), Ctrl+V mute, Ctrl+D leave; join from the admin's
              chat: Ctrl+Y
 P            to the pinned message (nothing picked); pin bar click too
@@ -2400,7 +2400,12 @@ fn popup_pane(
             if main {
                 buttons.push(("x remove", false, key(KeyCode::Char('x'))));
                 buttons.push(("m admin on/off", false, key(KeyCode::Char('m'))));
-                buttons.push(("o moderator on/off", false, key(KeyCode::Char('o'))));
+                if g.members()
+                    .get(*at)
+                    .is_some_and(|x| x.ed25519 != me && !admins.contains(&x.ed25519))
+                {
+                    buttons.push(("o moderator on/off", false, key(KeyCode::Char('o'))));
+                }
             }
             if let Some(gi) = m.group_index()
                 && g.members()
