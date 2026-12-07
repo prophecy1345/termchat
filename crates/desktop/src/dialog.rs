@@ -1753,12 +1753,17 @@ impl Chat {
                                     if ui.button("Default sound").clicked() {
                                         s.sound_file = None;
                                     }
-                                    if ui.button("Play").clicked()
-                                        && !termchat_engine::notify::sound_custom(
+                                    if ui.button("Play").clicked() {
+                                        let bad = s.sound_file.as_deref().and_then(|p| {
+                                            termchat_engine::notify::validate_sound_file(p).err()
+                                        });
+                                        if let Some(e) = bad {
+                                            self.status = format!("sound not played: {e}");
+                                        } else if !termchat_engine::notify::sound_custom(
                                             s.sound_file.as_deref(),
-                                        )
-                                    {
-                                        self.status = "no sound player found".into();
+                                        ) {
+                                            self.status = "no sound player found".into();
+                                        }
                                     }
                                 });
                                 ui.end_row();

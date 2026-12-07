@@ -1985,7 +1985,15 @@ impl Main {
             (1, 1) => return Some(Popup::ChooseSound(Input::default())),
             (1, 2) => s.sound_file = None,
             (1, 3) => {
-                crate::notify::sound(s.sound_file.as_deref());
+                let bad = s
+                    .sound_file
+                    .as_deref()
+                    .and_then(|p| termchat_engine::notify::validate_sound_file(p).err());
+                if let Some(e) = bad {
+                    self.status = format!("sound not played: {e}");
+                } else {
+                    crate::notify::sound(s.sound_file.as_deref());
+                }
                 return Some(Popup::Settings { tab, at });
             }
             (1, 4) => s.notify = !s.notify,
