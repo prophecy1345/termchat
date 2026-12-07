@@ -2356,15 +2356,14 @@ impl Engine {
                     group_unfetched: !mine,
                     ..Default::default()
                 });
-                if mine {
+                if mine || self.apply_mod_tombstone(g, sender, id) {
                     return;
                 }
-                let alert = self.open_group != Some(group.id);
-                if alert {
+                let group = &mut self.data.groups[g];
+                if self.open_group != Some(group.id) {
                     group.unread += 1;
                 }
                 let gid = group.id;
-                self.apply_mod_tombstone(g, sender, id);
                 self.happened.push(Happened::GroupAlert { group: gid });
             }
             Body::Poll {
@@ -2396,13 +2395,15 @@ impl Engine {
                     poll: Some(Poll::new(options, multi, expires_in)),
                     ..Default::default()
                 });
-                let alert = !mine && self.open_group != Some(group.id);
-                if alert {
+                if mine || self.apply_mod_tombstone(g, sender, id) {
+                    return;
+                }
+                let group = &mut self.data.groups[g];
+                if self.open_group != Some(group.id) {
                     group.unread += 1;
                 }
-                let notify = !mine && !muted(group.muted_until);
+                let notify = !muted(group.muted_until);
                 let gid = group.id;
-                self.apply_mod_tombstone(g, sender, id);
                 if notify {
                     self.happened.push(Happened::GroupAlert { group: gid });
                 }
@@ -3644,22 +3645,28 @@ impl Engine {
 
     /// ADR-042, amendment 5: a late message matching a removal tombstone is
     /// wiped before it can notify or become unread.
-    fn apply_mod_tombstone(&mut self, g: usize, author: Ed25519Key, id: u64) {
+    /// `true` when the message was wiped.
+    fn apply_mod_tombstone(&mut self, g: usize, author: Ed25519Key, id: u64) -> bool {
         let hit = self.data.groups[g]
             .mod_tombstones
             .iter()
             .find(|t| t.author == author && t.id == id)
             .copied();
-        if let Some(hit) = hit {
-            let own = self.me();
-            let group = &mut self.data.groups[g];
-            if let Some(msg) = group.messages.iter_mut().find(|msg| {
-                msg.id == Some(id) && msg.author.unwrap_or(own) == author && !msg.deleted
-            }) {
-                msg.wipe();
-                msg.removed_by = Some(hit.by);
-            }
-        }
+        let Some(hit) = hit else {
+            return false;
+        };
+        let own = self.me();
+        let group = &mut self.data.groups[g];
+        let Some(msg) = group
+            .messages
+            .iter_mut()
+            .find(|msg| msg.id == Some(id) && msg.author.unwrap_or(own) == author && !msg.deleted)
+        else {
+            return false;
+        };
+        msg.wipe();
+        msg.removed_by = Some(hit.by);
+        true
     }
 
     /// ADR-042, amendment 5: apply one mute write when it wins the register:
@@ -5453,6 +5460,33 @@ mod tests {
         );
         assert!(e.data.groups[g].messages[0].deleted);
         assert_eq!(e.data.groups[g].messages[0].removed_by, Some(moderator));
+
+        // A removal heard before its message: the late message arrives wiped,
+        // unread and silent.
+        let late = Ref {
+            id: 78,
+            theirs: true,
+        };
+        e.hear_mod_delete(g, moderator, late, author, list_no);
+        e.happened.clear();
+        let unread = e.data.groups[g].unread;
+        e.group_body(
+            g,
+            author,
+            Body::Message {
+                id: 78,
+                sent_at: 0,
+                expires_in: None,
+                reply_to: None,
+                text: "late".into(),
+            },
+        );
+        let row = e.data.groups[g].messages.last().unwrap();
+        assert_eq!(row.id, Some(78));
+        assert!(row.deleted && row.text.is_empty());
+        assert_eq!(row.removed_by, Some(moderator));
+        assert_eq!(e.data.groups[g].unread, unread);
+        assert!(e.happened.is_empty());
         let _ = std::fs::remove_dir_all(dir);
     }
 
