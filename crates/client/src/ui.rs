@@ -56,7 +56,8 @@ Shift+Up     pick a message (or Ctrl+N): Enter answer, e edit, d delete,
              Esc back to typing
 Ctrl+P       menu: backup, password, duress, Tor, theme, mouse, wipe,
              q AI settings, d add AI contact, g new group
-In a group   Ctrl+R members (admin: a invite, x remove), Ctrl+T timer
+In a group   Ctrl+R members (l moderation log; admin: a invite, x remove),
+             Ctrl+T timer
              (admin), Ctrl+V mute, Ctrl+D leave; join from the admin's
              chat: Ctrl+Y
 P            to the pinned message (nothing picked); pin bar click too
@@ -1632,6 +1633,59 @@ fn pager(
     h.pager_max = max;
 }
 
+/// ADR-065: a tall moderation-log window without a search line.
+fn modlog_pane(
+    f: &mut Frame,
+    t: &Palette,
+    h: &mut Hits,
+    title: &str,
+    lines: Vec<Line<'static>>,
+    scroll: usize,
+) {
+    let area = centered(f.area(), 86, f.area().height.saturating_sub(2));
+    f.render_widget(Clear, area);
+    let block = Block::bordered()
+        .border_style(Style::new().fg(t.accent))
+        .title(Span::styled(
+            format!(" {title} "),
+            Style::new().fg(t.text).add_modifier(Modifier::BOLD),
+        ))
+        .padding(Padding::horizontal(1))
+        .style(Style::new().bg(t.panel_bg).fg(t.text));
+    let inner = block.inner(area);
+    f.render_widget(block, area);
+    let [body, foot] = Layout::vertical([Constraint::Min(1), Constraint::Length(1)]).areas(inner);
+    let text = Rect::new(body.x, body.y, body.width.saturating_sub(2), body.height);
+    let para = Paragraph::new(lines).wrap(Wrap { trim: false });
+    let max = para
+        .line_count(text.width)
+        .saturating_sub(usize::from(text.height));
+    let top = scroll.min(max);
+    f.render_widget(
+        para.scroll((u16::try_from(top).unwrap_or(u16::MAX), 0)),
+        text,
+    );
+    if max > 0 {
+        scrollbar(f, t, body, max, top);
+    }
+    let muted = Style::new().fg(t.overlay0);
+    let close = Span::styled(" esc close ", Style::new().bg(t.surface0).fg(t.text));
+    f.render_widget(
+        Paragraph::new(Line::from(vec![
+            close,
+            Span::styled("   ↑↓ PgUp PgDn wheel: scroll", muted),
+        ])),
+        foot,
+    );
+    h.keys.push((
+        Rect::new(foot.x, foot.y, 11, 1).intersection(foot),
+        key(KeyCode::Esc),
+    ));
+    h.window = Some(area);
+    h.pager = text;
+    h.pager_max = max;
+}
+
 /// Settings: tabs on top, rows below; the highlighted row is marked ▸,
 /// the current values ✓.
 fn settings_pane(
@@ -2240,6 +2294,39 @@ fn popup_pane(
                 }
             }
         }
+        Popup::ModLog(scroll) => {
+            let Some(g) = m.group_index() else { return };
+            let rows = m.engine.group_modlog(g);
+            let mut lines = vec![Line::from(
+                "Times are when this device learned the action, shown in UTC.",
+            )];
+            if rows.is_empty() {
+                lines.push(Line::from(""));
+                lines.push(Line::from(
+                    "No moderation actions are known yet. The log starts when this device joins \
+                     the group and starts anew after Clear history or a rejoin.",
+                ));
+            } else {
+                lines.extend(rows.into_iter().map(|row| {
+                    let mut text = format!(
+                        "{} · {} · {}",
+                        termchat_engine::engine::utc_minute(row.at),
+                        row.actor,
+                        row.action
+                    );
+                    if let Some(subject) = row.subject {
+                        text.push_str(" · ");
+                        text.push_str(&subject);
+                    }
+                    if row.uncertain {
+                        Line::from(Span::styled(text, Style::new().fg(t.peach)))
+                    } else {
+                        Line::from(text)
+                    }
+                }));
+            }
+            modlog_pane(f, t, h, "moderation log", lines, *scroll);
+        }
         Popup::Members(at) => {
             let Some(g) = m.current_group() else { return };
             let me = m.engine.me();
@@ -2267,6 +2354,7 @@ fn popup_pane(
                 lines.push(Line::from(""));
                 buttons.push(("a invite a contact", false, key(KeyCode::Char('a'))));
             }
+            buttons.push(("l moderation log", false, key(KeyCode::Char('l'))));
             if main {
                 buttons.push(("x remove", false, key(KeyCode::Char('x'))));
                 buttons.push(("m admin on/off", false, key(KeyCode::Char('m'))));

@@ -172,6 +172,8 @@ pub enum Popup {
     },
     /// The open group's members, with the highlighted row.
     Members(usize),
+    /// ADR-065: the open group's moderation log, scrolled to this row.
+    ModLog(usize),
     /// Contacts the admin can invite, with the highlighted row.
     InviteToGroup(usize),
     /// ADR-045: the open contact is introduced to the highlighted one.
@@ -545,7 +547,10 @@ impl App {
             },
             Screen::Main(m) => {
                 let hits = self.hits.borrow().clone();
-                let pager = matches!(m.popup, Some(Popup::Pager { .. } | Popup::Poll { .. }));
+                let pager = matches!(
+                    m.popup,
+                    Some(Popup::Pager { .. } | Popup::Poll { .. } | Popup::ModLog(_))
+                );
                 let scrollable = pager || matches!(m.popup, Some(Popup::Links { .. }));
                 let view = if scrollable { hits.pager } else { hits.history };
                 let page = isize::try_from(view.height.max(2) - 1).unwrap_or(1);
@@ -2777,6 +2782,7 @@ impl Main {
                     KeyCode::Up => Some(Popup::Members(at.saturating_sub(1))),
                     KeyCode::Down => Some(Popup::Members((at + 1).min(n.saturating_sub(1)))),
                     KeyCode::Char('a') if admin => Some(Popup::InviteToGroup(0)),
+                    KeyCode::Char('l') => Some(Popup::ModLog(0)),
                     KeyCode::Char('x') if main => other.map(Popup::RemoveMember),
                     KeyCode::Char('m') if main => other.map(|k| {
                         let what = if admins.contains(&k) {
@@ -2794,6 +2800,10 @@ impl Main {
                     _ => Some(Popup::Members(at)),
                 }
             }
+            Popup::ModLog(scroll) => match k.code {
+                KeyCode::Esc => None,
+                _ => Some(Popup::ModLog(scroll)),
+            },
             Popup::Introduce(to) => {
                 let others = self.introducible();
                 match k.code {
@@ -3288,7 +3298,10 @@ impl Main {
 fn scroll(m: &mut Main, by: isize, hits: &Hits) {
     match &mut m.popup {
         Some(
-            Popup::Pager { scroll, .. } | Popup::Links { scroll, .. } | Popup::Poll { scroll, .. },
+            Popup::Pager { scroll, .. }
+            | Popup::Links { scroll, .. }
+            | Popup::Poll { scroll, .. }
+            | Popup::ModLog(scroll),
         ) => {
             *scroll = scroll.saturating_add_signed(-by).min(hits.pager_max);
         }
