@@ -87,16 +87,24 @@ fn windows_drive_path(text: &str) -> bool {
     b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && (b[2] == b'\\' || b[2] == b'/')
 }
 
+/// Sound file extensions this system's player takes (ADR-008, amendment 1).
+pub fn sound_extensions() -> &'static [&'static str] {
+    extensions(SoundOs::current())
+}
+
+fn extensions(os: SoundOs) -> &'static [&'static str] {
+    match os {
+        SoundOs::Mac => &["aiff", "aif", "wav", "mp3", "m4a"],
+        SoundOs::Linux => &["wav", "ogg", "oga", "flac", "mp3"],
+        SoundOs::Windows => &["wav"],
+    }
+}
+
 fn extension_allowed(os: SoundOs, path: &Path) -> bool {
     let Some(ext) = path.extension().and_then(OsStr::to_str) else {
         return false;
     };
-    let ext = ext.to_ascii_lowercase();
-    match os {
-        SoundOs::Mac => matches!(ext.as_str(), "aiff" | "aif" | "wav" | "mp3" | "m4a"),
-        SoundOs::Linux => matches!(ext.as_str(), "wav" | "ogg" | "oga" | "flac" | "mp3"),
-        SoundOs::Windows => ext == "wav",
-    }
+    extensions(os).contains(&ext.to_ascii_lowercase().as_str())
 }
 
 /// Plays the fixed system sound. False when no player could be started.
