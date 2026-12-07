@@ -280,6 +280,7 @@ fun Group(m: Model, index: UInt) {
             runCatching { a.poll(g.id, question, options, multi) }.onSuccess { m.changed() }
         }
         "members" -> Members(m, g, { dialog = it }) { dialog = null }
+        "modlog" -> ModLog(m, g) { dialog = null }
         "invite" -> InviteToGroup(m, g) { dialog = null }
         "export" -> ExportChat(m, app.termchat.engine.Place.Group(index)) { dialog = null }
         "clear" -> Confirm(m, "Clear the history?", "Delete every message here on this device? The others, and your other devices, keep theirs. What is still on its way stays. This cannot be undone.", "Clear", { dialog = null }) {
@@ -360,6 +361,7 @@ private fun GroupHeader(m: Model, g: GroupView, ask: (String) -> Unit) {
                     DropdownMenuItem({ Text(label, style = Tc.mono) }, { menu = false; go() })
                 }
                 item("Members") { ask("members") }
+                item("Moderation log") { ask("modlog") }
                 if (!g.left) item("New poll") { ask("new-poll") }
                 item("Export") { ask("export") }
                 item("Clear history") { ask("clear") }
@@ -435,6 +437,40 @@ private fun Members(m: Model, g: GroupView, ask: (String) -> Unit, close: () -> 
         },
         confirmButton = { if (g.admin) Flat("Invite") { ask("invite") } },
         dismissButton = { Flat("Close", color = Tc.dim, onClick = close) },
+    )
+}
+
+@Composable
+private fun ModLog(m: Model, g: GroupView, close: () -> Unit) {
+    val a = m.account ?: return
+    @Suppress("UNUSED_EXPRESSION") m.version
+    val rows = runCatching { a.groupModlog(g.index) }.getOrDefault(emptyList())
+    val context = androidx.compose.ui.platform.LocalContext.current
+    AlertDialog(
+        onDismissRequest = close,
+        containerColor = Tc.surface,
+        shape = corner,
+        title = { Text("Moderation log", style = Tc.name) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text("Times are when this device learned the action.", style = Tc.small)
+                if (rows.isEmpty()) {
+                    Text(
+                        "No moderation actions are known yet. The log starts when this device joins the group and starts anew after Clear history or a rejoin.",
+                        style = Tc.mono,
+                    )
+                } else {
+                    LazyColumn(Modifier.heightIn(max = 430.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        items(rows) { row ->
+                            val text = "${laterAt(context, row.at)} · ${row.actor} · ${row.action}" +
+                                (row.subject?.let { " · $it" } ?: "")
+                            Text(text, style = Tc.mono.copy(color = if (row.uncertain) Tc.warn else Tc.text))
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = { Flat("Close", color = Tc.dim, onClick = close) },
     )
 }
 
