@@ -3721,7 +3721,10 @@ impl Engine {
         list_no: u64,
     ) {
         let group = &self.data.groups[g];
-        if list_no != group.current_admin_no() || !Self::can_moderate(group, &sender, &author) {
+        if list_no != group.current_admin_no()
+            || target.theirs != (author != sender)
+            || !Self::can_moderate(group, &sender, &author)
+        {
             return;
         }
         if self.apply_mod_delete(g, sender, target, author, list_no) {
@@ -5348,6 +5351,60 @@ mod tests {
             ]
         );
     }
+    /// ADR-042, amendment 5: the direction bit is part of the target, so a
+    /// forged opposite-direction reference cannot remove the author's line.
+    #[tokio::test]
+    async fn a_removal_needs_the_target_direction() {
+        let (mut e, dir) = offline_engine("remove-direction");
+        let g = e.create_group("ops").unwrap();
+        let me = e.me();
+        let moderator = [9; 32];
+        let author = [7; 32];
+        let member = |key: Ed25519Key, byte: u8| RosterMember {
+            ed25519: key,
+            curve25519: [byte; 32],
+            nickname: byte.to_string(),
+            reader: [byte; 16],
+        };
+        e.data.groups[g].roster.as_mut().unwrap().members =
+            vec![member(me, 1), member(moderator, 9), member(author, 7)];
+        e.data.groups[g].messages.push(Msg {
+            text: "paper".into(),
+            status: Status::Received,
+            file: None,
+            poll: None,
+            author: Some(author),
+            id: Some(77),
+            ..Default::default()
+        });
+        e.make_moderator(g, &moderator).unwrap();
+        let list_no = e.data.groups[g].current_admin_no();
+        e.hear_mod_delete(
+            g,
+            moderator,
+            Ref {
+                id: 77,
+                theirs: false,
+            },
+            author,
+            list_no,
+        );
+        assert!(!e.data.groups[g].messages[0].deleted);
+        e.hear_mod_delete(
+            g,
+            moderator,
+            Ref {
+                id: 77,
+                theirs: true,
+            },
+            author,
+            list_no,
+        );
+        assert!(e.data.groups[g].messages[0].deleted);
+        assert_eq!(e.data.groups[g].messages[0].removed_by, Some(moderator));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     /// ADR-042, amendment 5: clock skew uses the same 24-hour bound as a
     /// pin; only farther future writes are dropped.
     #[tokio::test]
