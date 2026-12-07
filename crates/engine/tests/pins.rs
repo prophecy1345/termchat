@@ -366,7 +366,9 @@ async fn the_main_admin_pins_for_the_whole_group_and_members_cannot() {
     e[0].data.groups[0].outbox.push(Body::Pin {
         target: Some(Ref { id, theirs: false }),
         author: Some(admin),
-        at: now() + 24 * 3600 + 1,
+        // A minute past the bound: a second ticking in transit must not
+        // bring it back inside (the bound is a strict `>`).
+        at: now() + 24 * 3600 + 60,
     });
     e[0].send_group(0, "flush two").unwrap();
     pump(&mut e, |e| {
