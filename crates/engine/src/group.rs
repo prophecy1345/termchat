@@ -59,10 +59,15 @@ fn settled_modlog_events(
             continue;
         }
         let handed = old.first() != new.first();
+        // Gone from `after` proves a goodbye at this list only when `after` is
+        // this list's roster; an older one may be followed by a removal we
+        // skipped (audit 2026-12-07, finding 6).
+        let gone_here =
+            |k: &Ed25519Key| list.no == after.no && !after.members.iter().any(|m| m.ed25519 == *k);
         if handed {
             match (old.first(), new.first()) {
                 (Some(was), Some(main)) if *was == list.signer => {
-                    let left_group = !after.members.iter().any(|m| m.ed25519 == *was);
+                    let left_group = gone_here(was);
                     events.push(ModLogEvent::AdminHandedOver {
                         by: *was,
                         successor: *main,
@@ -79,7 +84,7 @@ fn settled_modlog_events(
                         successor: *main,
                         roster: list.no,
                     });
-                    if !after.members.iter().any(|m| m.ed25519 == *was) {
+                    if gone_here(was) {
                         covered_departures.push(*was);
                     }
                 }
@@ -4597,6 +4602,39 @@ mod tests {
                     by: None,
                     member: [3; 32],
                     roster: 3,
+                },
+            ]
+        );
+    }
+
+    /// Audit 2026-12-07, finding 6: a handover, then a removal we skipped,
+    /// stays two facts; the removal has no guessed signer.
+    #[test]
+    fn a_skipped_removal_after_a_handover_is_not_a_goodbye() {
+        let before = roster(1, 9, &[1, 9]);
+        let after = roster(3, 1, &[1]);
+        let list = AdminList {
+            group: [7; 16],
+            no: 2,
+            signer: [9; 32],
+            admins: vec![[1; 32]],
+            resign: None,
+            signature: [1; 64],
+        };
+        let events = settled_modlog_events(&before, &[[9; 32]], &after, &[list]);
+        assert_eq!(
+            events,
+            vec![
+                ModLogEvent::AdminHandedOver {
+                    by: [9; 32],
+                    successor: [1; 32],
+                    left_group: false,
+                    roster: 2,
+                },
+                ModLogEvent::Removed {
+                    by: None,
+                    member: [9; 32],
+                    roster: Some(3),
                 },
             ]
         );
