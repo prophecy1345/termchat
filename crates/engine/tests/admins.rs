@@ -177,25 +177,27 @@ async fn group_with_helper(e: &mut [Box<Engine>]) {
     let bob = e[BOB].me();
     e[ALICE].make_admin(0, &bob).unwrap();
     let want = vec![e[ALICE].me(), bob];
+    let alice = e[ALICE].me();
+    let made = move |e: &Engine| {
+        modlog(e)
+            .filter(|event| {
+                matches!(
+                    *event,
+                    ModLogEvent::AdminMade { by, member, .. } if by == alice && member == bob
+                )
+            })
+            .count()
+    };
+    // Alice logs her own change only once its echo confirms it (ADR-065).
     pump(e, |e| {
-        [ALICE, BOB, CAROL].iter().all(|&x| admins(&e[x]) == want)
+        [ALICE, BOB, CAROL]
+            .iter()
+            .all(|&x| admins(&e[x]) == want && made(&e[x]) > 0)
             && e[BOB].data.groups[0].is_admin()
     })
     .await;
     for x in [ALICE, BOB, CAROL] {
-        assert_eq!(
-            modlog(&e[x])
-                .filter(|event| {
-                    matches!(
-                        *event,
-                        ModLogEvent::AdminMade { by, member, .. }
-                            if by == e[ALICE].me() && member == bob
-                    )
-                })
-                .count(),
-            1,
-            "making bob an admin exactly once for {x}"
-        );
+        assert_eq!(made(&e[x]), 1, "making bob an admin exactly once for {x}");
     }
 }
 
