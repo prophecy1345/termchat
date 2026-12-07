@@ -379,6 +379,16 @@ fun Settings(m: Model, firstTab: Int = 0) = Panel(m, "Settings") {
         else m.notifyOn(true)
     }
     MenuRow(
+        "Notification sound",
+        "Opens Android's sound choice for the messages channel; the app stores no path",
+    ) {
+        context.startActivity(
+            Intent(android.provider.Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS)
+                .putExtra(android.provider.Settings.EXTRA_APP_PACKAGE, context.packageName)
+                .putExtra(android.provider.Settings.EXTRA_CHANNEL_ID, CHANNEL_MESSAGES),
+        )
+    }
+    MenuRow(
         "Delivery receipts: ${if (m.receipts) "on" else "off"}",
         "Contacts see two checks when their message is on your phone. " +
             "The relay can link your conversation by the timing.",
