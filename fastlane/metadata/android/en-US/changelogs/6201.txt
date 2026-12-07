@@ -1,0 +1,1 @@
+Fixes from a code audit: actions on a group message pick the right one when two members' messages share an id, a pin made during a storage error still reaches the group, Clear history never half-applies, a wipe forgets a pending share, a picked backup is checked without reading it all, and the moderation log keeps quick pins and namesakes apart.

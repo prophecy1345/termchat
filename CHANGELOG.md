@@ -3,7 +3,7 @@
 Shown inside termchat.app: Ctrl+P, n in the terminal, Settings → What's new in
 the desktop app.
 
-## Unreleased
+## 0.62.1
 
 - Fixes from the code audit of 2026-12-07: a wipe finds every registered
   backup, Clear history keeps nothing half-done when saving fails, a pin made
