@@ -5,6 +5,7 @@
 use std::path::Path;
 use std::time::{Duration, Instant};
 
+use termchat_engine::data::ModLogEvent;
 use termchat_engine::{Engine, Setup};
 use termchat_relay::{Config, Limits};
 use tokio::net::TcpListener;
@@ -161,6 +162,23 @@ async fn three_people_talk_in_a_group_and_strangers_read_each_other() {
     })
     .await;
     assert_eq!(e[1].data.groups[0].name(), "weekend");
+    let added = |x: &Engine, member| {
+        x.data.groups[0]
+            .modlog
+            .iter()
+            .filter(|row| {
+                matches!(
+                    row.event,
+                    ModLogEvent::Added { by: Some(by), member: m, .. }
+                        if by == e[0].me() && m == member
+                )
+            })
+            .count()
+    };
+    assert_eq!(added(&e[0], e[1].me()), 1, "bob's add exactly once");
+    assert_eq!(added(&e[0], e[2].me()), 1, "carol's add exactly once");
+    assert_eq!(added(&e[1], e[2].me()), 1, "bob saw carol join");
+    assert_eq!(added(&e[2], e[2].me()), 0, "a join itself starts no row");
 
     e[0].send_group(0, "hi both").unwrap();
     e[1].send_group(0, GROUP_APPROVAL).unwrap();
@@ -275,6 +293,33 @@ async fn three_people_talk_in_a_group_and_strangers_read_each_other() {
     })
     .await;
     assert_ne!(&*e[0].core().group_key(&gid).unwrap(), &*old_key);
+    for x in [&e[0], &e[1]] {
+        assert_eq!(
+            x.data.groups[0]
+                .modlog
+                .iter()
+                .filter(|row| {
+                    matches!(
+                        row.event,
+                        ModLogEvent::Removed { by: Some(by), member, roster: Some(_), .. }
+                            if by == e[0].me() && member == carol
+                    )
+                })
+                .count(),
+            1,
+            "carol's removal exactly once"
+        );
+    }
+    assert!(
+        e[2].data.groups[0].modlog.iter().any(|row| {
+            matches!(
+                row.event,
+                ModLogEvent::Removed { by: Some(by), member, roster: None }
+                    if by == e[0].me() && member == carol
+            )
+        }),
+        "the removed member keeps the direct notice"
+    );
     pump(&mut e, |e| {
         e[0].group_text_accepted(&gid, queued).unwrap().is_some()
             && said(&e[1], 0, "wait for the new queue")
@@ -287,13 +332,50 @@ async fn three_people_talk_in_a_group_and_strangers_read_each_other() {
     assert!(!said(&e[2], 0, "just us now"));
 
     // Bob leaves; Alice is told, and her next message no longer reaches him.
+    assert!(
+        !e[1].data.groups[0].modlog.is_empty(),
+        "bob has rows before choosing to leave"
+    );
     e[1].leave_group(0).unwrap();
+    assert!(
+        e[1].data.groups[0].modlog.is_empty(),
+        "a voluntary leave erases the local log"
+    );
     assert!(e[1].take_group_texts(0, usize::MAX).is_err());
     pump(&mut e, |e| said(&e[0], 0, "bob left the group")).await;
+    assert_eq!(
+        e[0].data.groups[0]
+            .modlog
+            .iter()
+            .filter(|row| matches!(row.event, ModLogEvent::Left { member, roster: None } if member == e[1].me()))
+            .count(),
+        1,
+        "bob's goodbye exactly once"
+    );
     pump(&mut e, |e| e[0].data.groups[0].members().len() == 1).await;
+    assert_eq!(
+        e[0].data.groups[0]
+            .modlog
+            .iter()
+            .filter(|row| {
+                matches!(
+                    row.event,
+                    ModLogEvent::Removed { by: Some(by), member, roster: Some(_), .. }
+                        if by == e[0].me() && member == e[1].me()
+                )
+            })
+            .count(),
+        1,
+        "the later roster cleanup is a separate factual row"
+    );
     e[0].send_group(0, "anyone?").unwrap();
     settle(&mut e).await;
     assert!(!said(&e[1], 0, "anyone?"));
+    e[0].clear_group_history(0).unwrap();
+    assert!(
+        e[0].data.groups[0].modlog.is_empty(),
+        "clear history clears the moderation log"
+    );
     std::fs::remove_dir_all(&dir).unwrap();
 }
 

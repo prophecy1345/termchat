@@ -3722,6 +3722,8 @@ impl Engine {
         group.reactions.retain(|(id, _, _)| kept.contains(id));
         group.prune_poll_outbox(own, now());
         group.unread = 0;
+        group.modlog.clear();
+        group.modlog_dropped = 0;
         self.persist();
         Ok(())
     }
@@ -4801,6 +4803,75 @@ mod tests {
             Some(Body::Pin { target: None, at, .. }) if *at == pin.at
         ));
         assert!(e.unpin(i).is_err(), "nothing pinned any more");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// ADR-065/062: two authors may use one group message id; the pin row
+    /// keeps the target author from the exact row, and a repeated echo does
+    /// not repeat the row.
+    #[tokio::test]
+    async fn a_group_pin_row_keeps_the_author_apart_from_the_id() {
+        let (mut e, dir) = offline("pinmodlog");
+        let own = e.me();
+        let (alice, bob) = ([2; 32], [3; 32]);
+        let member = |key, reader| termchat_core::proto::RosterMember {
+            ed25519: key,
+            curve25519: key,
+            nickname: "m".into(),
+            reader,
+        };
+        e.data.groups.push(crate::data::Group {
+            roster: Some(termchat_core::proto::Roster {
+                group: [7; 16],
+                no: 1,
+                admin: own,
+                name: "g".into(),
+                members: vec![
+                    member(own, [1; 16]),
+                    member(alice, [2; 16]),
+                    member(bob, [3; 16]),
+                ],
+                expires_in: None,
+                signature: [0; 64],
+            }),
+            ..Default::default()
+        });
+        let g = 0;
+        for author in [alice, bob] {
+            e.data.groups[g].messages.push(Msg {
+                mine: false,
+                text: "same id".into(),
+                at: now(),
+                expires_at: None,
+                status: Status::Received,
+                file: None,
+                poll: None,
+                unfetched: false,
+                author: Some(author),
+                id: Some(3),
+                ..Default::default()
+            });
+        }
+        e.pin_group_message(g, 1).unwrap();
+        let body = e.data.groups[g].outbox.last().cloned().unwrap();
+        assert!(matches!(
+            body,
+            Body::Pin { target: Some(r), author: Some(a), .. }
+                if r.id == 3 && r.theirs && a == bob
+        ));
+        e.group_body(g, e.me(), body.clone());
+        e.group_body(g, e.me(), body);
+        let rows: Vec<_> = e.data.groups[g]
+            .modlog
+            .iter()
+            .filter(|row| matches!(row.event, crate::data::ModLogEvent::MessagePinned { .. }))
+            .collect();
+        assert_eq!(rows.len(), 1, "the echo is written exactly once");
+        assert!(matches!(
+            rows[0].event,
+            crate::data::ModLogEvent::MessagePinned { by, target, .. }
+                if by == own && target == (3, bob)
+        ));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

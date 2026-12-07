@@ -6,6 +6,7 @@
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+use termchat_engine::data::ModLogEvent;
 use termchat_engine::engine::Link;
 use termchat_engine::{Engine, Event, Setup};
 use termchat_proto::{
@@ -148,6 +149,10 @@ fn members(e: &Engine) -> usize {
     e.data.groups.first().map_or(0, |g| g.members().len())
 }
 
+fn modlog(e: &Engine) -> impl Iterator<Item = ModLogEvent> + '_ {
+    e.data.groups[0].modlog.iter().map(|row| row.event)
+}
+
 /// `who` invites `invitee` (their contact) and `invitee` accepts.
 async fn invite(e: &mut [Box<Engine>], who: usize, invitee: usize) {
     let n = members(&e[who]);
@@ -177,6 +182,21 @@ async fn group_with_helper(e: &mut [Box<Engine>]) {
             && e[BOB].data.groups[0].is_admin()
     })
     .await;
+    for x in [ALICE, BOB, CAROL] {
+        assert_eq!(
+            modlog(&e[x])
+                .filter(|event| {
+                    matches!(
+                        *event,
+                        ModLogEvent::AdminMade { by, member, .. }
+                            if by == e[ALICE].me() && member == bob
+                    )
+                })
+                .count(),
+            1,
+            "making bob an admin exactly once for {x}"
+        );
+    }
 }
 
 /// `body` from `from`'s Megolm session straight into `to`'s group reader,
@@ -285,6 +305,18 @@ async fn a_helper_invites_a_stranger_who_follows_the_main_admins_move() {
     ] {
         inject(&mut e, &url, BOB, CAROL, body);
     }
+    assert!(
+        !modlog(&e[CAROL]).any(|event| {
+            matches!(event, ModLogEvent::Removed { member, .. } if member == carol)
+        }),
+        "a forged removal enters no log"
+    );
+    assert!(
+        !modlog(&e[CAROL]).any(|event| {
+            matches!(event, ModLogEvent::AdminMade { member, .. } if member == dave)
+        }),
+        "a forged admin grant enters no log"
+    );
     let carols = e[CAROL].data.groups[0].roster.clone().unwrap();
     assert_eq!(carols.name, "family");
     assert_eq!(carols.expires_in, None);
@@ -340,6 +372,38 @@ async fn a_helper_invites_a_stranger_who_follows_the_main_admins_move() {
     })
     .await;
     assert!(!said(&e[CAROL], "after the move"));
+
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_main_admin_removes_a_helper_and_the_log_shows_it() {
+    let (mut e, _url, dir) = world("unmake").await;
+    group_with_helper(&mut e).await;
+    let (alice, bob) = (e[ALICE].me(), e[BOB].me());
+    e[ALICE].remove_admin(0, &bob).unwrap();
+    pump(&mut e, |e| {
+        [ALICE, BOB, CAROL]
+            .iter()
+            .all(|&x| admins(&e[x]) == vec![alice])
+            && e[ALICE].data.groups[0].moving.is_none()
+    })
+    .await;
+    for x in [ALICE, BOB, CAROL] {
+        assert_eq!(
+            modlog(&e[x])
+                .filter(|event| {
+                    matches!(
+                        *event,
+                        ModLogEvent::AdminRemoved { by, member, .. }
+                            if by == alice && member == bob
+                    )
+                })
+                .count(),
+            1,
+            "removing bob as admin exactly once for {x}"
+        );
+    }
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
@@ -356,6 +420,30 @@ async fn the_main_admin_leaves_and_the_helper_takes_over() {
             && e[CAROL].data.groups[0].send_id == e[BOB].data.groups[0].send_id
     })
     .await;
+    for x in [BOB, CAROL] {
+        assert_eq!(
+            modlog(&e[x])
+                .filter(|event| {
+                    matches!(
+                        *event,
+                        ModLogEvent::MainAdminSucceeded { previous, successor, .. }
+                            if previous == e[ALICE].me() && successor == bob
+                    )
+                })
+                .count(),
+            1,
+            "succession exactly once for {x}"
+        );
+        assert_eq!(
+            modlog(&e[x])
+                .filter(|event| {
+                    matches!(*event, ModLogEvent::Left { member, .. } if member == e[ALICE].me())
+                })
+                .count(),
+            1,
+            "the verified goodbye exactly once for {x}"
+        );
+    }
     e[BOB].send_group(0, "bob runs it").unwrap();
     pump(&mut e, |e| said(&e[CAROL], "bob runs it")).await;
     // The new main admin names the group's timer.
@@ -384,6 +472,18 @@ async fn a_hand_over_to_a_member_and_a_helper_who_steps_down() {
     })
     .await;
 
+    for x in [ALICE, BOB, CAROL] {
+        assert_eq!(
+            modlog(&e[x])
+                .filter(|event| {
+                    matches!(*event, ModLogEvent::AdminSteppedDown { member, .. } if member == bob)
+                })
+                .count(),
+            1,
+            "bob stepped down exactly once for {x}"
+        );
+    }
+
     // Alice hands the group to Carol, who was no helper, and stays; Carol
     // moves it, so the token Alice knew opens nothing.
     let before = e[ALICE].data.groups[0].send_id;
@@ -400,6 +500,21 @@ async fn a_hand_over_to_a_member_and_a_helper_who_steps_down() {
             && e[CAROL].data.groups[0].moving.is_none()
     })
     .await;
+    for x in [ALICE, BOB, CAROL] {
+        assert_eq!(
+            modlog(&e[x])
+                .filter(|event| {
+                    matches!(
+                        *event,
+                        ModLogEvent::AdminHandedOver { by, successor, left_group, .. }
+                            if by == alice && successor == carol && !left_group
+                    )
+                })
+                .count(),
+            1,
+            "handover exactly once for {x}"
+        );
+    }
     assert!(!e[ALICE].data.groups[0].is_admin());
     assert!(e[ALICE].remove_from_group(0, &bob).is_err());
     assert!(e[ALICE].set_group_timer(0, Some(60)).is_err());
@@ -570,6 +685,33 @@ async fn two_admins_changing_the_group_at_once_end_alike() {
             && a.expires_in == Some(3600)
     };
     pump(&mut e, same).await;
+    let final_roster = e[ALICE].data.groups[0].roster.clone().unwrap();
+    for x in [ALICE, BOB, CAROL] {
+        let rows: Vec<_> = modlog(&e[x])
+            .filter(|event| {
+                matches!(
+                    *event,
+                    ModLogEvent::Added { member, .. } if member == e[DAVE].me()
+                )
+            })
+            .collect();
+        assert_eq!(rows.len(), 1, "the raced addition exactly once for {x}");
+        let ModLogEvent::Added { roster, .. } = rows[0] else {
+            unreachable!()
+        };
+        if final_roster.admin == e[ALICE].me() {
+            assert_eq!(
+                roster,
+                final_roster.no - 1,
+                "bob's winning add is not repeated at alice's later number"
+            );
+        } else {
+            assert_eq!(
+                roster, final_roster.no,
+                "bob's losing first draft contributes nothing; the repeat is logged"
+            );
+        }
+    }
     e[CAROL].send_group(0, "after the race").unwrap();
     pump(&mut e, |e| {
         [ALICE, BOB, DAVE]

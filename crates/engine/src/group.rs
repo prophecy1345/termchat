@@ -4,7 +4,8 @@
 
 use super::*;
 use crate::data::{
-    Ballot, FileMsg, Group, GroupInvite, GroupMoving, Poll, PollOption, PollView, Unconfirmed,
+    Ballot, FileMsg, Group, GroupInvite, GroupMoving, ModLogEvent, ModLogRow, Poll, PollOption,
+    PollView, Unconfirmed,
 };
 use std::sync::atomic::Ordering;
 use termchat_core::check_admin_change;
@@ -33,6 +34,130 @@ const FULL: &str = "a group holds at most 32 devices, linked ones included";
 const CUT_OFF: &str = "the relay no longer knows your place in this group: an admin may have cut you off; ask the main admin";
 const GROUP_SAVE_FAILED: &str = "could not save the group message before sending";
 const GROUP_ENCRYPT_FAILED: &str = "could not encrypt the group message";
+
+/// ADR-065: the rows one settled roster adds, role rows first. The caller
+/// has already verified the roster and every list; this function only diffs
+/// state and never trusts names or message ids.
+fn settled_modlog_events(
+    before: &Roster,
+    before_admins: &[Ed25519Key],
+    after: &Roster,
+    lists: &[AdminList],
+) -> Vec<ModLogEvent> {
+    let mut events = Vec::new();
+    let mut covered_departures = Vec::new();
+    let mut old = before_admins.to_vec();
+    let mut chain: Vec<AdminList> = lists
+        .iter()
+        .filter(|l| l.no > before.no && l.no <= after.no)
+        .cloned()
+        .collect();
+    chain.sort_by_key(|l| l.no);
+    for list in chain {
+        let new = list.admins.clone();
+        if old == new {
+            continue;
+        }
+        let handed = old.first() != new.first();
+        if handed {
+            match (old.first(), new.first()) {
+                (Some(was), Some(main)) if *was == list.signer => {
+                    let left_group = !after.members.iter().any(|m| m.ed25519 == *was);
+                    events.push(ModLogEvent::AdminHandedOver {
+                        by: *was,
+                        successor: *main,
+                        left_group,
+                        roster: list.no,
+                    });
+                    if left_group {
+                        covered_departures.push(*was);
+                    }
+                }
+                (Some(was), Some(main)) if list.resign.is_some() => {
+                    events.push(ModLogEvent::MainAdminSucceeded {
+                        previous: *was,
+                        successor: *main,
+                        roster: list.no,
+                    });
+                    if !after.members.iter().any(|m| m.ed25519 == *was) {
+                        covered_departures.push(*was);
+                    }
+                }
+                _ => {}
+            }
+        }
+        let mut removed: Vec<Ed25519Key> =
+            old.iter().filter(|k| !new.contains(k)).copied().collect();
+        removed.sort_unstable();
+        for key in removed {
+            if handed && old.first() == Some(&key) {
+                continue;
+            }
+            if key == list.signer {
+                events.push(ModLogEvent::AdminSteppedDown {
+                    member: key,
+                    roster: list.no,
+                });
+            } else if old.first() != Some(&key) {
+                events.push(ModLogEvent::AdminRemoved {
+                    by: list.signer,
+                    member: key,
+                    roster: list.no,
+                });
+            }
+        }
+        for key in new.iter().skip(1).filter(|k| !old.contains(k)) {
+            events.push(ModLogEvent::AdminMade {
+                by: list.signer,
+                member: *key,
+                roster: list.no,
+            });
+        }
+        old = new;
+    }
+
+    let gap = after.no > before.no.saturating_add(1);
+    let actor = (!gap).then_some(after.admin);
+    let mut removed: Vec<Ed25519Key> = before
+        .members
+        .iter()
+        .map(|m| m.ed25519)
+        .filter(|k| !after.members.iter().any(|m| m.ed25519 == *k))
+        .collect();
+    removed.sort_unstable();
+    for member in removed {
+        if covered_departures.contains(&member) {
+            continue;
+        }
+        if member == after.admin {
+            events.push(ModLogEvent::Left {
+                member,
+                roster: Some(after.no),
+            });
+        } else {
+            events.push(ModLogEvent::Removed {
+                by: actor,
+                member,
+                roster: Some(after.no),
+            });
+        }
+    }
+    let mut added: Vec<Ed25519Key> = after
+        .members
+        .iter()
+        .map(|m| m.ed25519)
+        .filter(|k| !before.members.iter().any(|m| m.ed25519 == *k))
+        .collect();
+    added.sort_unstable();
+    for member in added {
+        events.push(ModLogEvent::Added {
+            by: actor,
+            member,
+            roster: after.no,
+        });
+    }
+    events
+}
 
 fn poll_open(msg: &Msg, at: u64) -> bool {
     msg.poll.as_ref().is_some_and(|poll| !poll.closed)
@@ -501,6 +626,8 @@ impl Engine {
             unconfirmed: Some(Unconfirmed {
                 before: None,
                 at: 0,
+                admins_before: Vec::new(),
+                log_before: None,
             }),
             ..Default::default()
         });
@@ -2015,11 +2142,115 @@ impl Engine {
         self.persist();
     }
 
+    /// ADR-065: appends already verified rows with one local learning time.
+    fn push_modlog_events(&mut self, g: usize, events: Vec<ModLogEvent>) {
+        let at = now();
+        for event in events {
+            self.data.groups[g].modlog_push(at, event);
+        }
+    }
+
+    /// ADR-065: one verified goodbye per membership epoch.
+    fn modlog_left(&mut self, g: usize, member: Ed25519Key) {
+        let mut seen = false;
+        for row in self.data.groups[g].modlog.iter().rev() {
+            match row.event {
+                ModLogEvent::Added { member: added, .. } if added == member => break,
+                ModLogEvent::Left { member: left, .. } if left == member => {
+                    seen = true;
+                    break;
+                }
+                _ => {}
+            }
+        }
+        if !seen {
+            self.data.groups[g].modlog_push(
+                now(),
+                ModLogEvent::Left {
+                    member,
+                    roster: None,
+                },
+            );
+        }
+    }
+
+    fn modlog_target(
+        target: Option<(u64, crate::data::QuoteAuthor)>,
+        own: &Ed25519Key,
+    ) -> Option<(u64, Ed25519Key)> {
+        target.map(|(id, author)| (id, author.key(own)))
+    }
+
+    /// ADR-065: logs a pin write that became the effective register.
+    /// `previous` is the target an unpin removed, when the register still knew it.
+    fn modlog_pin(
+        &mut self,
+        g: usize,
+        by: Ed25519Key,
+        new: crate::data::Pin,
+        previous: Option<(u64, crate::data::QuoteAuthor)>,
+    ) {
+        let own = self.identity_key();
+        let event = match new.target {
+            Some(_) => {
+                Self::modlog_target(new.target, &own).map(|target| ModLogEvent::MessagePinned {
+                    by,
+                    target,
+                    pin_at: new.at,
+                })
+            }
+            None => Some(ModLogEvent::MessageUnpinned {
+                by,
+                target: Self::modlog_target(previous, &own),
+                pin_at: new.at,
+            }),
+        };
+        if let Some(event) = event {
+            self.data.groups[g].modlog_push(now(), event);
+        }
+    }
+
+    /// ADR-065: our pin counts once its echo shows where it landed in the
+    /// queue. It was applied optimistically when queued, so equality with
+    /// the register rather than another register change is the test here.
+    fn own_pin_echo(
+        &mut self,
+        g: usize,
+        device: Ed25519Key,
+        target: Option<Ref>,
+        author: Option<Ed25519Key>,
+        at: u64,
+    ) {
+        let Some(sender) = self.data.groups[g].owner(&device) else {
+            return;
+        };
+        let consistent = match (target, author) {
+            (Some(r), Some(a)) => r.theirs == (a != sender),
+            (None, None) => true,
+            _ => false,
+        };
+        if !consistent
+            || self.data.groups[g].main_admin() != Some(sender)
+            || at.saturating_sub(now()) > crate::engine::PIN_CLOCK_AHEAD
+        {
+            return;
+        }
+        let own = self.identity_key();
+        let new = Self::pin_write(sender, target.zip(author), at, &own);
+        if self.data.groups[g].pin == Some(new) {
+            self.modlog_pin(g, sender, new, None);
+        }
+    }
+
     /// What a member wrote in group `g`.
     pub(super) fn group_body(&mut self, g: usize, device: Ed25519Key, body: Body) {
         if device == self.me() {
-            if let Body::GroupRoster { roster } = &body {
-                self.roster_echo(g, roster);
+            match body {
+                Body::GroupRoster { ref roster } => self.roster_echo(g, roster),
+                Body::Pin { target, author, at } => {
+                    self.own_pin_echo(g, device, target, author, at)
+                }
+                _ => {}
             }
             return;
         }
@@ -2242,7 +2473,9 @@ impl Engine {
                     return;
                 }
                 let new = Self::pin_write(sender, target.zip(author), at, &own);
+                let previous = self.data.groups[g].pin.and_then(|pin| pin.target);
                 if crate::data::apply_pin(&mut self.data.groups[g].pin, new, &own) {
+                    self.modlog_pin(g, sender, new, previous);
                     let name = self.member_name(g, &sender);
                     self.group_system(
                         g,
@@ -2254,6 +2487,7 @@ impl Engine {
                 }
             }
             Body::GroupLeave { group } if group == self.data.groups[g].id => {
+                self.modlog_left(g, sender);
                 let name = self.member_name(g, &sender);
                 self.group_system(g, format!("{name} left the group"));
                 let me = self.me();
@@ -2305,6 +2539,19 @@ impl Engine {
             Some((base, ..)) => Some(base),
             None => self.data.groups[g].roster.as_ref(),
         };
+        let before_roster = current.cloned();
+        let before_admins = match &lost {
+            Some(_) => self.data.groups[g]
+                .unconfirmed
+                .as_ref()
+                .map(|u| u.admins_before.clone())
+                .unwrap_or_else(|| self.data.groups[g].admin_keys()),
+            None => self.data.groups[g].admin_keys(),
+        };
+        let after_roster = roster.clone();
+        let modlog_events = before_roster.as_ref().map_or_else(Vec::new, |before| {
+            settled_modlog_events(before, &before_admins, &after_roster, &lists)
+        });
         let had_access = self.group_access(g);
         let losing_member = current.is_some_and(|r| {
             r.members
@@ -2317,6 +2564,7 @@ impl Engine {
         self.data.groups[g].set_roster(roster, &me);
         self.data.groups[g].unconfirmed = None;
         let moves = self.take_admin_lists(g, lists, no);
+        self.push_modlog_events(g, modlog_events);
         self.drop_pins_if_not_main(g);
         // Who our lost roster added waits for it to be repeated on top.
         if had_access && !self.group_access(g) && lost.is_none() {
@@ -2352,18 +2600,62 @@ impl Engine {
     /// Our own roster back from the queue: nothing of its number came
     /// before it, so it stands (ADR-042, section 6).
     fn roster_echo(&mut self, g: usize, roster: &Roster) {
-        let group = &mut self.data.groups[g];
-        let Some(current) = group.roster.as_ref() else {
-            return;
+        let confirmed = {
+            let group = &self.data.groups[g];
+            let Some(current) = group.roster.as_ref() else {
+                return;
+            };
+            if roster.no == current.no && roster.signature == current.signature {
+                group.unconfirmed.as_ref().and_then(|u| {
+                    let before = u.log_before.clone().or_else(|| u.before.clone())?;
+                    let lists: Vec<AdminList> = group
+                        .admins
+                        .iter()
+                        .filter(|l| l.no > before.no && l.no <= current.no)
+                        .cloned()
+                        .collect();
+                    Some((before, u.admins_before.clone(), current.clone(), lists))
+                })
+            } else {
+                None
+            }
         };
-        if roster.no == current.no && roster.signature == current.signature {
-            group.unconfirmed = None;
+        if let Some((before, before_admins, after, lists)) = confirmed {
+            let events = settled_modlog_events(&before, &before_admins, &after, &lists);
+            self.data.groups[g].unconfirmed = None;
+            self.push_modlog_events(g, events);
             self.take_joins(g);
-        } else if roster.no < current.no
-            && let Some(u) = group.unconfirmed.as_mut()
-            && u.before.as_ref().is_none_or(|b| b.no < roster.no)
-        {
-            u.before = Some(roster.clone());
+            return;
+        }
+        let exact_without_base = {
+            let group = &self.data.groups[g];
+            group.unconfirmed.is_some()
+                && group.roster.as_ref().is_some_and(|current| {
+                    roster.no == current.no && roster.signature == current.signature
+                })
+        };
+        if exact_without_base {
+            self.data.groups[g].unconfirmed = None;
+            self.take_joins(g);
+            return;
+        }
+        let update = {
+            let group = &self.data.groups[g];
+            group.roster.as_ref().is_some_and(|current| {
+                roster.no < current.no
+                    && group
+                        .unconfirmed
+                        .as_ref()
+                        .is_some_and(|u| u.before.as_ref().is_none_or(|b| b.no < roster.no))
+            })
+        };
+        if update {
+            let admins = self.data.groups[g].admin_keys_at(roster.no, roster.admin);
+            if let Some(u) = self.data.groups[g].unconfirmed.as_mut() {
+                u.before = Some(roster.clone());
+                u.admins_before = admins;
+                u.log_before = Some(roster.clone());
+            }
         }
     }
 
@@ -2855,6 +3147,34 @@ impl Engine {
         // ADR-042: `admin` names the roster's signer, us.
         roster.admin = me;
         roster.signature = self.core().sign_roster(&roster.signed_bytes());
+        // Completing the move settles the roster it was built on too: its
+        // echo may still be on its way, but the accepted move already proves
+        // which local proposal the group continued from.
+        let mut modlog_events = Vec::new();
+        if let Some(u) = self.data.groups[g].unconfirmed.clone()
+            && let Some(base) = u.log_before.or(u.before)
+            && base.no < old_roster.no
+        {
+            let chain: Vec<AdminList> = self.data.groups[g]
+                .admins
+                .iter()
+                .filter(|l| l.no > base.no && l.no <= old_roster.no)
+                .cloned()
+                .collect();
+            modlog_events.extend(settled_modlog_events(
+                &base,
+                &u.admins_before,
+                &old_roster,
+                &chain,
+            ));
+        }
+        let before_admins = self.data.groups[g].admin_keys_at(old_roster.no, old_roster.admin);
+        modlog_events.extend(settled_modlog_events(
+            &old_roster,
+            &before_admins,
+            &roster,
+            &[],
+        ));
         let group = &mut self.data.groups[g];
         group.waiting_for_move = false;
         group
@@ -2862,6 +3182,10 @@ impl Engine {
             .retain(|body| !matches!(body, Body::GroupRoster { .. } | Body::GroupDevices { .. }));
         group.set_roster(roster.clone(), &me);
         group.unconfirmed = None;
+        let learned = now();
+        for event in modlog_events {
+            group.modlog_push(learned, event);
+        }
         if let Some(mine) = reader_of(&me) {
             group.reader = Some(mine);
         }
@@ -3033,6 +3357,127 @@ impl Engine {
         self.start_group_session(g);
     }
 
+    /// ADR-065: how a key appears in the moderation log: own key, contact
+    /// name, group nickname with a short fingerprint, or the fingerprint.
+    fn modlog_name(&self, g: usize, key: &Ed25519Key) -> String {
+        if *key == self.identity_key() {
+            return "you".into();
+        }
+        if let Some(i) = self.index(key) {
+            let name = self.base_name(&self.data.contacts[i]);
+            if !name.is_empty() {
+                return name;
+            }
+        }
+        let short: String = termchat_core::fingerprint(key).chars().take(11).collect();
+        let group = &self.data.groups[g];
+        let nick = group
+            .members()
+            .iter()
+            .find(|m| m.ed25519 == *key)
+            .map(|m| m.nickname.clone())
+            .or_else(|| {
+                group
+                    .former
+                    .iter()
+                    .find(|(k, _)| k == key)
+                    .map(|(_, n)| n.clone())
+            });
+        match nick {
+            Some(nick) if !clean(&nick).is_empty() => format!("{}·{}", clean(&nick), short),
+            _ => short,
+        }
+    }
+
+    /// ADR-065: display-ready moderation rows, newest first.
+    pub fn group_modlog(&self, g: usize) -> Vec<ModLogRow> {
+        let Some(group) = self.data.groups.get(g) else {
+            return Vec::new();
+        };
+        group
+            .modlog
+            .iter()
+            .rev()
+            .map(|row| {
+                let name = |key: &Ed25519Key| self.modlog_name(g, key);
+                let unknown = || "attribution not verified".to_string();
+                let (actor, action, subject, uncertain) = match row.event {
+                    ModLogEvent::Added { by, member, .. } => (
+                        by.map_or_else(unknown, |k| name(&k)),
+                        "added".to_string(),
+                        Some(name(&member)),
+                        by.is_none(),
+                    ),
+                    ModLogEvent::Removed { by, member, .. } => (
+                        by.map_or_else(unknown, |k| name(&k)),
+                        "removed from the member list".to_string(),
+                        Some(name(&member)),
+                        by.is_none(),
+                    ),
+                    ModLogEvent::Left { member, .. } => {
+                        (name(&member), "left".to_string(), None, false)
+                    }
+                    ModLogEvent::AdminMade { by, member, .. } => (
+                        name(&by),
+                        "gave the admin role to".to_string(),
+                        Some(name(&member)),
+                        false,
+                    ),
+                    ModLogEvent::AdminRemoved { by, member, .. } => (
+                        name(&by),
+                        "took the admin role from".to_string(),
+                        Some(name(&member)),
+                        false,
+                    ),
+                    ModLogEvent::AdminSteppedDown { member, .. } => (
+                        name(&member),
+                        "stepped down as an admin".to_string(),
+                        None,
+                        false,
+                    ),
+                    ModLogEvent::AdminHandedOver { by, successor, .. } => (
+                        name(&by),
+                        "handed the group over to".to_string(),
+                        Some(name(&successor)),
+                        false,
+                    ),
+                    ModLogEvent::MainAdminSucceeded {
+                        previous,
+                        successor,
+                        ..
+                    } => (
+                        name(&successor),
+                        "became the main admin after".to_string(),
+                        Some(name(&previous)),
+                        false,
+                    ),
+                    ModLogEvent::MessagePinned { by, target, .. } => (
+                        name(&by),
+                        "pinned a message by".to_string(),
+                        Some(name(&target.1)),
+                        false,
+                    ),
+                    ModLogEvent::MessageUnpinned { by, target, .. } => (
+                        name(&by),
+                        match target {
+                            Some(_) => "unpinned a message by".to_string(),
+                            None => "unpinned a message".to_string(),
+                        },
+                        target.map(|(_, key)| name(&key)),
+                        false,
+                    ),
+                };
+                ModLogRow {
+                    at: row.learned_at,
+                    actor,
+                    action,
+                    subject,
+                    uncertain,
+                }
+            })
+            .collect()
+    }
+
     /// What a member is called in group `g`: their roster nickname.
     fn member_name(&self, g: usize, who: &Ed25519Key) -> String {
         self.data.groups[g]
@@ -3117,6 +3562,8 @@ impl Engine {
             self.step_down(g)?;
         }
         self.data.groups[g].left = true;
+        self.data.groups[g].modlog.clear();
+        self.data.groups[g].modlog_dropped = 0;
         self.send_group_body(g, Body::GroupLeave { group: gid });
         // The keys go once the goodbye is out (`flush_group`).
         self.flush_group(g);
@@ -3649,7 +4096,8 @@ impl Engine {
                 else {
                     return;
                 };
-                let current = self.data.groups[g].roster.clone();
+                let before_roster = self.data.groups[g].roster.clone();
+                let before_admins = self.data.groups[g].admin_keys();
                 // ADR-042, amendment 2: only the main admin moves the group.
                 let lists = (send_id != self.data.groups[g].send_id && roster.admin == from)
                     .then(|| self.roster_lists(g, &roster, true))
@@ -3658,7 +4106,10 @@ impl Engine {
                     return;
                 };
                 let no = roster.no;
-                let gone: Vec<Ed25519Key> = current
+                let modlog_events = before_roster.as_ref().map_or_else(Vec::new, |before| {
+                    settled_modlog_events(before, &before_admins, &roster, &lists)
+                });
+                let gone: Vec<Ed25519Key> = before_roster
                     .map(|r| r.members)
                     .unwrap_or_default()
                     .iter()
@@ -3674,6 +4125,7 @@ impl Engine {
                 group.send_id = send_id;
                 group.reader = Some(reader.clone());
                 self.take_admin_lists(g, lists, no);
+                self.push_modlog_events(g, modlog_events);
                 let group = &mut self.data.groups[g];
                 group.waiting_for_move = false;
                 group.early.clear();
@@ -3702,6 +4154,15 @@ impl Engine {
                 if self.data.groups[g].main_admin() != Some(from) {
                     return;
                 }
+                let member = self.identity_key();
+                self.data.groups[g].modlog_push(
+                    now(),
+                    ModLogEvent::Removed {
+                        by: Some(from),
+                        member,
+                        roster: None,
+                    },
+                );
                 self.group_system(g, "the admin removed you from the group".to_string());
                 self.lose_group_access(g);
             }
@@ -4039,8 +4500,23 @@ impl Group {
     /// ADR-042, section 6: we sent a roster that replaced `before`; it
     /// stands once it comes back from the queue. The oldest base is kept.
     fn propose(&mut self, before: Option<Roster>) {
-        self.unconfirmed
-            .get_or_insert(Unconfirmed { before, at: now() });
+        let admins_before = self.admin_keys();
+        if let Some(u) = self.unconfirmed.as_mut() {
+            // A roster that came in an invite does not block proposing (`at`
+            // is 0), but the log still needs the verified local base this
+            // proposal was built on. Race handling keeps using `before`.
+            if u.at == 0 && u.log_before.is_none() {
+                u.log_before = before;
+                u.admins_before = admins_before;
+            }
+            return;
+        }
+        self.unconfirmed = Some(Unconfirmed {
+            log_before: before.clone(),
+            before,
+            at: now(),
+            admins_before,
+        });
     }
 
     /// A roster of ours is on its way: the next waits for it, so it is never
@@ -4073,4 +4549,87 @@ fn empty_roster(group: GroupId) -> Roster {
 
 fn verify_roster(r: &Roster) -> Result<(), termchat_core::Error> {
     termchat_core::verify_roster(&r.admin, &r.signed_bytes(), &r.signature)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn member(byte: u8) -> RosterMember {
+        RosterMember {
+            ed25519: [byte; 32],
+            curve25519: [byte; 32],
+            nickname: byte.to_string(),
+            reader: [byte; 16],
+        }
+    }
+
+    fn roster(no: u64, admin: u8, members: &[u8]) -> Roster {
+        Roster {
+            group: [7; 16],
+            no,
+            admin: [admin; 32],
+            name: "g".into(),
+            members: members.iter().copied().map(member).collect(),
+            expires_in: None,
+            signature: [0; 64],
+        }
+    }
+
+    /// ADR-065, section 4: over a catch-up gap the net membership change is
+    /// written once at the final roster number, with no guessed signer.
+    #[test]
+    fn a_catchup_gap_leaves_membership_rows_unattributed() {
+        let before = roster(1, 9, &[1, 2]);
+        let after = roster(3, 9, &[1, 3]);
+        let events = settled_modlog_events(&before, &[[9; 32]], &after, &[]);
+        assert_eq!(
+            events,
+            vec![
+                ModLogEvent::Removed {
+                    by: None,
+                    member: [2; 32],
+                    roster: Some(3),
+                },
+                ModLogEvent::Added {
+                    by: None,
+                    member: [3; 32],
+                    roster: 3,
+                },
+            ]
+        );
+    }
+
+    /// ADR-065, section 3: additions inside one list keep their order in the
+    /// verified `admins` vector, after removals.
+    #[test]
+    fn role_rows_follow_the_verified_list_order() {
+        let before = roster(1, 9, &[1, 2, 3, 9]);
+        let after = roster(2, 9, &[1, 2, 3, 9]);
+        let mut list = AdminList {
+            group: [7; 16],
+            no: 2,
+            signer: [9; 32],
+            admins: vec![[9; 32], [2; 32], [1; 32]],
+            resign: None,
+            signature: [0; 64],
+        };
+        list.signature = [1; 64];
+        let events = settled_modlog_events(&before, &[[9; 32]], &after, &[list]);
+        assert_eq!(
+            events,
+            vec![
+                ModLogEvent::AdminMade {
+                    by: [9; 32],
+                    member: [2; 32],
+                    roster: 2,
+                },
+                ModLogEvent::AdminMade {
+                    by: [9; 32],
+                    member: [1; 32],
+                    roster: 2,
+                },
+            ]
+        );
+    }
 }

@@ -7,6 +7,7 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use termchat_core::proto::{Body, Ref};
+use termchat_engine::data::ModLogEvent;
 use termchat_engine::engine::now;
 use termchat_engine::{Engine, Setup};
 use termchat_relay::{Config, Limits};
@@ -281,6 +282,7 @@ async fn the_main_admin_pins_for_the_whole_group_and_members_cannot() {
     assert!(!e[1].can_pin_group(0));
 
     pump(&mut e, |e| e.iter().all(|x| x.group_pin_view(0).is_some())).await;
+    let bob = e[1].me();
     let keys: Vec<_> = e.iter().map(|x| x.group_pin_view(0).unwrap()).collect();
     assert!(
         keys.windows(2).all(|w| w[0].id == w[1].id),
@@ -295,6 +297,20 @@ async fn the_main_admin_pins_for_the_whole_group_and_members_cannot() {
             "the quiet line for {who}"
         );
     }
+    for (n, x) in e.iter().enumerate() {
+        let rows: Vec<_> = x.data.groups[0]
+            .modlog
+            .iter()
+            .filter(|row| {
+                matches!(
+                    row.event,
+                    ModLogEvent::MessagePinned { by, target, .. }
+                        if by == e[0].me() && target.1 == bob
+                )
+            })
+            .collect();
+        assert_eq!(rows.len(), 1, "one verified pin row for {n}");
+    }
 
     // Bob forges a wire pin as a member: everyone drops it, nothing changes.
     let id = e[1].data.groups[0]
@@ -303,7 +319,6 @@ async fn the_main_admin_pins_for_the_whole_group_and_members_cannot() {
         .find(|m| m.text == "pin me too")
         .and_then(|m| m.id)
         .unwrap();
-    let bob = e[1].me();
     let before: Vec<_> = e.iter().map(|x| x.group_pin_view(0).unwrap().id).collect();
     e[1].data.groups[0].outbox.push(Body::Pin {
         target: Some(Ref { id, theirs: false }),
@@ -334,6 +349,15 @@ async fn the_main_admin_pins_for_the_whole_group_and_members_cannot() {
                 .messages
                 .iter()
                 .any(|m| m.text.ends_with("bob pinned a message"))
+        );
+        assert_eq!(
+            x.data.groups[0]
+                .modlog
+                .iter()
+                .filter(|row| matches!(row.event, ModLogEvent::MessagePinned { .. }))
+                .count(),
+            1,
+            "a forged pin adds no row for {n}"
         );
     }
 
@@ -368,5 +392,16 @@ async fn the_main_admin_pins_for_the_whole_group_and_members_cannot() {
             .iter()
             .any(|m| m.text.ends_with("unpinned the message"))
     );
+    for (n, x) in e.iter().enumerate() {
+        assert_eq!(
+            x.data.groups[0]
+                .modlog
+                .iter()
+                .filter(|row| matches!(row.event, ModLogEvent::MessageUnpinned { by, .. } if by == e[0].me()))
+                .count(),
+            1,
+            "one verified unpin row for {n}"
+        );
+    }
     std::fs::remove_dir_all(&dir).unwrap();
 }

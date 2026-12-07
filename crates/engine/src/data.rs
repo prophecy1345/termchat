@@ -181,6 +181,85 @@ pub struct AiConfig {
 /// the reader made for each linked device.
 pub type MemberDevices = (Ed25519Key, DeviceList, Vec<(Ed25519Key, QueueId)>);
 
+/// ADR-065: at most this many moderation rows are kept in a group.
+pub const MODLOG_LIMIT: usize = 500;
+
+/// ADR-065: one verified moderation fact, keyed by the identity keys it
+/// names rather than by ids or display names. `None` for the actor of a
+/// membership row means a catch-up gap: the final roster is verified, but
+/// the individual signer is not.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
+pub enum ModLogEvent {
+    Added {
+        by: Option<Ed25519Key>,
+        member: Ed25519Key,
+        roster: u64,
+    },
+    Removed {
+        by: Option<Ed25519Key>,
+        member: Ed25519Key,
+        roster: Option<u64>,
+    },
+    Left {
+        member: Ed25519Key,
+        roster: Option<u64>,
+    },
+    AdminMade {
+        by: Ed25519Key,
+        member: Ed25519Key,
+        roster: u64,
+    },
+    AdminRemoved {
+        by: Ed25519Key,
+        member: Ed25519Key,
+        roster: u64,
+    },
+    AdminSteppedDown {
+        member: Ed25519Key,
+        roster: u64,
+    },
+    AdminHandedOver {
+        by: Ed25519Key,
+        successor: Ed25519Key,
+        left_group: bool,
+        roster: u64,
+    },
+    MainAdminSucceeded {
+        previous: Ed25519Key,
+        successor: Ed25519Key,
+        roster: u64,
+    },
+    MessagePinned {
+        by: Ed25519Key,
+        target: (u64, Ed25519Key),
+        pin_at: u64,
+    },
+    MessageUnpinned {
+        by: Ed25519Key,
+        target: Option<(u64, Ed25519Key)>,
+        pin_at: u64,
+    },
+}
+
+/// ADR-065: a moderation fact and the local time this device learned it.
+/// The vector order is the ordering; `at` is only for display.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
+pub struct ModLogEntry {
+    pub learned_at: u64,
+    pub event: ModLogEvent,
+}
+
+/// ADR-065: one display-ready row, newest first when returned by the engine.
+/// Names are already cleaned and resolved; clients do not inspect keys.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct ModLogRow {
+    pub at: u64,
+    pub actor: String,
+    pub action: String,
+    pub subject: Option<String>,
+    pub uncertain: bool,
+}
+
 /// A group (ADR-027). The roster is the last one whose signature checked.
 #[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
@@ -308,6 +387,12 @@ pub struct Group {
     /// are undone.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub refused: Vec<Ed25519Key>,
+    /// ADR-065: verified moderation facts, oldest first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub modlog: Vec<ModLogEntry>,
+    /// ADR-065: how many rows the fixed limit has evicted.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub modlog_dropped: u64,
     /// ADR-064: the pinned-message register, as in a chat.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pin: Option<Pin>,
@@ -327,6 +412,15 @@ pub struct Unconfirmed {
     /// When we sent ours (unix seconds); 0 for one from an invite.
     #[serde(default)]
     pub at: u64,
+    /// ADR-065: the admin keys before that roster, for logging it only
+    /// after its echo confirms it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub admins_before: Vec<Ed25519Key>,
+    /// ADR-065: the local base used only for the log. Unlike `before`, this
+    /// may name a verified roster that came in an invite; race rules still
+    /// use `before` unchanged.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub log_before: Option<Roster>,
 }
 
 /// The queue a move left (ADR-042, amendment 3): deleted once everyone
@@ -467,6 +561,32 @@ impl Group {
         match self.admins.last() {
             Some(l) => l.admins.clone(),
             None => self.roster.iter().map(|r| r.admin).collect(),
+        }
+    }
+
+    /// ADR-065: the admin keys in force at roster number `no`; before any
+    /// admin list, the signer of that roster alone.
+    pub fn admin_keys_at(&self, no: u64, fallback: Ed25519Key) -> Vec<Ed25519Key> {
+        self.admins
+            .iter()
+            .rfind(|l| l.no <= no)
+            .map_or_else(|| vec![fallback], |l| l.admins.clone())
+    }
+
+    /// ADR-065: appends one fact unless it is already present, and keeps
+    /// only the newest `MODLOG_LIMIT` rows.
+    pub fn modlog_push(&mut self, at: u64, event: ModLogEvent) {
+        if self.modlog.iter().any(|row| row.event == event) {
+            return;
+        }
+        self.modlog.push(ModLogEntry {
+            learned_at: at,
+            event,
+        });
+        let drop = self.modlog.len().saturating_sub(MODLOG_LIMIT);
+        if drop > 0 {
+            self.modlog.drain(..drop);
+            self.modlog_dropped = self.modlog_dropped.saturating_add(drop as u64);
         }
     }
 
@@ -1159,6 +1279,8 @@ impl Data {
             g.draft.clear();
             g.later.clear();
             g.outbox.clear();
+            g.modlog.clear();
+            g.modlog_dropped = 0;
         }
         if let Some(ai) = &mut self.ai {
             ai.key = None;
@@ -2339,6 +2461,59 @@ mod tests {
         assert!(mine.beats(Some(&small), &own) == ([9u8; 32] > [1u8; 32]));
         // Into an empty register everything goes, even an unpin.
         assert!(pin(1, 1, None).beats(None, &own));
+    }
+
+    /// ADR-065: exact repeats do not duplicate, the fixed limit evicts the
+    /// oldest rows, and old state neither gains nor writes empty log keys.
+    #[test]
+    fn moderation_log_dedupes_caps_and_stays_silent_when_empty() {
+        let mut group = Group::default();
+        let event = ModLogEvent::Left {
+            member: [7; 32],
+            roster: None,
+        };
+        group.modlog_push(1, event);
+        group.modlog_push(2, event);
+        assert_eq!(group.modlog.len(), 1);
+        for n in 0..MODLOG_LIMIT + 3 {
+            group.modlog_push(
+                n as u64,
+                ModLogEvent::Added {
+                    by: Some([1; 32]),
+                    member: [n as u8; 32],
+                    roster: n as u64,
+                },
+            );
+        }
+        assert_eq!(group.modlog.len(), MODLOG_LIMIT);
+        assert_eq!(group.modlog_dropped, 4);
+        assert!(matches!(
+            group.modlog[0].event,
+            ModLogEvent::Added { roster: 3, .. }
+        ));
+        let json = serde_json::to_string(&Group::default()).unwrap();
+        assert!(!json.contains("modlog"));
+        let old: Group = serde_json::from_str(&json).unwrap();
+        assert!(old.modlog.is_empty());
+        assert_eq!(old.modlog_dropped, 0);
+    }
+
+    /// ADR-065: backups stripped by ADR-003 carry no moderation rows.
+    #[test]
+    fn stripping_a_backup_erases_moderation_rows() {
+        let mut data = Data::default();
+        let mut group = Group::default();
+        group.modlog_push(
+            1,
+            ModLogEvent::Left {
+                member: [7; 32],
+                roster: None,
+            },
+        );
+        data.groups.push(group);
+        data.strip_conversations();
+        assert!(data.groups[0].modlog.is_empty());
+        assert_eq!(data.groups[0].modlog_dropped, 0);
     }
 
     /// ADR-064: state written before pins existed loads, and nothing pinned
