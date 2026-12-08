@@ -58,6 +58,7 @@ fun Group(m: Model, index: UInt) {
     var forwarding by remember(index) { mutableStateOf<MessageKey?>(null) }
     var reminding by remember(index) { mutableStateOf<ULong?>(null) }
     var voters by remember(g.id) { mutableStateOf<Pair<String, ULong>?>(null) }
+    var changeEvent by remember(g.id) { mutableStateOf<Triple<String, ULong, app.termchat.engine.EventView>?>(null) }
     // Messages picked to delete on this device; `null`: not picking.
     var picked by remember(index) { mutableStateOf<Set<Picked>?>(null) }
     DisposableEffect(index) {
@@ -179,6 +180,19 @@ fun Group(m: Model, index: UInt) {
                                 m.changed()
                             }
                         }
+                        "change-event" -> {
+                            val event = msg.event
+                            val id = msg.id
+                            if (event != null && id != null) changeEvent = Triple(event.author, id, event)
+                        }
+                        "cancel-event" -> {
+                            val event = msg.event
+                            val id = msg.id
+                            if (event != null && id != null) {
+                                runCatching { a.cancelEvent(g.id, event.author, id) }.onFailure(fail)
+                                m.changed()
+                            }
+                        }
                         "pick" -> msg.id?.let { id ->
                             val p = Picked(id, msg.mine)
                             val now = picked.orEmpty()
@@ -187,9 +201,16 @@ fun Group(m: Model, index: UInt) {
                         }
                         else -> {
                             val choice = what.removePrefix("vote:").toUByteOrNull()
+                            val rsvp = what.removePrefix("rsvp:").toUByteOrNull()
+                            val remind = what.removePrefix("event-remind:").toULongOrNull()
                             val poll = msg.poll
+                            val event = msg.event
                             val id = msg.id
-                            if (choice != null && what.startsWith("vote:") && poll != null && id != null) {
+                            if (rsvp != null && what.startsWith("rsvp:") && event != null && id != null) {
+                                runCatching { a.answerEvent(g.id, event.author, id, rsvp) }.onFailure(fail)
+                            } else if (remind != null && what.startsWith("event-remind:") && event != null && id != null) {
+                                runCatching { a.remindEvent(g.id, event.author, id, remind) }.onFailure(fail)
+                            } else if (choice != null && what.startsWith("vote:") && poll != null && id != null) {
                                 runCatching { a.togglePollOption(g.id, poll.author, id, choice) }.onFailure(fail)
                             } else if (choice != null && !what.startsWith("vote:")) {
                                 runCatching { a.reactGroup(index, key, if (msg.myReaction == choice) null else choice) }.onFailure(fail)
@@ -286,6 +307,9 @@ fun Group(m: Model, index: UInt) {
         "new-poll" -> NewPoll({ dialog = null }) { question, options, multi ->
             runCatching { a.poll(g.id, question, options, multi) }.onSuccess { m.changed() }
         }
+        "new-event" -> NewEvent(close = { dialog = null }) { title, at, duration, place ->
+            runCatching { a.event(g.id, title, at, duration, place) }.onSuccess { m.changed() }
+        }
         "members" -> Members(m, g, { dialog = it }) { dialog = null }
         "modlog" -> ModLog(m, g) { dialog = null }
         "invite" -> InviteToGroup(m, g) { dialog = null }
@@ -336,6 +360,15 @@ fun Group(m: Model, index: UInt) {
     voters?.let { (author, id) ->
         val poll = messages.firstOrNull { it.id == id && it.poll?.author == author }?.poll
         PollVoters(poll) { voters = null }
+    }
+    changeEvent?.let { (author, id, event) ->
+        NewEvent(
+            initialStart = "set",
+            initialMinutes = event.duration?.let { (it / 60u).toString() } ?: "",
+            close = { changeEvent = null },
+        ) { _, at, duration, _ ->
+            runCatching { a.changeEvent(g.id, author, id, at, duration) }.onSuccess { m.changed() }
+        }
     }
     forwarding?.let { at -> ForwardTo(m, app.termchat.engine.Place.Group(index), at) { forwarding = null } }
     reminding?.let { id -> RemindIn(m, app.termchat.engine.Place.Group(index), id) { reminding = null } }
@@ -417,6 +450,7 @@ private fun GroupHeader(m: Model, g: GroupView, ask: (String) -> Unit) {
                 item("Members") { ask("members") }
                 item("Moderation log") { ask("modlog") }
                 if (!g.left) item("New poll") { ask("new-poll") }
+                if (!g.left) item("New event") { ask("new-event") }
                 item("Export") { ask("export") }
                 item("Clear history") { ask("clear") }
                 if (g.admin) item("Invite") { ask("invite") }

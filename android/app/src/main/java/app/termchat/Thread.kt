@@ -54,6 +54,7 @@ fun ThreadScreen(m: Model, thread: Screen.Thread) {
     var forwarding by remember(thread.root) { mutableStateOf<MessageKey?>(null) }
     var reminding by remember(thread.root) { mutableStateOf<ULong?>(null) }
     var voters by remember(thread.root) { mutableStateOf<Pair<String, ULong>?>(null) }
+    var changeEvent by remember(thread.root) { mutableStateOf<Triple<String, ULong, app.termchat.engine.EventView>?>(null) }
     val group = a.groups().firstOrNull { it.index == thread.index }
     val gid = group?.id
     Column(Modifier.fillMaxSize()) {
@@ -102,11 +103,31 @@ fun ThreadScreen(m: Model, thread: Screen.Thread) {
                                 m.changed()
                             }
                         }
+                        "change-event" -> {
+                            val event = msg.event
+                            val id = msg.id
+                            if (event != null && id != null) changeEvent = Triple(event.author, id, event)
+                        }
+                        "cancel-event" -> {
+                            val event = msg.event
+                            val id = msg.id
+                            if (event != null && id != null && gid != null) {
+                                runCatching { a.cancelEvent(gid, event.author, id) }.onFailure(fail)
+                                m.changed()
+                            }
+                        }
                         else -> {
                             val choice = what.removePrefix("vote:").toUByteOrNull()
+                            val rsvp = what.removePrefix("rsvp:").toUByteOrNull()
+                            val remind = what.removePrefix("event-remind:").toULongOrNull()
                             val poll = msg.poll
+                            val event = msg.event
                             val id = msg.id
-                            if (choice != null && what.startsWith("vote:") && poll != null && id != null) {
+                            if (rsvp != null && what.startsWith("rsvp:") && event != null && id != null) {
+                                if (gid != null) runCatching { a.answerEvent(gid, event.author, id, rsvp) }.onFailure(fail)
+                            } else if (remind != null && what.startsWith("event-remind:") && event != null && id != null) {
+                                if (gid != null) runCatching { a.remindEvent(gid, event.author, id, remind) }.onFailure(fail)
+                            } else if (choice != null && what.startsWith("vote:") && poll != null && id != null) {
                                 if (gid != null) runCatching { a.togglePollOption(gid, poll.author, id, choice) }.onFailure(fail)
                             } else if (choice != null && !what.startsWith("vote:")) {
                                 val tap = if (msg.myReaction == choice) null else choice
@@ -172,6 +193,17 @@ fun ThreadScreen(m: Model, thread: Screen.Thread) {
                     m.note = ""
                     m.changed()
                 }.onFailure(fail)
+            }
+        }
+    }
+    changeEvent?.let { (author, id, event) ->
+        NewEvent(
+            initialStart = "set",
+            initialMinutes = event.duration?.let { (it / 60u).toString() } ?: "",
+            close = { changeEvent = null },
+        ) { _, at, duration, _ ->
+            if (gid == null) Result.failure(IllegalStateException("this group is gone")) else {
+                runCatching { a.changeEvent(gid, author, id, at, duration) }.onSuccess { m.changed() }
             }
         }
     }
