@@ -41,6 +41,15 @@ pub enum Dialog {
         author: Option<[u8; 32]>,
         id: u64,
     },
+    NewEvent {
+        group: [u8; 16],
+        title: String,
+        start: String,
+        minutes: String,
+        place: String,
+        target: Option<(Option<[u8; 32]>, u64)>,
+        error: String,
+    },
     /// Cmd+K: go to the chat or group whose name holds the query; `focus`
     /// until the field has taken the keyboard once.
     Jump {
@@ -333,6 +342,88 @@ impl Chat {
                         .collect();
                     match self.engine.poll(g, question, options, *multi) {
                         Ok(_) => return false,
+                        Err(e) => *error = e,
+                    }
+                }
+                stay
+            }
+            Dialog::NewEvent {
+                group,
+                title,
+                start,
+                minutes,
+                place,
+                target,
+                error,
+            } => {
+                let Some(g) = self.engine.group_index(group) else {
+                    return false;
+                };
+                ui.heading(if target.is_some() {
+                    "Change time"
+                } else {
+                    "New event"
+                });
+                ui.label("Time is local on this device, or marked UTC.");
+                if target.is_none() {
+                    ui.label("Title");
+                    ui.add(egui::TextEdit::singleline(title).desired_width(f32::INFINITY));
+                }
+                ui.label("Start (YYYY-MM-DD HH:MM)");
+                ui.add(egui::TextEdit::singleline(start).desired_width(f32::INFINITY));
+                ui.label("Duration in minutes, optional");
+                ui.add(egui::TextEdit::singleline(minutes).desired_width(f32::INFINITY));
+                if target.is_none() {
+                    ui.label("Place, optional");
+                    ui.add(egui::TextEdit::singleline(place).desired_width(f32::INFINITY));
+                }
+                error_line(ui, p, error);
+                let label = if target.is_some() {
+                    "Change time"
+                } else {
+                    "Create event"
+                };
+                let (go, stay) = buttons(ui, p, label);
+                if go {
+                    let parsed = termchat_engine::engine::event_time::parse_event_time(start);
+                    let minutes = minutes.trim();
+                    let duration = if minutes.is_empty() {
+                        Some(None)
+                    } else {
+                        minutes
+                            .parse::<u64>()
+                            .ok()
+                            .filter(|m| *m <= 43_200)
+                            .map(|m| Some((m * 60) as u32))
+                    };
+                    let result = match (parsed, duration) {
+                        (Err(e), _) => Err(e),
+                        (_, None) => Err("duration is minutes, at most 30 days".into()),
+                        (Ok(at), Some(duration)) => match *target {
+                            Some((author, id)) => {
+                                let Some(row) =
+                                    self.engine.data.groups[g].messages.iter().position(|m| {
+                                        m.id == Some(id) && m.author == author && m.event.is_some()
+                                    })
+                                else {
+                                    return false;
+                                };
+                                self.engine.change_event(g, row, at, duration)
+                            }
+                            None => self
+                                .engine
+                                .event(
+                                    g,
+                                    title,
+                                    at,
+                                    duration,
+                                    (!place.trim().is_empty()).then(|| place.trim().to_string()),
+                                )
+                                .map(|_| ()),
+                        },
+                    };
+                    match result {
+                        Ok(()) => return false,
                         Err(e) => *error = e,
                     }
                 }

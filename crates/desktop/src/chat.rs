@@ -269,6 +269,10 @@ enum Act {
     Vote(usize, u8),
     PollVoters(usize),
     ClosePoll(usize),
+    Rsvp(usize, u8),
+    EventRemind(usize, u64),
+    ChangeEvent(usize),
+    CancelEvent(usize),
     /// PLAN Q4: remind us of message `id` then (Unix seconds).
     Remind(u64, u64),
     Copied(&'static str),
@@ -1601,6 +1605,47 @@ impl Chat {
                     self.status = e;
                 }
             }
+            Act::Rsvp(row, answer) => {
+                if let Open::Group(g) = at
+                    && let Err(e) = self.engine.answer_event(g, row, answer)
+                {
+                    self.status = e;
+                }
+            }
+            Act::EventRemind(row, offset) => {
+                if let Open::Group(g) = at
+                    && let Err(e) = self.engine.remind_event(g, row, offset)
+                {
+                    self.status = e;
+                }
+            }
+            Act::ChangeEvent(row) => {
+                if let Open::Group(g) = at
+                    && let Some(msg) = msgs.get(row)
+                    && let Some(event) = self.engine.group_event(g, row)
+                    && let Some(id) = msg.id
+                {
+                    self.dialog = Some(Dialog::NewEvent {
+                        group: self.engine.data.groups[g].id,
+                        title: String::new(),
+                        start: String::new(),
+                        minutes: event
+                            .duration
+                            .map(|d| (d / 60).to_string())
+                            .unwrap_or_default(),
+                        place: String::new(),
+                        target: Some((msg.author, id)),
+                        error: String::new(),
+                    });
+                }
+            }
+            Act::CancelEvent(row) => {
+                if let Open::Group(g) = at
+                    && let Err(e) = self.engine.cancel_event(g, row)
+                {
+                    self.status = e;
+                }
+            }
         }
     }
 
@@ -2486,6 +2531,16 @@ fn group_menu(ui: &mut egui::Ui, p: &Pal, group: &Group, admin: bool) -> Option<
             error: String::new(),
         };
         pick(ui, RichText::new("New poll"), Menu::Open(poll));
+        let event = Dialog::NewEvent {
+            group: group.id,
+            title: String::new(),
+            start: String::new(),
+            minutes: String::new(),
+            place: String::new(),
+            target: None,
+            error: String::new(),
+        };
+        pick(ui, RichText::new("New event"), Menu::Open(event));
     }
     pick(ui, RichText::new("Search"), Menu::Search);
     pick(ui, RichText::new("Export"), Menu::Open(Dialog::Export));
@@ -2731,7 +2786,7 @@ fn messages(ui: &mut egui::Ui, p: &Pal, v: View) -> Option<Act> {
                                 ui.label(RichText::new(text).monospace());
                             });
                         }
-                        _ if !formatted || m.poll.is_some() => {
+                        _ if !formatted || m.poll.is_some() || m.event.is_some() => {
                             ui.label(RichText::new(text).monospace());
                         }
                         _ => links.extend(markdown::show(ui, p, &m.text, false, v.packs)),
@@ -2762,6 +2817,79 @@ fn messages(ui: &mut egui::Ui, p: &Pal, v: View) -> Option<Act> {
                                 act = Some(Act::ClosePoll(n));
                             }
                         });
+                    }
+                    if let Some(event) = v.polls.and_then(|(engine, g)| engine.group_event(g, n)) {
+                        ui.label(
+                            RichText::new(format!(
+                                "{}{}",
+                                termchat_engine::engine::event_time::show_event_time(
+                                    event.starts_at
+                                ),
+                                event
+                                    .duration
+                                    .map(|d| format!(" · {} min", d / 60))
+                                    .unwrap_or_default()
+                            ))
+                            .color(p.accent),
+                        );
+                        if let Some(place) = event.place {
+                            ui.label(place);
+                        }
+                        let mut state = String::new();
+                        if event.changed {
+                            state.push_str(" · time changed");
+                        }
+                        if event.cancelled {
+                            state.push_str(" · cancelled");
+                        }
+                        ui.label(format!(
+                            "going {} · maybe {} · can't go {}{}",
+                            event.going.len(),
+                            event.maybe.len(),
+                            event.cant_go.len(),
+                            state
+                        ));
+                        if v.picked.is_none() {
+                            ui.horizontal_wrapped(|ui| {
+                                for (label, answer) in [("Going", 1), ("Maybe", 2), ("Can't go", 3)]
+                                {
+                                    if ui
+                                        .add_enabled(event.active, egui::Button::new(label))
+                                        .clicked()
+                                    {
+                                        act = Some(Act::Rsvp(n, answer));
+                                    }
+                                }
+                                if event.active
+                                    && event.own_answer != 0
+                                    && ui.button("Withdraw").clicked()
+                                {
+                                    act = Some(Act::Rsvp(n, 0));
+                                }
+                            });
+                            if !event.cancelled {
+                                ui.horizontal_wrapped(|ui| {
+                                    ui.label("Remind me");
+                                    for (label, offset) in
+                                        [("At start", 0), ("15 min", 900), ("1 hour", 3600)]
+                                    {
+                                        if ui.button(label).clicked() {
+                                            act = Some(Act::EventRemind(n, offset));
+                                        }
+                                    }
+                                });
+                            }
+                            if m.mine {
+                                ui.horizontal_wrapped(|ui| {
+                                    if ui.button("Change time").clicked() {
+                                        act = Some(Act::ChangeEvent(n));
+                                    }
+                                    if !event.cancelled && ui.button("Cancel event").clicked() {
+                                        act = Some(Act::CancelEvent(n));
+                                    }
+                                });
+                            }
+                        }
                     }
                 })
                 .response;
@@ -3295,6 +3423,7 @@ mod tests {
             file: None,
             unfetched: false,
             poll: None,
+            event: None,
             ..Default::default()
         };
         engine.data.push_person(Contact {
