@@ -167,6 +167,14 @@ pub enum Popup {
     /// ADR-027: the name of a new group.
     NewGroup(Input),
     NewPoll(PollForm),
+    NewEvent(EventForm),
+    ChangeEvent {
+        form: EventForm,
+        target: PollTarget,
+    },
+    Event {
+        target: PollTarget,
+    },
     Poll {
         target: PollTarget,
         show_voters: bool,
@@ -253,7 +261,24 @@ pub struct PollTarget {
     pub id: u64,
 }
 
+pub struct EventForm {
+    pub fields: Vec<Input>,
+    pub at: usize,
+    pub error: String,
+}
+
+impl Default for EventForm {
+    fn default() -> Self {
+        Self {
+            fields: vec![Input::default(); 4],
+            at: 0,
+            error: String::new(),
+        }
+    }
+}
+
 pub const NEW_POLL_KEY: u8 = 99;
+pub const NEW_EVENT_KEY: u8 = 98;
 
 /// What Enter does with the typed text (ADR-025).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -627,9 +652,12 @@ impl App {
         let row = |r: ratatui::layout::Rect| hits.list_offset + usize::from(at.y - r.y);
         if e.kind == left
             && let Some((_, target)) = hits.polls.iter().find(|(r, _)| r.contains(at))
-            && m.poll_row(*target).is_some()
         {
-            m.open_poll(*target);
+            if m.poll_row(*target).is_some() {
+                m.open_poll(*target);
+            } else if m.event_row(*target).is_some() {
+                m.open_event(*target);
+            }
             return;
         }
         if e.kind == left
@@ -686,6 +714,8 @@ impl App {
                         | Popup::NewGroup(s),
                     ) => s.insert(&plain),
                     Some(Popup::NewPoll(form)) => form.fields[form.at].insert(&plain),
+                    Some(Popup::NewEvent(form)) => form.fields[form.at].insert(&plain),
+                    Some(Popup::ChangeEvent { form, .. }) => form.fields[form.at].insert(&plain),
                     // One bridge per pasted line; terminals often paste `\r` for a newline.
                     Some(Popup::Bridges { lines, .. }) => lines.extend(
                         text.split(['\r', '\n'])
@@ -1099,6 +1129,10 @@ impl Main {
         }
         if k.code == KeyCode::F(NEW_POLL_KEY) && self.current_group().is_some_and(|g| !g.left) {
             self.popup = Some(Popup::NewPoll(PollForm::default()));
+            return;
+        }
+        if k.code == KeyCode::F(NEW_EVENT_KEY) && self.current_group().is_some_and(|g| !g.left) {
+            self.popup = Some(Popup::NewEvent(EventForm::default()));
             return;
         }
         if let Some(at) = self.picked {
@@ -1557,6 +1591,22 @@ impl Main {
         Some((g, m))
     }
 
+    pub fn event_row(&self, target: PollTarget) -> Option<(usize, usize)> {
+        let g = self.group_index()?;
+        let group = &self.engine.data.groups[g];
+        if group.id != target.group {
+            return None;
+        }
+        let m = group.messages.iter().position(|m| {
+            m.id == Some(target.id) && m.author == target.author && m.event.is_some()
+        })?;
+        Some((g, m))
+    }
+
+    fn open_event(&mut self, target: PollTarget) {
+        self.popup = Some(Popup::Event { target });
+    }
+
     fn open_poll(&mut self, target: PollTarget) {
         self.popup = Some(Popup::Poll {
             target,
@@ -1651,6 +1701,7 @@ impl Main {
         ];
         if self.current_group().is_some_and(|g| !g.left) {
             rows.push(('p', "new poll".into()));
+            rows.push(('t', "new event".into()));
         }
         // ADR-028: a new device links itself; the main one manages them.
         let e = &self.engine;
@@ -2457,6 +2508,139 @@ impl Main {
                     Some(Popup::NewPoll(form))
                 }
             },
+            Popup::NewEvent(mut form) => match k.code {
+                KeyCode::Esc => None,
+                KeyCode::Enter => {
+                    let Some(g) = self.group_index() else { return };
+                    let duration = match form.fields[2].trim().parse::<u64>() {
+                        Ok(m) if m <= 43_200 => Some((m * 60) as u32),
+                        _ if form.fields[2].trim().is_empty() => None,
+                        _ => {
+                            form.error = "duration is minutes, at most 30 days".into();
+                            return self.popup = Some(Popup::NewEvent(form));
+                        }
+                    };
+                    let place = form.fields[3].trim();
+                    let done =
+                        engine::event_time::parse_event_time(&form.fields[1]).and_then(|at| {
+                            self.engine
+                                .event(
+                                    g,
+                                    &form.fields[0],
+                                    at,
+                                    duration,
+                                    (!place.is_empty()).then(|| place.to_string()),
+                                )
+                                .map(|_| ())
+                        });
+                    match done {
+                        Ok(()) => None,
+                        Err(e) => {
+                            form.error = e;
+                            Some(Popup::NewEvent(form))
+                        }
+                    }
+                }
+                code => {
+                    match code {
+                        KeyCode::Tab => form.at = (form.at + 1) % form.fields.len(),
+                        KeyCode::BackTab => {
+                            form.at = (form.at + form.fields.len() - 1) % form.fields.len()
+                        }
+                        KeyCode::F(n) if (ROW_KEY..ROW_KEY + 4).contains(&n) => {
+                            form.at = usize::from(n - ROW_KEY)
+                        }
+                        _ => {
+                            form.fields[form.at].on_key(k);
+                        }
+                    }
+                    Some(Popup::NewEvent(form))
+                }
+            },
+            Popup::ChangeEvent { mut form, target } => match k.code {
+                KeyCode::Esc => None,
+                KeyCode::Enter => {
+                    let Some((g, m)) = self.event_row(target) else {
+                        return;
+                    };
+                    let duration = match form.fields[1].trim().parse::<u64>() {
+                        Ok(min) if min <= 43_200 => Some((min * 60) as u32),
+                        _ if form.fields[1].trim().is_empty() => None,
+                        _ => {
+                            form.error = "duration is minutes, at most 30 days".into();
+                            return self.popup = Some(Popup::ChangeEvent { form, target });
+                        }
+                    };
+                    match engine::event_time::parse_event_time(&form.fields[0])
+                        .and_then(|at| self.engine.change_event(g, m, at, duration))
+                    {
+                        Ok(()) => None,
+                        Err(e) => {
+                            form.error = e;
+                            Some(Popup::ChangeEvent { form, target })
+                        }
+                    }
+                }
+                code => {
+                    match code {
+                        KeyCode::Tab => form.at = (form.at + 1) % 2,
+                        KeyCode::BackTab => form.at = (form.at + 1) % 2,
+                        _ => {
+                            form.fields[form.at].on_key(k);
+                        }
+                    }
+                    Some(Popup::ChangeEvent { form, target })
+                }
+            },
+            Popup::Event { target } if k.code != KeyCode::Esc => {
+                let Some((g, m)) = self.event_row(target) else {
+                    return;
+                };
+                let Some(event) = self.engine.group_event(g, m) else {
+                    return;
+                };
+                match k.code {
+                    KeyCode::Char(c @ ('0'..='3')) if event.active => {
+                        let answer = c as u8 - b'0';
+                        if let Err(e) = self.engine.answer_event(g, m, answer) {
+                            self.status = e;
+                        }
+                    }
+                    KeyCode::Char('5') if !event.cancelled => {
+                        if let Err(e) = self.engine.remind_event(g, m, 0) {
+                            self.status = e;
+                        }
+                    }
+                    KeyCode::Char('6') if !event.cancelled => {
+                        if let Err(e) = self.engine.remind_event(g, m, 900) {
+                            self.status = e;
+                        }
+                    }
+                    KeyCode::Char('7') if !event.cancelled => {
+                        if let Err(e) = self.engine.remind_event(g, m, 3600) {
+                            self.status = e;
+                        }
+                    }
+                    KeyCode::Char('c')
+                        if self.engine.data.groups[g].messages[m].mine && !event.cancelled =>
+                    {
+                        if let Err(e) = self.engine.cancel_event(g, m) {
+                            self.status = e;
+                        }
+                    }
+                    KeyCode::Char('t') if self.engine.data.groups[g].messages[m].mine => {
+                        let mut form = EventForm::default();
+                        let minutes = event
+                            .duration
+                            .map(|d| (d / 60).to_string())
+                            .unwrap_or_default();
+                        form.fields[1] = Input::from(minutes.as_str());
+                        return self.popup = Some(Popup::ChangeEvent { form, target });
+                    }
+                    _ => {}
+                }
+                Some(Popup::Event { target })
+            }
             Popup::Poll {
                 target,
                 mut show_voters,
@@ -2565,6 +2749,7 @@ impl Main {
                 Ok(Some('q')) => Some(Popup::Settings { tab: 4, at: 0 }),
                 Ok(Some('k')) => Some(pager(Doc::Keys)),
                 Ok(Some('p')) => Some(Popup::NewPoll(PollForm::default())),
+                Ok(Some('t')) => Some(Popup::NewEvent(EventForm::default())),
                 Ok(Some('m')) => Some(pager(Doc::Manual)),
                 Ok(Some('n')) => {
                     self.engine.news_seen();
@@ -3224,6 +3409,7 @@ impl Main {
             | Popup::RenameDevice(..)
             | Popup::NewGroup(_)
             | Popup::Poll { .. }
+            | Popup::Event { .. }
             | Popup::Rename(_)
             | Popup::Incognito(_)
             | Popup::Search(_)

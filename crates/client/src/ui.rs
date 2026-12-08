@@ -16,10 +16,11 @@ use termchat_core::proto::Invite;
 use termchat_core::{fingerprint, safety_number};
 
 use crate::app::{
-    AdminChange, App, Compose, Doc, Main, NEW_POLL_KEY, PollTarget, Popup, ROW_KEY, Screen, Share,
-    TAB_KEY, TABS, TOAST_KEY, Toast, Unlock,
+    AdminChange, App, Compose, Doc, Main, NEW_EVENT_KEY, NEW_POLL_KEY, PollTarget, Popup, ROW_KEY,
+    Screen, Share, TAB_KEY, TABS, TOAST_KEY, Toast, Unlock,
 };
 use crate::data::{Contact, Status, reaction_buckets};
+use crate::engine;
 use crate::form::Form;
 use crate::input::Input;
 use crate::settings::Settings;
@@ -839,14 +840,20 @@ fn chat_pane(
             h.keys.push((line, key(KeyCode::Char('P'))));
         }
     }
-    if group.is_some_and(|g| !g.left) && head.width >= 24 {
-        let button = Rect::new(head.right() - 10, head.y, 10, 1);
+    if group.is_some_and(|g| !g.left) && head.width >= 34 {
+        let poll = Rect::new(head.right() - 22, head.y, 10, 1);
+        let event = Rect::new(head.right() - 11, head.y, 11, 1);
         f.render_widget(
             Paragraph::new(" New poll ").style(Style::new().bg(t.surface0).fg(t.accent)),
-            button,
+            poll,
+        );
+        f.render_widget(
+            Paragraph::new(" New event ").style(Style::new().bg(t.surface0).fg(t.accent)),
+            event,
         );
         if m.popup.is_none() {
-            h.keys.push((button, key(KeyCode::F(NEW_POLL_KEY))));
+            h.keys.push((poll, key(KeyCode::F(NEW_POLL_KEY))));
+            h.keys.push((event, key(KeyCode::F(NEW_EVENT_KEY))));
         }
     }
     let msgs: &[crate::data::Msg] = match (chat, group) {
@@ -1077,6 +1084,38 @@ fn chat_pane(
                 "Open poll"
             };
             lines.push(Line::styled(fit(link, width), Style::new().fg(t.accent)));
+        }
+        if let (Some(g), Some(group), Some(id)) = (group_index, group, msg.id)
+            && let Some(event) = m.engine.group_event(g, n)
+        {
+            let time = engine::event_time::show_event_time(event.starts_at);
+            let mut first = format!(
+                "{time} · going {} · maybe {} · can't go {}",
+                event.going.len(),
+                event.maybe.len(),
+                event.cant_go.len()
+            );
+            if event.cancelled {
+                first.push_str(" · cancelled");
+            } else if event.changed {
+                first.push_str(" · time changed");
+            }
+            lines.push(Line::styled(fit(&first, width), Style::new().fg(t.accent)));
+            if let Some(place) = event.place {
+                lines.push(Line::from(fit(&place, width)));
+            }
+            poll_links.push((
+                lines.len(),
+                PollTarget {
+                    group: group.id,
+                    author: msg.author,
+                    id,
+                },
+            ));
+            lines.push(Line::styled(
+                fit("Open event", width),
+                Style::new().fg(t.accent),
+            ));
         }
         if m.thread.is_none()
             && let Some(line) = thread_line(t, m.threads.as_ref(), n, width)
@@ -2235,6 +2274,153 @@ fn popup_pane(
             for (n, i) in (first..form.fields.len()).take(shown).enumerate() {
                 click_row(h, body, n + 1, key(KeyCode::F(ROW_KEY + i as u8)));
             }
+        }
+        Popup::NewEvent(form) => {
+            let width = usize::from(f.area().width.min(64).saturating_sub(4));
+            let labels = ["Title ", "Start ", "Minutes ", "Place "];
+            let mut lines = vec![Line::from(fit(
+                "Time is local on this device, or marked UTC.",
+                width,
+            ))];
+            for (i, input) in form.fields.iter().enumerate() {
+                let mut line = field(
+                    t,
+                    input,
+                    (i == form.at).then(|| input.cursor_chars()),
+                    width.saturating_sub(labels[i].len()),
+                );
+                line.spans.insert(0, Span::raw(labels[i]));
+                lines.push(line);
+            }
+            if !form.error.is_empty() {
+                lines.push(Line::styled(
+                    fit(&form.error, width),
+                    Style::new().fg(t.red),
+                ));
+            }
+            let body = window(
+                f,
+                t,
+                h,
+                "new event",
+                lines,
+                &[("Create event", true, key(KeyCode::Enter)), cancel],
+                64,
+                false,
+            );
+            for i in 0..4 {
+                click_row(h, body, i + 1, key(KeyCode::F(ROW_KEY + i as u8)));
+            }
+        }
+        Popup::ChangeEvent { form, .. } => {
+            let width = usize::from(f.area().width.min(64).saturating_sub(4));
+            let labels = ["Start ", "Minutes "];
+            let mut lines = vec![Line::from(fit(
+                "Time is local on this device, or marked UTC.",
+                width,
+            ))];
+            for (i, input) in form.fields.iter().take(2).enumerate() {
+                let mut line = field(
+                    t,
+                    input,
+                    (i == form.at).then(|| input.cursor_chars()),
+                    width.saturating_sub(labels[i].len()),
+                );
+                line.spans.insert(0, Span::raw(labels[i]));
+                lines.push(line);
+            }
+            if !form.error.is_empty() {
+                lines.push(Line::styled(
+                    fit(&form.error, width),
+                    Style::new().fg(t.red),
+                ));
+            }
+            window(
+                f,
+                t,
+                h,
+                "change time",
+                lines,
+                &[("Change time", true, key(KeyCode::Enter)), cancel],
+                64,
+                false,
+            );
+        }
+        Popup::Event { target } => {
+            let Some((g, at)) = m.event_row(*target) else {
+                window(
+                    f,
+                    t,
+                    h,
+                    "event",
+                    vec![Line::from("This event is gone.")],
+                    &[cancel],
+                    52,
+                    false,
+                );
+                return;
+            };
+            let Some(event) = m.engine.group_event(g, at) else {
+                return;
+            };
+            let msg = &m.engine.data.groups[g].messages[at];
+            let width = usize::from(f.area().width.min(64).saturating_sub(4));
+            let mut lines = vec![
+                Line::styled(fit(&clean(&msg.text), width), strong),
+                Line::from(fit(
+                    &engine::event_time::show_event_time(event.starts_at),
+                    width,
+                )),
+            ];
+            if let Some(place) = event.place {
+                lines.push(Line::from(fit(&place, width)));
+            }
+            lines.push(Line::from(fit(
+                &format!(
+                    "going {} · maybe {} · can't go {}",
+                    event.going.len(),
+                    event.maybe.len(),
+                    event.cant_go.len()
+                ),
+                width,
+            )));
+            for (label, rows) in [
+                ("going", event.going),
+                ("maybe", event.maybe),
+                ("can't go", event.cant_go),
+            ] {
+                if !rows.is_empty() {
+                    lines.push(Line::styled(label, strong.fg(t.accent)));
+                    lines.extend(rows.iter().map(|r| {
+                        Line::styled(
+                            format!("  {}", fit(&r.name, width.saturating_sub(2))),
+                            Style::new().fg(name_colour(t, &r.key)),
+                        )
+                    }));
+                }
+            }
+            if event.cancelled {
+                lines.push(Line::styled("cancelled", Style::new().fg(t.red)));
+            } else if event.changed {
+                lines.push(Line::styled("time changed", Style::new().fg(t.yellow)));
+            }
+            let mut buttons = vec![
+                ("Going", false, key(KeyCode::Char('1'))),
+                ("Maybe", false, key(KeyCode::Char('2'))),
+                ("Can't go", false, key(KeyCode::Char('3'))),
+                ("Withdraw", false, key(KeyCode::Char('0'))),
+                ("At start", false, key(KeyCode::Char('5'))),
+                ("15 min", false, key(KeyCode::Char('6'))),
+                ("1 hour", false, key(KeyCode::Char('7'))),
+            ];
+            if msg.mine {
+                buttons.insert(0, ("Change time", true, key(KeyCode::Char('t'))));
+                if !event.cancelled {
+                    buttons.insert(1, ("Cancel event", true, key(KeyCode::Char('c'))));
+                }
+            }
+            buttons.push(("Close", false, esc));
+            window(f, t, h, "event", lines, &buttons, 64, false);
         }
         Popup::Poll {
             target,
