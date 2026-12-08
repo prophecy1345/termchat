@@ -618,6 +618,9 @@ pub struct DeviceView {
 pub struct MemberView {
     pub name: String,
     pub fingerprint: String,
+    /// ADR-067: the member's group icon, an index into `contact_icons()`;
+    /// `None` is really the letter fallback, never the local contact icon.
+    pub icon: Option<u8>,
     /// An admin, main or helper (ADR-042).
     pub admin: bool,
     /// The main admin.
@@ -627,6 +630,15 @@ pub struct MemberView {
     /// Their active moderation timeout ends then.
     pub muted_until: Option<u64>,
     pub me: bool,
+}
+
+/// ADR-067: our own profile write in one group, as the form shows it.
+#[derive(uniffi::Record)]
+pub struct GroupProfileView {
+    /// `None` or empty: the roster nickname.
+    pub nickname: Option<String>,
+    /// An index into `contact_icons()`; `None`: the letter fallback.
+    pub icon: Option<u8>,
 }
 
 /// A group invite from contact `from`, to join or decline.
@@ -1268,7 +1280,7 @@ fn msg_view(
         my_reaction,
         author: match (group, m.author) {
             (Some((g, _)), Some(k)) if !m.mine => {
-                Some(engine::clean(g.name_of(&k).unwrap_or("someone")))
+                Some(g.display_name_of(&k).unwrap_or_else(|| "someone".into()))
             }
             _ => None,
         },
@@ -1326,7 +1338,7 @@ fn group_msg_view(
     );
     view.removed_by = m
         .removed_by
-        .map(|key| engine::clean(x.name_of(&key).unwrap_or("someone")));
+        .map(|key| x.display_name_of(&key).unwrap_or_else(|| "someone".into()));
     view.moderator_removable = e.can_mod_delete(g, row);
     view.poll = e.group_poll(g, row).map(|poll| PollView {
         author: hex(&m.author.unwrap_or_else(|| e.identity_key())),
@@ -1876,7 +1888,10 @@ impl Account {
             x.members()
                 .iter()
                 .map(|m| MemberView {
-                    name: engine::clean(&m.nickname),
+                    name: x
+                        .display_name_of(&m.ed25519)
+                        .unwrap_or_else(|| "someone".into()),
+                    icon: x.icon_of(&m.ed25519),
                     fingerprint: termchat_core::fingerprint(&m.ed25519),
                     admin: admins.contains(&m.ed25519),
                     main_admin: admins.first() == Some(&m.ed25519),
@@ -2731,6 +2746,26 @@ impl Account {
     pub fn set_icon(&self, index: u32, icon: Option<String>) -> Result<()> {
         let icon = known_icon(icon.as_deref());
         self.with(index, |e, i| e.edit(i, |c| c.icon = icon))
+    }
+
+    /// ADR-067: our nickname and icon in this group, each `None` for the
+    /// roster nickname or the letter fallback; for the form as it stands.
+    pub fn group_profile(&self, group: u32) -> Result<GroupProfileView> {
+        self.with_group(group, |e, g| {
+            let (nickname, icon) = e.group_profile(g);
+            GroupProfileView { nickname, icon }
+        })
+    }
+
+    /// ADR-067: writes our name and icon in the group; an empty nickname is
+    /// no group nickname. The icon is an index into `contact_icons()`.
+    pub fn set_group_profile(
+        &self,
+        group: u32,
+        nickname: Option<String>,
+        icon: Option<u8>,
+    ) -> Result<()> {
+        Ok(self.with_group(group, |e, g| e.set_group_profile(g, nickname, icon))??)
     }
 
     pub fn set_group_icon(&self, group: u32, icon: Option<String>) -> Result<()> {
