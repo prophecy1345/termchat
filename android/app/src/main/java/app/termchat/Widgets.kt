@@ -304,6 +304,9 @@ internal fun PixelIcon(name: String, color: Color, size: Dp = 14.dp, modifier: M
 /** Contact icons (engine contact_icons.rs): our own line drawings on a 24×24 grid. */
 internal val CONTACT_ICONS: Map<String, ContactIconDrawing> = contactIcons().associateBy { it.name }
 
+/** ADR-067: the same drawings in their wire-stable order (engine `contact_icons::ALL`). */
+internal val CONTACT_ICONS_LIST: List<ContactIconDrawing> = contactIcons()
+
 /** Contact icon `name` in `color`, stroked with round caps. */
 @Composable
 internal fun ContactGlyph(name: String, color: Color, size: Dp) {

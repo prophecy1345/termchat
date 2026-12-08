@@ -4,6 +4,8 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -320,6 +322,7 @@ fun Group(m: Model, index: UInt) {
             runCatching { a.event(g.id, title, at, duration, place) }.onSuccess { m.changed() }
         }
         "members" -> Members(m, g, { dialog = it }) { dialog = null }
+        "profile" -> GroupProfile(m, g) { dialog = null }
         "modlog" -> ModLog(m, g) { dialog = null }
         "invite" -> InviteToGroup(m, g) { dialog = null }
         "export" -> ExportChat(m, app.termchat.engine.Place.Group(index)) { dialog = null }
@@ -460,6 +463,7 @@ private fun GroupHeader(m: Model, g: GroupView, ask: (String) -> Unit) {
                 item("Moderation log") { ask("modlog") }
                 if (!g.left) item("New poll") { ask("new-poll") }
                 if (!g.left) item("New event") { ask("new-event") }
+                if (!g.left) item("Your group profile") { ask("profile") }
                 item("Export") { ask("export") }
                 item("Clear history") { ask("clear") }
                 if (g.admin) item("Invite") { ask("invite") }
@@ -475,6 +479,56 @@ private fun GroupHeader(m: Model, g: GroupView, ask: (String) -> Unit) {
             }
         }
     }
+}
+
+/** ADR-067: our own nickname and icon in this group, for everyone in it. */
+@Composable
+private fun GroupProfile(m: Model, g: GroupView, close: () -> Unit) {
+    val a = m.account ?: return
+    val now = runCatching { a.groupProfile(g.index) }.getOrNull()
+    var nickname by remember { mutableStateOf(now?.nickname ?: "") }
+    var icon by remember { mutableStateOf(now?.icon) }
+    var error by remember { mutableStateOf("") }
+    AlertDialog(
+        onDismissRequest = close,
+        containerColor = Tc.surface,
+        shape = corner,
+        title = { Text("Your group profile", style = Tc.name) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    "Your name and icon in this group only, for everyone in it. An empty nickname is your roster nickname; the letter is no icon.",
+                    style = Tc.small,
+                )
+                Field(nickname, { if (it.length <= 64) nickname = it }, "Nickname")
+                Text("Icon", style = Tc.small)
+                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    val letter = icon == null
+                    Box(
+                        Modifier.size(36.dp).border(1.dp, if (letter) Tc.lime else Tc.line, corner).clickable { icon = null },
+                        contentAlignment = Alignment.Center,
+                    ) { Text("Aa", style = Tc.small) }
+                    CONTACT_ICONS_LIST.forEachIndexed { n, drawing ->
+                        Box(
+                            Modifier.size(36.dp).border(1.dp, if (icon?.toInt() == n) Tc.lime else Tc.line, corner).clickable { icon = n.toUByte() },
+                            contentAlignment = Alignment.Center,
+                        ) { ContactGlyph(drawing.name, Tc.text, 18.dp) }
+                    }
+                }
+                if (error.isNotEmpty()) Text(error, style = Tc.small.copy(color = Tc.warn))
+            }
+        },
+        confirmButton = {
+            IconTap("check", "Save") {
+                val name = nickname.trim().ifEmpty { null }
+                runCatching { a.setGroupProfile(g.index, name, icon) }.onSuccess {
+                    m.changed()
+                    close()
+                }.onFailure { error = it.message ?: "$it" }
+            }
+        },
+        dismissButton = { IconTap("close", "Cancel") { close() } },
+    )
 }
 
 fun groupState(g: GroupView): String = when {
@@ -504,7 +558,8 @@ private fun Members(m: Model, g: GroupView, ask: (String) -> Unit, close: () -> 
                 members.forEach { p ->
                     var actions by remember { mutableStateOf(false) }
                     Row(Modifier.fillMaxWidth().border(1.dp, Tc.line, corner).padding(10.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Avatar(p.name, 32.dp, contacts.firstOrNull { it.fingerprint == p.fingerprint }?.icon)
+                        // ADR-067: the member's own group icon; none really is the letter.
+                        Avatar(p.name, 32.dp, p.icon?.let { CONTACT_ICONS_LIST.getOrNull(it.toInt())?.name })
                         Column(Modifier.weight(1f).padding(start = 10.dp)) {
                             Text(p.name + if (p.me) " (you)" else "", style = Tc.mono)
                             Text(
