@@ -1391,13 +1391,18 @@ impl Main {
         // ADR-046: a note answers no one and takes a star, not a reaction.
         let note = group.is_none() && self.current().is_some_and(|c| c.notes);
         match k.code {
-            KeyCode::Char('v') if msg.poll.is_some() => {
+            KeyCode::Char('v') if msg.poll.is_some() || msg.event.is_some() => {
                 if let (Some(g), Some(id)) = (self.current_group(), id) {
-                    self.open_poll(PollTarget {
+                    let target = PollTarget {
                         group: g.id,
                         author: msg.author,
                         id,
-                    });
+                    };
+                    if msg.poll.is_some() {
+                        self.open_poll(target);
+                    } else {
+                        self.open_event(target);
+                    }
                 }
             }
             KeyCode::Char('s') if note => {
@@ -1447,8 +1452,8 @@ impl Main {
                 false => self.status = engine::OLDER_APP.into(),
             },
             KeyCode::Char('e') if !mine => self.status = not_ours.into(),
-            KeyCode::Char('e') if msg.poll.is_some() => {
-                self.status = "a poll cannot be edited".into()
+            KeyCode::Char('e') if msg.poll.is_some() || msg.event.is_some() => {
+                self.status = "a poll or event cannot be edited".into()
             }
             KeyCode::Char('e') if msg.file.is_some() => {
                 self.status = "a document cannot be edited; send it again".into();
@@ -2601,7 +2606,12 @@ impl Main {
                 };
                 match k.code {
                     KeyCode::Char(c @ ('0'..='3')) if event.active => {
-                        let answer = c as u8 - b'0';
+                        let pressed = c as u8 - b'0';
+                        let answer = if pressed == event.own_answer {
+                            0
+                        } else {
+                            pressed
+                        };
                         if let Err(e) = self.engine.answer_event(g, m, answer) {
                             self.status = e;
                         }

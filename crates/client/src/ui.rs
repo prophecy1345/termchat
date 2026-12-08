@@ -1100,7 +1100,24 @@ fn chat_pane(
             } else if event.changed {
                 first.push_str(" · time changed");
             }
+            if event.reminder {
+                first.push_str(" · reminder set");
+            }
             lines.push(Line::styled(fit(&first, width), Style::new().fg(t.accent)));
+            for (label, answers) in [
+                ("Going", &event.going),
+                ("Maybe", &event.maybe),
+                ("Can't go", &event.cant_go),
+            ] {
+                if !answers.is_empty() {
+                    let names = answers
+                        .iter()
+                        .map(|answer| answer.name.as_str())
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    lines.push(Line::from(fit(&format!("{label}: {names}"), width)));
+                }
+            }
             if let Some(place) = event.place {
                 lines.push(Line::from(fit(&place, width)));
             }
@@ -2404,14 +2421,16 @@ fn popup_pane(
             } else if event.changed {
                 lines.push(Line::styled("time changed", Style::new().fg(t.yellow)));
             }
+            if event.reminder {
+                lines.push(Line::styled("reminder set", Style::new().fg(t.accent)));
+            }
             let mut buttons = vec![
                 ("Going", false, key(KeyCode::Char('1'))),
                 ("Maybe", false, key(KeyCode::Char('2'))),
                 ("Can't go", false, key(KeyCode::Char('3'))),
-                ("Withdraw", false, key(KeyCode::Char('0'))),
                 ("At start", false, key(KeyCode::Char('5'))),
-                ("15 min", false, key(KeyCode::Char('6'))),
-                ("1 hour", false, key(KeyCode::Char('7'))),
+                ("15 min before", false, key(KeyCode::Char('6'))),
+                ("1 hour before", false, key(KeyCode::Char('7'))),
             ];
             if msg.mine {
                 buttons.insert(0, ("Change time", true, key(KeyCode::Char('t'))));
