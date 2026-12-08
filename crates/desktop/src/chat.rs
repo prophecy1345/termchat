@@ -1628,7 +1628,11 @@ impl Chat {
                     self.dialog = Some(Dialog::NewEvent {
                         group: self.engine.data.groups[g].id,
                         title: String::new(),
-                        start: String::new(),
+                        start: termchat_engine::engine::event_time::show_event_time(
+                            event.starts_at,
+                        )
+                        .trim_end_matches(" UTC")
+                        .to_string(),
                         minutes: event
                             .duration
                             .map(|d| (d / 60).to_string())

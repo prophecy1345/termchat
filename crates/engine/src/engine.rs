@@ -5666,6 +5666,16 @@ mod tests {
             },
         );
         assert!(!e.group_event(g, 0).unwrap().cancelled);
+        // An event title is not edited like a message.
+        e.group_body(
+            g,
+            author,
+            Body::Edit {
+                id: 1,
+                text: "Other".into(),
+            },
+        );
+        assert_eq!(e.data.groups[g].messages[0].text, "Picnic");
 
         e.remind_event(g, 0, 900).unwrap();
         assert_eq!(e.data.groups[g].later.len(), 1);

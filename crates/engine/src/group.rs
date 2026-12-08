@@ -211,10 +211,10 @@ fn event_reminder_target(messages: &[Msg], l: &crate::data::Later, at: u64) -> b
 }
 
 pub(crate) fn prune_event_reminders(group: &mut Group, at: u64) {
-    let messages = group.messages.clone();
+    let messages = &group.messages;
     group
         .later
-        .retain(|l| l.event_offset.is_none() || l.rung || event_reminder_target(&messages, l, at));
+        .retain(|l| l.event_offset.is_none() || l.rung || event_reminder_target(messages, l, at));
 }
 
 #[derive(Debug)]
@@ -2943,7 +2943,11 @@ impl Engine {
             // Edits and deletes reach only the sender's own messages.
             Body::Edit { id, text } => {
                 if let Some(m) = self.data.groups[g].messages.iter_mut().find(|m| {
-                    m.id == Some(id) && m.author == Some(sender) && !m.deleted && m.poll.is_none()
+                    m.id == Some(id)
+                        && m.author == Some(sender)
+                        && !m.deleted
+                        && m.poll.is_none()
+                        && m.event.is_none()
                 }) {
                     m.replace_text(text);
                     m.edited = true;

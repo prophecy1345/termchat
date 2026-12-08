@@ -2644,6 +2644,8 @@ impl Main {
                             .duration
                             .map(|d| (d / 60).to_string())
                             .unwrap_or_default();
+                        let start = engine::event_time::show_event_time(event.starts_at);
+                        form.fields[0] = Input::from(start.trim_end_matches(" UTC"));
                         form.fields[1] = Input::from(minutes.as_str());
                         return self.popup = Some(Popup::ChangeEvent { form, target });
                     }
