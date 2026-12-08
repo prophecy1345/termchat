@@ -45,6 +45,7 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.graphics.asImageBitmap
 import app.termchat.engine.AiFilePreviewView
 import app.termchat.engine.ContactView
@@ -783,6 +784,7 @@ internal fun Bubble(msg: MessageView, rich: Boolean, act: (String) -> Unit, grou
                         Text(msg.text, style = Tc.mono)
                     }
                     formatted && msg.poll == null && msg.event == null -> MarkdownText(msg.text, links = !picking, parse = parse)
+                    msg.event != null -> Text(msg.text, style = Tc.name.copy(fontSize = 16.sp))
                     else -> Text(msg.text, style = Tc.mono)
                 }
                 msg.poll?.let { PollChoices(it, msg.mine, picking, act) }

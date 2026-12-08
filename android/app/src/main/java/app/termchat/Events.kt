@@ -76,35 +76,57 @@ internal fun NewEvent(
     )
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun EventChoices(event: EventView, mine: Boolean, picking: Boolean, act: (String) -> Unit) {
-    Column(Modifier.widthIn(min = 180.dp).padding(top = 8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+    Column(Modifier.widthIn(min = 220.dp).padding(top = 4.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Text(eventTimeText(event.startsAt) + (event.duration?.let { " · ${it / 60u} min" } ?: ""), style = Tc.mono.copy(color = Tc.lime))
-        event.place?.let { Text(it, style = Tc.small) }
+        event.place?.let { Text(it, style = Tc.mono) }
         if (event.changed) Text("time changed", style = Tc.small.copy(color = Tc.warn))
         if (event.cancelled) Text("cancelled", style = Tc.small.copy(color = Tc.warn))
-        Text("going ${event.going.size} · maybe ${event.maybe.size} · can't go ${event.cantGo.size}", style = Tc.small)
+        Text("going ${event.going.size} · maybe ${event.maybe.size} · can't go ${event.cantGo.size}", style = Tc.small.copy(color = Tc.text), modifier = Modifier.padding(top = 4.dp))
         if (event.going.isNotEmpty()) Text("Going: " + event.going.joinToString { it.name }, style = Tc.small)
         if (event.maybe.isNotEmpty()) Text("Maybe: " + event.maybe.joinToString { it.name }, style = Tc.small)
         if (event.cantGo.isNotEmpty()) Text("Can't go: " + event.cantGo.joinToString { it.name }, style = Tc.small)
-        if (event.reminder != null) Text("Reminder set", style = Tc.small.copy(color = Tc.lime))
-        if (!picking) {
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                Flat("Going", color = if (event.ownAnswer == 1.toUByte()) Tc.lime else Tc.dim, enabled = event.active) { act(if (event.ownAnswer == 1.toUByte()) "rsvp:0" else "rsvp:1") }
-                Flat("Maybe", color = if (event.ownAnswer == 2.toUByte()) Tc.lime else Tc.dim, enabled = event.active) { act(if (event.ownAnswer == 2.toUByte()) "rsvp:0" else "rsvp:2") }
-                Flat("Can't go", color = if (event.ownAnswer == 3.toUByte()) Tc.lime else Tc.dim, enabled = event.active) { act(if (event.ownAnswer == 3.toUByte()) "rsvp:0" else "rsvp:3") }
+        if (picking) return@Column
+        val chips = Modifier.padding(top = 4.dp)
+        FlowRow(chips, horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            for ((label, answer) in listOf("Going" to 1, "Maybe" to 2, "Can't go" to 3)) {
+                val on = event.ownAnswer == answer.toUByte()
+                Chip(label, on, event.active) { act(if (on) "rsvp:0" else "rsvp:$answer") }
             }
-            if (!event.cancelled) Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text("Remind me", style = Tc.small, modifier = Modifier.align(androidx.compose.ui.Alignment.CenterVertically))
+        }
+        if (!event.cancelled) {
+            Text("Remind me", style = Tc.small, modifier = Modifier.padding(top = 6.dp))
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 // The chosen one stands out, as pressed; pressed again, it goes.
                 for ((label, offset) in listOf("At start" to 0uL, "15 min before" to 900uL, "1 hour before" to 3600uL)) {
-                    Flat(label, color = if (event.reminder == offset) Tc.lime else Tc.dim) { act("event-remind:$offset") }
+                    Chip(label, event.reminder == offset) { act("event-remind:$offset") }
                 }
             }
-            if (mine) Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        }
+        if (mine) {
+            Spacer(Modifier.height(2.dp))
+            Line()
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Flat("Change time", color = Tc.lime) { act("change-event") }
                 if (!event.cancelled) Flat("Cancel event", color = Tc.warn) { act("cancel-event") }
             }
         }
     }
+}
+
+/** One answer or reminder: outlined, the chosen one in the accent colour. */
+@Composable
+private fun Chip(label: String, on: Boolean, enabled: Boolean = true, onClick: () -> Unit) {
+    val color = when {
+        !enabled -> Tc.dim
+        on -> Tc.lime
+        else -> Tc.text
+    }
+    Box(
+        Modifier.border(1.dp, if (on) Tc.lime else Tc.line, corner)
+            .selectable(on, enabled = enabled, role = Role.Button, onClick = onClick)
+            .padding(horizontal = 12.dp, vertical = 8.dp),
+    ) { Text(label, style = Tc.small.copy(color = color)) }
 }

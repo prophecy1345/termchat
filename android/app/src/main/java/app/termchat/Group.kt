@@ -375,7 +375,7 @@ fun Group(m: Model, index: UInt) {
     }
     changeEvent?.let { (author, id, event) ->
         NewEvent(
-            initialStart = "set",
+            initialStart = eventTimeText(event.startsAt),
             initialMinutes = event.duration?.let { (it / 60u).toString() } ?: "",
             close = { changeEvent = null },
         ) { _, at, duration, _ ->

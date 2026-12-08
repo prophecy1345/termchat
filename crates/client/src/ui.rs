@@ -249,17 +249,43 @@ fn window(
     t: &Palette,
     h: &mut Hits,
     title: &str,
-    mut body: Vec<Line<'_>>,
+    body: Vec<Line<'_>>,
     buttons: &[Button],
+    w: u16,
+    danger: bool,
+) -> Rect {
+    window_rows(f, t, h, title, body, &[("", buttons)], w, danger)
+}
+
+/// A window whose buttons stand in rows, each after its label; a row must fit
+/// the width, or the clickable spots miss their buttons.
+#[allow(clippy::too_many_arguments)]
+fn window_rows(
+    f: &mut Frame,
+    t: &Palette,
+    h: &mut Hits,
+    title: &str,
+    mut body: Vec<Line<'_>>,
+    rows: &[(&str, &[Button])],
     w: u16,
     danger: bool,
 ) -> Rect {
     let edge = if danger { t.red } else { t.accent };
     let mut spots = Vec::new();
-    if !buttons.is_empty() {
+    let rows: Vec<_> = rows.iter().filter(|(_, b)| !b.is_empty()).collect();
+    if !rows.is_empty() {
+        body.push(Line::from(""));
+    }
+    let label_width = rows.iter().map(|(l, _)| l.len()).max().unwrap_or(0);
+    for (r, (label, buttons)) in rows.iter().enumerate() {
         let mut row = Vec::new();
         let mut x = 0;
-        for (label, primary, k) in buttons {
+        if label_width > 0 {
+            let head = format!("{label:label_width$}  ");
+            x = u16::try_from(head.len()).unwrap_or(u16::MAX);
+            row.push(Span::styled(head, Style::new().fg(t.subtext0)));
+        }
+        for (label, primary, k) in buttons.iter() {
             let style = match primary {
                 true => Style::new()
                     .bg(edge)
@@ -269,12 +295,11 @@ fn window(
             };
             let label = Span::styled(format!(" {label} "), style);
             let width = u16::try_from(label.width()).unwrap_or(u16::MAX);
-            spots.push((x, width, *k));
+            spots.push((r, x, width, *k));
             x += width + 2;
             row.push(label);
             row.push(Span::raw("  "));
         }
-        body.push(Line::from(""));
         body.push(Line::from(row));
     }
     let w = w.min(f.area().width);
@@ -295,8 +320,10 @@ fn window(
         area,
     );
     h.window = Some(area);
-    let y = area.y + lines;
-    for (x, width, k) in spots {
+    // The rows are the last lines of the body.
+    let first = area.y + lines + 1 - u16::try_from(rows.len()).unwrap_or(0);
+    for (r, x, width, k) in spots {
+        let y = first + u16::try_from(r).unwrap_or(0);
         h.keys
             .push((Rect::new(area.x + 2 + x, y, width, 1).intersection(area), k));
     }
@@ -2384,16 +2411,27 @@ fn popup_pane(
             };
             let msg = &m.engine.data.groups[g].messages[at];
             let width = usize::from(f.area().width.min(64).saturating_sub(4));
+            let length = event
+                .duration
+                .map(|d| format!(" · {} min", d / 60))
+                .unwrap_or_default();
+            let when = engine::event_time::show_event_time(event.starts_at);
             let mut lines = vec![
                 Line::styled(fit(&clean(&msg.text), width), strong),
-                Line::from(fit(
-                    &engine::event_time::show_event_time(event.starts_at),
-                    width,
-                )),
+                Line::styled(
+                    fit(&format!("{when}{length}"), width),
+                    Style::new().fg(t.accent),
+                ),
             ];
             if let Some(place) = event.place {
                 lines.push(Line::from(fit(&place, width)));
             }
+            if event.cancelled {
+                lines.push(Line::styled("cancelled", Style::new().fg(t.red)));
+            } else if event.changed {
+                lines.push(Line::styled("time changed", Style::new().fg(t.yellow)));
+            }
+            lines.push(Line::from(""));
             lines.push(Line::from(fit(
                 &format!(
                     "going {} · maybe {} · can't go {}",
@@ -2418,36 +2456,31 @@ fn popup_pane(
                     }));
                 }
             }
-            if event.cancelled {
-                lines.push(Line::styled("cancelled", Style::new().fg(t.red)));
-            } else if event.changed {
-                lines.push(Line::styled("time changed", Style::new().fg(t.yellow)));
-            }
-            if event.reminder.is_some() {
-                lines.push(Line::styled("reminder set", Style::new().fg(t.accent)));
-            }
             // The chosen answer and reminder stand out, as pressed.
             let answer = |n| event.own_answer == n;
             let remind = |s| event.reminder == Some(s);
-            let mut buttons = vec![
+            let answers = [
                 ("1 Going", answer(1), key(KeyCode::Char('1'))),
                 ("2 Maybe", answer(2), key(KeyCode::Char('2'))),
                 ("3 Can't go", answer(3), key(KeyCode::Char('3'))),
+            ];
+            let reminders = [
                 ("5 at start", remind(0), key(KeyCode::Char('5'))),
                 ("6 15 min before", remind(900), key(KeyCode::Char('6'))),
                 ("7 1 hour before", remind(3600), key(KeyCode::Char('7'))),
             ];
-            if event.cancelled {
-                buttons.clear();
-            }
+            let mut actions = Vec::new();
             if msg.mine {
-                buttons.insert(0, ("t change time", false, key(KeyCode::Char('t'))));
+                actions.push(("t change time", false, key(KeyCode::Char('t'))));
                 if !event.cancelled {
-                    buttons.insert(1, ("c cancel event", false, key(KeyCode::Char('c'))));
+                    actions.push(("c cancel event", false, key(KeyCode::Char('c'))));
                 }
             }
-            buttons.push(("esc close", false, esc));
-            window(f, t, h, "event", lines, &buttons, 72, false);
+            actions.push(("esc close", false, esc));
+            let open: &[Button] = if event.cancelled { &[] } else { &answers };
+            let remind: &[Button] = if event.cancelled { &[] } else { &reminders };
+            let rows = [("Answer", open), ("Remind me", remind), ("", &actions)];
+            window_rows(f, t, h, "event", lines, &rows, 72, false);
         }
         Popup::Poll {
             target,
@@ -3222,6 +3255,46 @@ mod tests {
         let text: Vec<String> = lines.iter().map(|l| l.to_string()).collect();
         assert_eq!(text, ["A", " • b c d", "x  │  y"]);
         assert_eq!(markdown(t, "one\ntwo\n\nthree", "tw").len(), 2);
+    }
+
+    #[test]
+    fn window_rows_click_where_drawn() {
+        use ratatui::{Terminal, backend::TestBackend};
+        let t = crate::theme::by_name("catppuccin");
+        let k = |c| key(KeyCode::Char(c));
+        let first: &[Button] = &[("1 Going", true, k('1')), ("2 Maybe", false, k('2'))];
+        let second: &[Button] = &[
+            ("5 at start", false, k('5')),
+            ("6 15 min before", true, k('6')),
+        ];
+        let third: &[Button] = &[("esc close", false, k('x'))];
+        let rows = [("Answer", first), ("Remind me", second), ("", third)];
+        let mut h = Hits::default();
+        let Ok(mut terminal) = Terminal::new(TestBackend::new(80, 24));
+        let body = vec![Line::from("Dinner"), Line::from("at home")];
+        assert!(
+            terminal
+                .draw(|f| {
+                    window_rows(f, t, &mut h, "event", body, &rows, 72, false);
+                })
+                .is_ok()
+        );
+        let buffer = terminal.backend().buffer();
+        assert_eq!(h.keys.len(), 5);
+        for (rect, event) in &h.keys {
+            let shown: String = (rect.x..rect.x + rect.width)
+                .map(|x| buffer[(x, rect.y)].symbol())
+                .collect();
+            let KeyCode::Char(c) = event.code else {
+                panic!("not a char key");
+            };
+            let want = if c == 'x' {
+                "esc".to_string()
+            } else {
+                c.to_string()
+            };
+            assert!(shown.trim().starts_with(&want), "{c}: {shown:?}");
+        }
     }
 
     #[test]

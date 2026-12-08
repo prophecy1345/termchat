@@ -2706,7 +2706,11 @@ fn messages(ui: &mut egui::Ui, p: &Pal, v: View) -> Option<Act> {
         let text = match &m.file {
             Some(f) => clean_text(&f.label()),
             // A poll's question is plain text, never Markdown (ADR-057).
-            None if !formatted || m.status == Status::System || m.poll.is_some() => {
+            None if !formatted
+                || m.status == Status::System
+                || m.poll.is_some()
+                || m.event.is_some() =>
+            {
                 clean_text(&m.text)
             }
             None => String::new(),
@@ -2845,7 +2849,13 @@ fn messages(ui: &mut egui::Ui, p: &Pal, v: View) -> Option<Act> {
                                 ui.label(RichText::new(text).monospace());
                             });
                         }
-                        _ if !formatted || m.poll.is_some() || m.event.is_some() => {
+                        // An event's title heads its card, left-aligned as the card is.
+                        _ if m.event.is_some() => {
+                            ui.with_layout(Layout::top_down(Align::Min), |ui| {
+                                ui.label(RichText::new(text).strong().size(16.0).color(p.text));
+                            });
+                        }
+                        _ if !formatted || m.poll.is_some() => {
                             ui.label(RichText::new(text).monospace());
                         }
                         _ => links.extend(markdown::show(ui, p, &m.text, false, v.packs)),
@@ -2877,106 +2887,13 @@ fn messages(ui: &mut egui::Ui, p: &Pal, v: View) -> Option<Act> {
                             }
                         });
                     }
-                    if let Some(event) = v.polls.and_then(|(engine, g)| engine.group_event(g, n)) {
-                        ui.label(
-                            RichText::new(format!(
-                                "{}{}",
-                                termchat_engine::engine::event_time::show_event_time(
-                                    event.starts_at
-                                ),
-                                event
-                                    .duration
-                                    .map(|d| format!(" · {} min", d / 60))
-                                    .unwrap_or_default()
-                            ))
-                            .color(p.accent),
-                        );
-                        if let Some(place) = event.place {
-                            ui.label(place);
-                        }
-                        let mut state = String::new();
-                        if event.changed {
-                            state.push_str(" · time changed");
-                        }
-                        if event.cancelled {
-                            state.push_str(" · cancelled");
-                        }
-                        ui.label(format!(
-                            "going {} · maybe {} · can't go {}{}",
-                            event.going.len(),
-                            event.maybe.len(),
-                            event.cant_go.len(),
-                            state
-                        ));
-                        for (label, answers) in [
-                            ("Going", &event.going),
-                            ("Maybe", &event.maybe),
-                            ("Can't go", &event.cant_go),
-                        ] {
-                            if !answers.is_empty() {
-                                ui.label(format!(
-                                    "{label}: {}",
-                                    answers
-                                        .iter()
-                                        .map(|answer| answer.name.as_str())
-                                        .collect::<Vec<_>>()
-                                        .join(", ")
-                                ));
+                    if m.event.is_some() {
+                        let event = v.polls.and_then(|(engine, g)| engine.group_event(g, n));
+                        ui.with_layout(Layout::top_down(Align::Min), |ui| {
+                            if let Some(event) = event {
+                                event_card(ui, p, &event, m.mine, v.picked.is_none(), n, &mut act);
                             }
-                        }
-                        if event.reminder.is_some() {
-                            ui.label(RichText::new("Reminder set").color(p.accent));
-                        }
-                        // Left to right even in our own right-aligned bubble.
-                        let row = Layout::left_to_right(Align::Center).with_main_wrap(true);
-                        if v.picked.is_none() {
-                            ui.with_layout(row, |ui| {
-                                for (label, answer) in [("Going", 1), ("Maybe", 2), ("Can't go", 3)]
-                                {
-                                    let pressed = event.own_answer == answer;
-                                    if ui
-                                        .add_enabled(
-                                            event.active,
-                                            egui::Button::new(label).selected(pressed),
-                                        )
-                                        .clicked()
-                                    {
-                                        let answer = if event.own_answer == answer {
-                                            0
-                                        } else {
-                                            answer
-                                        };
-                                        act = Some(Act::Rsvp(n, answer));
-                                    }
-                                }
-                            });
-                            if !event.cancelled {
-                                ui.with_layout(row, |ui| {
-                                    ui.label("Remind me");
-                                    for (label, offset) in [
-                                        ("At start", 0),
-                                        ("15 min before", 900),
-                                        ("1 hour before", 3600),
-                                    ] {
-                                        let pressed = event.reminder == Some(offset);
-                                        let button = egui::Button::new(label).selected(pressed);
-                                        if ui.add(button).clicked() {
-                                            act = Some(Act::EventRemind(n, offset));
-                                        }
-                                    }
-                                });
-                            }
-                            if m.mine {
-                                ui.with_layout(row, |ui| {
-                                    if ui.button("Change time").clicked() {
-                                        act = Some(Act::ChangeEvent(n));
-                                    }
-                                    if !event.cancelled && ui.button("Cancel event").clicked() {
-                                        act = Some(Act::CancelEvent(n));
-                                    }
-                                });
-                            }
-                        }
+                        });
                     }
                 })
                 .response;
@@ -3342,6 +3259,100 @@ fn chat_state(c: &Contact) -> (&'static str, bool) {
         _ if c.blocked => ("BLOCKED", false),
         _ if c.verified => ("ENCRYPTED · VERIFIED", true),
         _ => ("ENCRYPTED · NOT VERIFIED", false),
+    }
+}
+
+/// ADR-066: an event's card under its title, left to right even in our own
+/// right-aligned bubble; the chosen answer and reminder are outlined.
+fn event_card(
+    ui: &mut egui::Ui,
+    p: &Pal,
+    event: &termchat_engine::data::EventView,
+    mine: bool,
+    open: bool,
+    n: usize,
+    act: &mut Option<Act>,
+) {
+    let when = termchat_engine::engine::event_time::show_event_time(event.starts_at);
+    let length = event
+        .duration
+        .map(|d| format!(" · {} min", d / 60))
+        .unwrap_or_default();
+    ui.label(RichText::new(format!("{when}{length}")).color(p.accent));
+    if let Some(place) = &event.place {
+        ui.label(place.as_str());
+    }
+    if event.changed {
+        ui.label(RichText::new("time changed").color(p.warn));
+    }
+    if event.cancelled {
+        ui.label(RichText::new("cancelled").color(p.warn));
+    }
+    ui.add_space(4.0);
+    ui.label(format!(
+        "going {} · maybe {} · can't go {}",
+        event.going.len(),
+        event.maybe.len(),
+        event.cant_go.len()
+    ));
+    for (label, answers) in [
+        ("Going", &event.going),
+        ("Maybe", &event.maybe),
+        ("Can't go", &event.cant_go),
+    ] {
+        if !answers.is_empty() {
+            let names: Vec<_> = answers.iter().map(|a| a.name.as_str()).collect();
+            ui.label(RichText::new(format!("{label}: {}", names.join(", "))).color(p.dim));
+        }
+    }
+    if !open {
+        return;
+    }
+    let chip = |ui: &mut egui::Ui, label: &str, on: bool, enabled: bool| {
+        let colour = if on { p.accent } else { p.text };
+        let button = egui::Button::new(RichText::new(label).color(colour))
+            .fill(Color32::TRANSPARENT)
+            .stroke(Stroke::new(1.0, if on { p.accent } else { p.line }))
+            .selected(on);
+        ui.add_enabled(enabled, button).clicked()
+    };
+    let row = Layout::left_to_right(Align::Center).with_main_wrap(true);
+    ui.add_space(4.0);
+    ui.with_layout(row, |ui| {
+        for (label, answer) in [("Going", 1), ("Maybe", 2), ("Can't go", 3)] {
+            let on = event.own_answer == answer;
+            if chip(ui, label, on, event.active) {
+                *act = Some(Act::Rsvp(n, if on { 0 } else { answer }));
+            }
+        }
+    });
+    if !event.cancelled {
+        ui.add_space(2.0);
+        ui.label(RichText::new("Remind me").color(p.dim));
+        ui.with_layout(row, |ui| {
+            for (label, offset) in [
+                ("At start", 0),
+                ("15 min before", 900),
+                ("1 hour before", 3600),
+            ] {
+                // Pressed again, the reminder goes.
+                if chip(ui, label, event.reminder == Some(offset), true) {
+                    *act = Some(Act::EventRemind(n, offset));
+                }
+            }
+        });
+    }
+    if mine {
+        ui.add_space(2.0);
+        ui.separator();
+        ui.with_layout(row, |ui| {
+            if ui.button("Change time").clicked() {
+                *act = Some(Act::ChangeEvent(n));
+            }
+            if !event.cancelled && ui.button("Cancel event").clicked() {
+                *act = Some(Act::CancelEvent(n));
+            }
+        });
     }
 }
 
