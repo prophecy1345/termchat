@@ -3,7 +3,7 @@
 Shown inside termchat.app: Ctrl+P, n in the terminal, Settings → What's new in
 the desktop app.
 
-## Unreleased
+## 0.64.0
 
 - Groups: members can create end-to-end encrypted events with Going, Maybe
   and Can't go answers. The author can move or cancel the time, and each

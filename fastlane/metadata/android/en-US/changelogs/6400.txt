@@ -1,0 +1,1 @@
+Groups: events with a time, an optional place, Going, Maybe or Can't go answers, and a reminder kept on your device. The author can move or cancel an event.
