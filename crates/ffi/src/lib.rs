@@ -491,6 +491,7 @@ pub struct MessageView {
     /// Send secret and a No that sends "no CODE". Empty otherwise.
     pub secret_code: String,
     pub poll: Option<PollView>,
+    pub event: Option<EventView>,
 }
 
 /// ADR-064: the pinned message of a chat or a group, for the bar above the
@@ -522,6 +523,29 @@ pub struct PollOption {
     /// Each voter's name colour slot, beside `voters` (`themes::name_slot`).
     pub slots: Vec<u32>,
     pub selected: bool,
+}
+
+#[derive(uniffi::Record)]
+pub struct EventView {
+    /// The event author's identity, to distinguish events with the same ID.
+    pub author: String,
+    pub starts_at: u64,
+    pub duration: Option<u32>,
+    pub place: Option<String>,
+    pub changed: bool,
+    pub cancelled: bool,
+    pub active: bool,
+    pub going: Vec<EventAnswer>,
+    pub maybe: Vec<EventAnswer>,
+    pub cant_go: Vec<EventAnswer>,
+    pub own_answer: u8,
+    pub reminder: bool,
+}
+
+#[derive(uniffi::Record)]
+pub struct EventAnswer {
+    pub name: String,
+    pub slot: u32,
 }
 
 #[derive(uniffi::Record)]
@@ -812,6 +836,18 @@ pub fn version() -> String {
     env!("CARGO_PKG_VERSION").into()
 }
 
+/// ADR-066: parse the event time typed on Android, in the platform's zone.
+#[uniffi::export]
+pub fn parse_event_time(text: String) -> Result<u64> {
+    engine::event_time::parse_event_time(&text).map_err(TermchatError::from)
+}
+
+/// ADR-066: show an event time in the platform's zone, or clearly as UTC.
+#[uniffi::export]
+pub fn show_event_time(ts: u64) -> String {
+    engine::event_time::show_event_time(ts)
+}
+
 #[uniffi::export]
 pub fn generate_password() -> String {
     termchat_engine::password::generate().to_string()
@@ -987,6 +1023,26 @@ impl Account {
                     m.id == Some(id) && m.poll.is_some() && hex(&m.author.unwrap_or(own)) == author
                 })
                 .ok_or("this poll is gone")?;
+            f(e, g, row)
+        })
+    }
+
+    fn with_event(
+        &self,
+        group: &str,
+        author: &str,
+        id: u64,
+        f: impl FnOnce(&mut Engine, usize, usize) -> std::result::Result<(), String>,
+    ) -> Result<()> {
+        self.with_group_id(group, |e, g| {
+            let own = e.identity_key();
+            let row = e.data.groups[g]
+                .messages
+                .iter()
+                .position(|m| {
+                    m.id == Some(id) && m.event.is_some() && hex(&m.author.unwrap_or(own)) == author
+                })
+                .ok_or("this event is gone")?;
             f(e, g, row)
         })
     }
@@ -1218,6 +1274,7 @@ fn msg_view(
         },
         counts,
         poll: None,
+        event: None,
     }
 }
 
@@ -1285,6 +1342,30 @@ fn group_msg_view(
         multi: poll.multi,
         closed: poll.closed,
         active: poll.active,
+    });
+    view.event = e.group_event(g, row).map(|event| {
+        let answers = |rows: Vec<termchat_engine::data::EventAnswer>| {
+            rows.into_iter()
+                .map(|a| EventAnswer {
+                    name: a.name,
+                    slot: termchat_engine::themes::name_slot(&a.key) as u32,
+                })
+                .collect()
+        };
+        EventView {
+            author: hex(&m.author.unwrap_or_else(|| e.identity_key())),
+            starts_at: event.starts_at,
+            duration: event.duration,
+            place: event.place,
+            changed: event.changed,
+            cancelled: event.cancelled,
+            active: event.active,
+            going: answers(event.going),
+            maybe: answers(event.maybe),
+            cant_go: answers(event.cant_go),
+            own_answer: event.own_answer,
+            reminder: event.reminder,
+        }
     });
     Some(view)
 }
@@ -1888,6 +1969,44 @@ impl Account {
 
     pub fn close_poll(&self, group: String, author: String, id: u64) -> Result<()> {
         self.with_poll(&group, &author, id, Engine::close_poll)
+    }
+
+    pub fn event(
+        &self,
+        group: String,
+        title: String,
+        starts_at: u64,
+        duration: Option<u32>,
+        place: Option<String>,
+    ) -> Result<()> {
+        self.with_group_id(&group, |e, g| {
+            e.event(g, &title, starts_at, duration, place).map(|_| ())
+        })
+    }
+
+    pub fn answer_event(&self, group: String, author: String, id: u64, answer: u8) -> Result<()> {
+        self.with_event(&group, &author, id, |e, g, m| e.answer_event(g, m, answer))
+    }
+
+    pub fn change_event(
+        &self,
+        group: String,
+        author: String,
+        id: u64,
+        starts_at: u64,
+        duration: Option<u32>,
+    ) -> Result<()> {
+        self.with_event(&group, &author, id, |e, g, m| {
+            e.change_event(g, m, starts_at, duration)
+        })
+    }
+
+    pub fn cancel_event(&self, group: String, author: String, id: u64) -> Result<()> {
+        self.with_event(&group, &author, id, |e, g, m| e.cancel_event(g, m))
+    }
+
+    pub fn remind_event(&self, group: String, author: String, id: u64, offset: u64) -> Result<()> {
+        self.with_event(&group, &author, id, |e, g, m| e.remind_event(g, m, offset))
     }
 
     /// Queues a document of at most 1 MiB into a group (ADR-027 amendment).
@@ -3033,6 +3152,7 @@ mod tests {
                 status: Status::Received,
                 file: None,
                 poll: None,
+                event: None,
                 author: Some(member),
                 id: Some(77),
                 ..Default::default()
