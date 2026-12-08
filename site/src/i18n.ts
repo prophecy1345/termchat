@@ -35,7 +35,7 @@ const en = {
   nav: { features: "Features", desktop: "Desktop", phone: "Android", protection: "Protection", install: "Install", docs: "Docs", blog: "Blog" },
   tagline: "An encrypted messenger without a phone number: in your terminal, in a window and on your phone.",
   lead: "End-to-end encrypted text and documents, no accounts. You are a key pair and a nickname you choose; the server only ever sees ciphertext.",
-  status: "not audited · experimental",
+  status: "regular AI audits · no human audit yet · ready to use",
   cta: { install: "Install", github: "GitHub", download: "Download", sponsor: "Sponsor" },
   whatTitle: "What it is",
   what: [
@@ -199,7 +199,7 @@ const ru: typeof en = {
   nav: { features: "Возможности", desktop: "Приложение", phone: "Android", protection: "Защита", install: "Установка", docs: "Документация", blog: "Блог" },
   tagline: "Зашифрованный мессенджер без номера телефона: в терминале, в окне и в телефоне.",
   lead: "Текст и документы со сквозным шифрованием, никаких аккаунтов. Вы — это пара ключей и ник, который выбираете сами; сервер видит только шифртекст.",
-  status: "без аудита · экспериментально",
+  status: "регулярные аудиты ИИ · без аудита людьми · готов к работе",
   cta: { install: "Установить", github: "GitHub", download: "Скачать", sponsor: "Поддержать" },
   whatTitle: "Что это",
   what: [

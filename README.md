@@ -10,8 +10,9 @@ Double Ratchet, the design behind Signal and Matrix). Optional Tor. No accounts,
 phone numbers, emails or names: you are a key pair and a nickname you choose.
 Website: [termchat.app](https://termchat.app).
 
-**Status: not audited.** The cryptography comes from vodozemac, which was audited in
-2022; termchat.app's own code has had no external review. Treat it as experimental.
+**Status: ready to use, growing with new features.** Audited regularly by AI models
+(below); no independent human audit yet. The cryptography comes from vodozemac, which
+was audited in 2022.
 
 Independent security audit: not yet. AI-assisted security review (Claude Fable 5.2,
 November 2026): findings and fixes of the [first](docs/security/review-2026-11.md),
