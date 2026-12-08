@@ -269,3 +269,42 @@ async fn removing_a_moderator_from_the_group_ends_the_role() {
         |row| matches!(row.event, ModLogEvent::ModeratorRemoved { member, .. } if member == carol)
     ));
 }
+
+#[tokio::test]
+async fn a_held_edit_does_not_hold_back_a_muted_members_own_delete() {
+    let (mut e, _dir) = world("held").await;
+    let carol = e[CAROL].me();
+    let bob = e[BOB].me();
+    e[ALICE].make_moderator(0, &carol).unwrap();
+    pump(&mut e, |e| {
+        e[CAROL].data.groups[0].moderator_keys() == vec![carol]
+    })
+    .await;
+    e[BOB].send_group(0, "to edit").unwrap();
+    e[BOB].send_group(0, "to delete").unwrap();
+    pump(&mut e, |e| {
+        visible(&e[ALICE], "to edit") && visible(&e[ALICE], "to delete")
+    })
+    .await;
+
+    e[CAROL]
+        .mute_member(0, &bob, termchat_proto::MUTE_HOUR)
+        .unwrap();
+    pump(&mut e, |e| {
+        e[BOB].data.groups[0]
+            .mute_of(&bob)
+            .is_some_and(|m| m.until.is_some())
+    })
+    .await;
+    let row = row_with_text(&e[BOB], "to edit");
+    e[BOB].edit_group_message(0, row, "edited").unwrap();
+    let row = row_with_text(&e[BOB], "to delete");
+    e[BOB].delete_group_message(0, row).unwrap();
+    pump(&mut e, |e| !visible(&e[ALICE], "to delete")).await;
+    settle(&mut e).await;
+    assert!(visible(&e[ALICE], "to edit"));
+    assert_eq!(e[BOB].data.groups[0].outbox.len(), 1);
+
+    e[CAROL].unmute_member(0, &bob).unwrap();
+    pump(&mut e, |e| visible(&e[ALICE], "edited")).await;
+}

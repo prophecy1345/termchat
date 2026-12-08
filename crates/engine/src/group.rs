@@ -1564,12 +1564,13 @@ impl Engine {
         let own = self.identity_key();
         self.data.groups[g].prune_poll_outbox(own, now());
         // Edits, deletes, reactions and poll updates, in the order they were made.
+        let mut next = 0;
         while self.group_link_up(g)
-            && let Some(body) = self.data.groups[g].outbox.first().cloned()
+            && let Some(body) = self.data.groups[g].outbox.get(next).cloned()
         {
             // ADR-042, amendment 5: a muted member's queued user content is
-            // held, not transmitted or deleted. Leaving and deleting their own
-            // earlier messages remain possible.
+            // held, not transmitted or deleted, and does not hold back what
+            // stays possible: deleting their own earlier messages.
             if own_muted
                 && matches!(
                     body,
@@ -1581,7 +1582,8 @@ impl Engine {
                         | Body::ModMute { .. }
                 )
             {
-                break;
+                next += 1;
+                continue;
             }
             if matches!(body, Body::Vote { .. } | Body::PollClose { .. }) {
                 if self.data.groups[g].poll_outbox_id.is_none() {
@@ -1592,7 +1594,7 @@ impl Engine {
             if self.try_send_group_body(g, body).is_err() {
                 break;
             }
-            self.data.groups[g].outbox.remove(0);
+            self.data.groups[g].outbox.remove(next);
         }
         // ADR-064: pins still waiting keep their undo; once all are sent the
         // rollback case is gone with them.
@@ -3770,6 +3772,10 @@ impl Engine {
         }
         if self.apply_mod_mute(g, sender, member, list_no, at, until) {
             self.persist();
+            // Our own unmute releases what the mute held in the outbox.
+            if until.is_none() && member == self.me() {
+                self.flush_group(g);
+            }
         }
     }
 
