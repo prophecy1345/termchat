@@ -470,6 +470,10 @@ pub struct Group {
     /// one per sender.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub pending_moderators: Vec<(Ed25519Key, ModeratorList)>,
+    /// ADR-042, amendment 5: removals and mute writes naming an admin list
+    /// not here yet, with their senders, oldest first, at most 16.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pending_mod: Vec<(Ed25519Key, Body)>,
     /// ADR-042, amendment 5: verified removals whose targets are not here yet.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub mod_tombstones: Vec<ModTombstone>,

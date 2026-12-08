@@ -2648,6 +2648,7 @@ impl Engine {
             }
         }
         self.push_modlog_events(g, modlog_events);
+        self.take_mod_actions(g);
         self.drop_pins_if_not_main(g);
         // Who our lost roster added waits for it to be repeated on top.
         if had_access && !self.group_access(g) && lost.is_none() {
@@ -3737,6 +3738,17 @@ impl Engine {
         author: Ed25519Key,
         list_no: u64,
     ) {
+        if self.hold_mod(
+            g,
+            sender,
+            Body::ModDelete {
+                target,
+                author,
+                list_no,
+            },
+        ) {
+            return;
+        }
         let group = &self.data.groups[g];
         if list_no != group.current_admin_no()
             || target.theirs != (author != sender)
@@ -3760,6 +3772,18 @@ impl Engine {
         at: u64,
         until: Option<u64>,
     ) {
+        if self.hold_mod(
+            g,
+            sender,
+            Body::ModMute {
+                member,
+                list_no,
+                at,
+                until,
+            },
+        ) {
+            return;
+        }
         let group = &self.data.groups[g];
         let clock_now = now();
         if list_no != group.current_admin_no()
@@ -3775,6 +3799,56 @@ impl Engine {
             // Our own unmute releases what the mute held in the outbox.
             if until.is_none() && member == self.me() {
                 self.flush_group(g);
+            }
+        }
+    }
+
+    /// ADR-042, amendment 5: an action naming a future admin list waits for
+    /// it, at most 16 per group, the oldest dropped first. `true` when held.
+    fn hold_mod(&mut self, g: usize, sender: Ed25519Key, body: Body) -> bool {
+        let list_no = match &body {
+            Body::ModDelete { list_no, .. } | Body::ModMute { list_no, .. } => *list_no,
+            _ => return false,
+        };
+        let group = &mut self.data.groups[g];
+        if list_no <= group.current_admin_no() {
+            return false;
+        }
+        if !group
+            .pending_mod
+            .iter()
+            .any(|held| *held == (sender, body.clone()))
+        {
+            group.pending_mod.push((sender, body));
+            while group.pending_mod.len() > 16 {
+                group.pending_mod.remove(0);
+            }
+            self.persist();
+        }
+        true
+    }
+
+    /// ADR-042, amendment 5: held actions whose admin list is here now are
+    /// checked and applied; those under an older list are dropped there.
+    fn take_mod_actions(&mut self, g: usize) {
+        let current = self.data.groups[g].current_admin_no();
+        let held = std::mem::take(&mut self.data.groups[g].pending_mod);
+        for (sender, body) in held {
+            match body {
+                Body::ModDelete {
+                    target,
+                    author,
+                    list_no,
+                } if list_no <= current => self.hear_mod_delete(g, sender, target, author, list_no),
+                Body::ModMute {
+                    member,
+                    list_no,
+                    at,
+                    until,
+                } if list_no <= current => {
+                    self.hear_mod_mute(g, sender, member, list_no, at, until);
+                }
+                other => self.data.groups[g].pending_mod.push((sender, other)),
             }
         }
     }
@@ -4772,6 +4846,7 @@ impl Engine {
                     });
                 }
                 self.push_modlog_events(g, modlog_events);
+                self.take_mod_actions(g);
                 let group = &mut self.data.groups[g];
                 group.waiting_for_move = false;
                 group.early.clear();
@@ -5412,6 +5487,69 @@ mod tests {
             Some(base + proto::MUTE_DAY),
             "on one key and time a mute still beats an unmute"
         );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// ADR-042, amendment 5: an action naming the next admin list waits for
+    /// it; one naming a list already passed over is dropped.
+    #[tokio::test]
+    async fn a_removal_ahead_of_its_admin_list_waits_for_it() {
+        let (mut e, dir) = offline_engine("remove-ahead");
+        let g = e.create_group("ops").unwrap();
+        let me = e.me();
+        let moderator = [9; 32];
+        let author = [7; 32];
+        let member = |key: Ed25519Key, byte: u8| RosterMember {
+            ed25519: key,
+            curve25519: [byte; 32],
+            nickname: byte.to_string(),
+            reader: [byte; 16],
+        };
+        e.data.groups[g].roster.as_mut().unwrap().members =
+            vec![member(me, 1), member(moderator, 9), member(author, 7)];
+        for id in [77, 78] {
+            e.data.groups[g].messages.push(Msg {
+                text: "paper".into(),
+                status: Status::Received,
+                file: None,
+                poll: None,
+                author: Some(author),
+                id: Some(id),
+                ..Default::default()
+            });
+        }
+        e.make_moderator(g, &moderator).unwrap();
+        let no = e.data.groups[g].current_admin_no();
+        let target = |id| Ref { id, theirs: true };
+        // Stand-in for the next admin lists: same signature, so the
+        // moderator set stays bound to them.
+        let next = |e: &mut Engine, n: u64| {
+            let mut list = e.data.groups[g].admins.last().unwrap().clone();
+            list.no = n;
+            e.data.groups[g].admins.push(list);
+        };
+
+        e.hear_mod_delete(g, moderator, target(77), author, no + 1);
+        e.hear_mod_delete(g, moderator, target(77), author, no + 1);
+        assert!(!e.data.groups[g].messages[0].deleted);
+        assert_eq!(
+            e.data.groups[g].pending_mod.len(),
+            1,
+            "a repeat is held once"
+        );
+        next(&mut e, no + 1);
+        e.take_mod_actions(g);
+        assert!(e.data.groups[g].messages[0].deleted);
+        assert!(e.data.groups[g].pending_mod.is_empty());
+
+        e.hear_mod_delete(g, moderator, target(78), author, no + 2);
+        next(&mut e, no + 3);
+        e.take_mod_actions(g);
+        assert!(
+            !e.data.groups[g].messages[1].deleted,
+            "revoked by a newer list"
+        );
+        assert!(e.data.groups[g].pending_mod.is_empty());
         let _ = std::fs::remove_dir_all(dir);
     }
 
