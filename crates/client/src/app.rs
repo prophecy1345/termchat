@@ -182,6 +182,12 @@ pub enum Popup {
     },
     /// The open group's members, with the highlighted row.
     Members(usize),
+    /// ADR-067: our own nickname and icon in the open group. An empty
+    /// nickname is the roster one; the letter is no icon.
+    GroupProfile {
+        nick: Input,
+        icon: Option<u8>,
+    },
     /// ADR-065: the open group's moderation log, scrolled to this row.
     ModLog(usize),
     /// Contacts the admin can invite, with the highlighted row.
@@ -713,6 +719,7 @@ impl App {
                         | Popup::Search(s)
                         | Popup::NewGroup(s),
                     ) => s.insert(&plain),
+                    Some(Popup::GroupProfile { nick, .. }) => nick.insert(&plain),
                     Some(Popup::NewPoll(form)) => form.fields[form.at].insert(&plain),
                     Some(Popup::NewEvent(form)) => form.fields[form.at].insert(&plain),
                     Some(Popup::ChangeEvent { form, .. }) => form.fields[form.at].insert(&plain),
@@ -1707,6 +1714,7 @@ impl Main {
         if self.current_group().is_some_and(|g| !g.left) {
             rows.push(('p', "new poll".into()));
             rows.push(('t', "new event".into()));
+            rows.push(('y', "your group profile".into()));
         }
         // ADR-028: a new device links itself; the main one manages them.
         let e = &self.engine;
@@ -2760,6 +2768,16 @@ impl Main {
                 }
                 Ok(Some('q')) => Some(Popup::Settings { tab: 4, at: 0 }),
                 Ok(Some('k')) => Some(pager(Doc::Keys)),
+                Ok(Some('y')) => match self.group_index() {
+                    None => None,
+                    Some(g) => {
+                        let (nickname, icon) = self.engine.group_profile(g);
+                        Some(Popup::GroupProfile {
+                            nick: Input::from(nickname.as_deref().unwrap_or("")),
+                            icon,
+                        })
+                    }
+                },
                 Ok(Some('p')) => Some(Popup::NewPoll(PollForm::default())),
                 Ok(Some('t')) => Some(Popup::NewEvent(EventForm::default())),
                 Ok(Some('m')) => Some(pager(Doc::Manual)),
@@ -3407,6 +3425,33 @@ impl Main {
                 }
                 None
             }
+            Popup::GroupProfile { mut nick, icon } if k.code != KeyCode::Esc => {
+                // Tab cycles the icon: the letter, then the fifteen drawings.
+                if k.code == KeyCode::Tab {
+                    let icon = match icon {
+                        None => Some(0),
+                        Some(i) if i + 1 < termchat_core::proto::GROUP_ICON_COUNT => Some(i + 1),
+                        Some(_) => None,
+                    };
+                    Some(Popup::GroupProfile { nick, icon })
+                } else {
+                    match nick.on_key(k) {
+                        true => {
+                            if let Some(g) = self.group_index() {
+                                let name = nick.trim();
+                                let nickname =
+                                    (!name.is_empty()).then(|| name.chars().take(64).collect());
+                                match self.engine.set_group_profile(g, nickname, icon) {
+                                    Ok(()) => self.status = "group profile saved".into(),
+                                    Err(e) => self.status = e,
+                                }
+                            }
+                            None
+                        }
+                        false => Some(Popup::GroupProfile { nick, icon }),
+                    }
+                }
+            }
             Popup::Rename(mut s) if k.code != KeyCode::Esc => match s.on_key(k) {
                 true => {
                     let name = s.trim();
@@ -3425,6 +3470,7 @@ impl Main {
             | Popup::Rename(_)
             | Popup::Incognito(_)
             | Popup::Search(_)
+            | Popup::GroupProfile { .. }
             | Popup::Bridges { .. } => None,
         };
         self.popup = keep;

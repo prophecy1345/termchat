@@ -864,7 +864,7 @@ fn chat_pane(
     // Gathered once: a long history would scan every reaction per message.
     let reactions = group.map(|g| g.reactions_by_message()).unwrap_or_default();
     let author = |msg: &crate::data::Msg| match (group, msg.author) {
-        (Some(g), Some(who)) => g.name_of(&who).map_or_else(|| "someone".into(), clean),
+        (Some(g), Some(who)) => g.display_name_of(&who).unwrap_or_else(|| "someone".into()),
         _ => them.clone(),
     };
 
@@ -988,8 +988,10 @@ fn chat_pane(
         if msg.deleted {
             let gone = muted.add_modifier(Modifier::ITALIC);
             let removed = msg.removed_by.map(|key| {
-                let who = group.and_then(|g| g.name_of(&key)).unwrap_or("someone");
-                format!("Message removed by {}", clean(who))
+                let who = group
+                    .and_then(|g| g.display_name_of(&key))
+                    .unwrap_or_else(|| "someone".into());
+                format!("Message removed by {who}")
             });
             lines.push(
                 Line::styled(removed.unwrap_or_else(|| "message deleted".into()), gone).style(row),
@@ -2581,7 +2583,17 @@ fn popup_pane(
                 .members()
                 .iter()
                 .map(|x| {
-                    let mut label = clean(&x.nickname);
+                    // ADR-067: the shared resolver; the icon is the profile
+                    // choice, never the local contact icon of a direct chat.
+                    let mut label = g
+                        .display_name_of(&x.ed25519)
+                        .unwrap_or_else(|| "someone".into());
+                    if let Some(icon) = g
+                        .icon_of(&x.ed25519)
+                        .and_then(termchat_engine::contact_icons::ContactIcon::at)
+                    {
+                        label = format!("{} {label}", icon.ascii());
+                    }
                     if x.ed25519 == me {
                         label.push_str("  (you)");
                     }
@@ -2641,6 +2653,26 @@ fn popup_pane(
                 56,
                 false,
             );
+        }
+        Popup::GroupProfile { nick, icon } => {
+            let mut lines = plain(
+                "Your name and icon in this group only, for everyone in it.\nAn empty nickname is your roster nickname; the letter is no icon.",
+            );
+            lines.push(Line::from(""));
+            let drawing = icon
+                .and_then(termchat_engine::contact_icons::ContactIcon::at)
+                .map(|i| format!("{} {}", i.ascii(), i.name()))
+                .unwrap_or_else(|| "letter (no icon)".into());
+            lines.push(Line::from(format!("icon: {drawing}")));
+            lines.push(Line::from(""));
+            lines.push(Line::from("nickname:"));
+            lines.push(field(t, nick, Some(nick.cursor_chars()), 52));
+            let buttons = [
+                ("↵ save", true, key(KeyCode::Enter)),
+                ("tab icon (next one)", false, key(KeyCode::Tab)),
+                ("esc cancel", false, esc),
+            ];
+            window(f, t, h, "your group profile", lines, &buttons, 56, false);
         }
         Popup::Introduce(to) => {
             let rows: Vec<(char, String)> = m
@@ -2898,8 +2930,8 @@ fn popup_pane(
         Popup::MuteMember(who) => {
             let group = m.current_group();
             let name = group
-                .and_then(|g| g.name_of(who))
-                .map_or_else(String::new, clean);
+                .and_then(|g| g.display_name_of(who))
+                .unwrap_or_default();
             let mut lines = plain(&format!(
                 "Mute {name} for a bounded time?\nTheir app stops offering the input, and apps hide what they write during the timeout. A modified client can still write: this is a cooperative timeout, not a ban."
             ));
@@ -2938,8 +2970,8 @@ fn popup_pane(
         Popup::Admin(what, who) => {
             let name = m
                 .current_group()
-                .and_then(|g| g.name_of(who))
-                .map_or_else(String::new, clean);
+                .and_then(|g| g.display_name_of(who))
+                .unwrap_or_default();
             let (title, text) = match what {
                 AdminChange::Make => (
                     "make an admin",

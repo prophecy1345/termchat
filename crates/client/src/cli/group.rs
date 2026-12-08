@@ -215,7 +215,7 @@ pub(super) fn take(e: &mut Engine, id: &GroupId, limit: usize) -> Result<(Vec<Va
             let (id, from) = (m.id?, m.author?);
             let mut record = json!({
                 "group_id": group_id(group.id), "group": clean(group.name()),
-                "from": clean(group.name_of(&from).unwrap_or("someone")),
+                "from": group.display_name_of(&from).unwrap_or_else(|| "someone".into()),
                 "fingerprint": termchat_core::fingerprint(&from),
                 "at": m.at, "id": id.to_string(), "text": clean_text(&m.text),
             });
