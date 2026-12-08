@@ -836,18 +836,6 @@ pub fn version() -> String {
     env!("CARGO_PKG_VERSION").into()
 }
 
-/// ADR-066: parse the event time typed on Android, in the platform's zone.
-#[uniffi::export]
-pub fn parse_event_time(text: String) -> Result<u64> {
-    engine::event_time::parse_event_time(&text).map_err(TermchatError::from)
-}
-
-/// ADR-066: show an event time in the platform's zone, or clearly as UTC.
-#[uniffi::export]
-pub fn show_event_time(ts: u64) -> String {
-    engine::event_time::show_event_time(ts)
-}
-
 #[uniffi::export]
 pub fn generate_password() -> String {
     termchat_engine::password::generate().to_string()
