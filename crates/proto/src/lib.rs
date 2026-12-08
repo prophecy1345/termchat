@@ -454,6 +454,16 @@ pub struct Inner {
     pub body: Body,
 }
 
+/// ADR-066: one write in the author's event-time register.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum EventUpdate {
+    Time {
+        starts_at: u64,
+        duration: Option<u32>,
+    },
+    Cancel,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Body {
     /// First message to someone who does not know us yet.
@@ -750,6 +760,29 @@ pub enum Body {
         at: u64,
         until: Option<u64>,
     },
+    /// ADR-066: a group event in the author's message ID space.
+    Event {
+        id: u64,
+        sent_at: u64,
+        expires_in: Option<u32>,
+        title: String,
+        starts_at: u64,
+        duration: Option<u32>,
+        place: Option<String>,
+    },
+    /// ADR-066: a member's latest answer, or 0 to withdraw.
+    Rsvp {
+        target: Ref,
+        author: Ed25519Key,
+        answer: u8,
+        seq: u64,
+    },
+    /// ADR-066: the author's latest time write or cancellation.
+    EventChange {
+        id: u64,
+        seq: u64,
+        change: EventUpdate,
+    },
     /// A kind this version does not know, from a newer client (ADR-025): its
     /// `seq` counts, nothing is shown. Never on the wire; keep it last, and
     /// put new kinds above it.
@@ -761,7 +794,7 @@ pub enum Body {
 pub const MAX_GROUP_MEMBERS: usize = 32;
 
 /// Kinds of `Body` on the wire: every variant but `Unknown`.
-const KNOWN_KINDS: u32 = 50;
+const KNOWN_KINDS: u32 = 53;
 
 /// What `Understands` says this version reads: 1 = ADR-025, 2 = groups
 /// (ADR-027), 3 = devices (ADR-028), 4 = devices that prove themselves and
@@ -769,8 +802,11 @@ const KNOWN_KINDS: u32 = 50;
 /// group admins (ADR-042), 7 = documents on request (ADR-043), 8 =
 /// introductions (ADR-045), 9 = notes to self (ADR-046), 10 = polls (ADR-057),
 /// 11 = pinned messages (ADR-064), 12 = group moderators (ADR-042,
-/// amendment 5).
-pub const UNDERSTANDS: u16 = MODERATION_LEVEL;
+/// amendment 5), 13 = group events (ADR-066).
+pub const UNDERSTANDS: u16 = EVENTS_LEVEL;
+
+/// The level from which a member takes group events (ADR-066).
+pub const EVENTS_LEVEL: u16 = 13;
 
 /// The level from which a member takes moderator state and actions (ADR-042).
 pub const MODERATION_LEVEL: u16 = 12;
@@ -781,6 +817,16 @@ pub const PINS_LEVEL: u16 = 11;
 pub const POLLS_LEVEL: u16 = 10;
 pub const MAX_POLL_OPTIONS: usize = 10;
 pub const MAX_POLL_OPTION_CHARS: usize = 100;
+
+pub const MAX_EVENT_TITLE_CHARS: usize = 200;
+pub const MAX_EVENT_PLACE_CHARS: usize = 200;
+pub const MAX_EVENT_DURATION_SECS: u32 = 30 * 24 * 60 * 60;
+pub const EVENT_MAX_PAST_SECS: u64 = 24 * 60 * 60;
+pub const EVENT_MAX_AHEAD_SECS: u64 = 365 * 24 * 60 * 60;
+pub const RSVP_WITHDRAW: u8 = 0;
+pub const RSVP_GOING: u8 = 1;
+pub const RSVP_MAYBE: u8 = 2;
+pub const RSVP_CANT_GO: u8 = 3;
 
 /// The level from which our own device takes notes (ADR-046).
 pub const NOTES_LEVEL: u16 = 9;
@@ -1384,6 +1430,37 @@ pub fn check_poll(question: &str, options: &[String]) -> Result<(), Error> {
     Ok(())
 }
 
+fn check_event_text(text: &str, max_chars: usize) -> Result<(), Error> {
+    if text.trim().is_empty()
+        || text.chars().count() > max_chars
+        || text.chars().any(is_unsafe_char)
+    {
+        return Err(Error::Malformed);
+    }
+    Ok(())
+}
+
+pub fn check_event(title: &str, duration: Option<u32>, place: Option<&str>) -> Result<(), Error> {
+    check_event_text(title, MAX_EVENT_TITLE_CHARS)?;
+    if let Some(place) = place {
+        check_event_text(place, MAX_EVENT_PLACE_CHARS)?;
+    }
+    check_event_duration(duration)
+}
+
+pub fn check_event_duration(duration: Option<u32>) -> Result<(), Error> {
+    if matches!(duration, Some(0)) || duration.is_some_and(|d| d > MAX_EVENT_DURATION_SECS) {
+        return Err(Error::Malformed);
+    }
+    Ok(())
+}
+
+pub fn check_rsvp(answer: u8) -> Result<(), Error> {
+    (answer <= RSVP_CANT_GO)
+        .then_some(())
+        .ok_or(Error::Malformed)
+}
+
 /// The decoder supplies the wire maxima. The engine supplies the poll's limits.
 pub fn check_choices(choices: &[u8], option_count: usize, multi: bool) -> Result<(), Error> {
     if choices.len() > option_count
@@ -1409,6 +1486,17 @@ fn check_body(body: &Body) -> Result<(), Error> {
             question, options, ..
         } => check_poll(question, options),
         Body::Vote { choices, .. } => check_choices(choices, MAX_POLL_OPTIONS, true),
+        Body::Event {
+            title,
+            duration,
+            place,
+            ..
+        } => check_event(title, *duration, place.as_deref()),
+        Body::Rsvp { answer, .. } => check_rsvp(*answer),
+        Body::EventChange { change, .. } => match change {
+            EventUpdate::Time { duration, .. } => check_event_duration(*duration),
+            EventUpdate::Cancel => Ok(()),
+        },
         // One level: a copy of a copy is no message anyone sent.
         // ADR-042: the admin token goes to the admin's primary device alone.
         Body::Copy { body, .. }
@@ -1759,8 +1847,15 @@ mod tests {
             until: None,
         }))
         .unwrap();
-        assert_eq!(u32::from(raw[head.len()]), KNOWN_KINDS - 1);
         assert_eq!(raw[head.len()], 49);
+        let raw = postcard::to_allocvec(&with(Body::EventChange {
+            id: 1,
+            seq: 1,
+            change: EventUpdate::Cancel,
+        }))
+        .unwrap();
+        assert_eq!(u32::from(raw[head.len()]), KNOWN_KINDS - 1);
+        assert_eq!(raw[head.len()], 52);
     }
 
     #[test]
@@ -1956,6 +2051,120 @@ mod tests {
         assert_eq!(check_choices(&[0, 1], 2, false), Err(Error::Malformed));
         assert_eq!(check_choices(&[], 2, false), Ok(()));
         assert_eq!(check_poll("Q", &vec!["é".repeat(100); 10]), Ok(()));
+    }
+
+    #[test]
+    fn events_round_trip_in_groups_and_one_level_copies() {
+        for body in [
+            Body::Event {
+                id: 1,
+                sent_at: 2,
+                expires_in: Some(60),
+                title: "Picnic".into(),
+                starts_at: 1_800_000_000,
+                duration: Some(3600),
+                place: Some("park".into()),
+            },
+            Body::Rsvp {
+                target: Ref {
+                    id: 1,
+                    theirs: true,
+                },
+                author: [3; 32],
+                answer: RSVP_GOING,
+                seq: 1,
+            },
+            Body::EventChange {
+                id: 1,
+                seq: 1,
+                change: EventUpdate::Time {
+                    starts_at: 1_800_000_100,
+                    duration: None,
+                },
+            },
+            Body::EventChange {
+                id: 1,
+                seq: 2,
+                change: EventUpdate::Cancel,
+            },
+        ] {
+            let group = GroupInner {
+                sender: [1; 32],
+                group: [2; 16],
+                body: body.clone(),
+            };
+            assert_eq!(
+                GroupInner::from_padded(&group.to_padded().unwrap()),
+                Ok(group)
+            );
+            let copy = with(Body::Copy {
+                contact: [2; 32],
+                body: Box::new(body.clone()),
+            });
+            assert_eq!(Inner::from_padded(&copy.to_padded().unwrap()), Ok(copy));
+            let note = with(Body::Note {
+                body: Box::new(body),
+            });
+            assert_eq!(
+                Inner::from_padded(&pad(postcard::to_allocvec(&note).unwrap())),
+                Err(Error::Malformed)
+            );
+        }
+    }
+
+    #[test]
+    fn malformed_event_fields_are_rejected_by_the_wire_decoder() {
+        let event = |title: String, duration, place| Body::Event {
+            id: 1,
+            sent_at: 0,
+            expires_in: None,
+            title,
+            starts_at: 1,
+            duration,
+            place,
+        };
+        let change = |duration| Body::EventChange {
+            id: 1,
+            seq: 1,
+            change: EventUpdate::Time {
+                starts_at: 1,
+                duration,
+            },
+        };
+        for body in [
+            event(" ".into(), None, None),
+            event("é".repeat(201), None, None),
+            event("bad\u{202E}".into(), None, None),
+            event("ok".into(), None, Some(" ".into())),
+            event("ok".into(), None, Some("é".repeat(201))),
+            event("ok".into(), None, Some("bad\nplace".into())),
+            event("ok".into(), Some(0), None),
+            event("ok".into(), Some(MAX_EVENT_DURATION_SECS + 1), None),
+            Body::Rsvp {
+                target: Ref {
+                    id: 1,
+                    theirs: true,
+                },
+                author: [3; 32],
+                answer: 4,
+                seq: 1,
+            },
+            change(Some(0)),
+            change(Some(MAX_EVENT_DURATION_SECS + 1)),
+        ] {
+            let group = GroupInner {
+                sender: [1; 32],
+                group: [2; 16],
+                body: body.clone(),
+            };
+            assert_eq!(with(body.clone()).to_padded(), Err(Error::Malformed));
+            assert_eq!(
+                GroupInner::from_padded(&pad(postcard::to_allocvec(&group).unwrap())),
+                Err(Error::Malformed)
+            );
+        }
+        assert_eq!(check_rsvp(RSVP_CANT_GO), Ok(()));
+        assert_eq!(check_event_duration(Some(MAX_EVENT_DURATION_SECS)), Ok(()));
     }
 
     #[test]
