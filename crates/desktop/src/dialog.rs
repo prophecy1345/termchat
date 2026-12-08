@@ -3,7 +3,9 @@
 
 use eframe::egui::{self, RichText};
 use termchat_core::{fingerprint, safety_number};
-use termchat_engine::engine::{AiFilePreview, clean_text, news};
+use termchat_engine::engine::{
+    AiFilePreview, clean_text, find_reminded, later_label, later_text, news,
+};
 use termchat_engine::icons::Icon;
 use termchat_engine::settings::{LOCK_CHOICES, Settings};
 use termchat_engine::{data, themes};
@@ -173,6 +175,8 @@ pub enum Dialog {
     ClearHistory,
     /// Delete the picked messages on this device?
     DeletePicked,
+    /// What waits in the open chat or group: reminders and sends later.
+    Reminders,
     /// ADR-045: introduce the open contact to another.
     Introduce,
     /// ADR-028: this device's link code, for the main device.
@@ -1788,6 +1792,58 @@ impl Chat {
                     }
                 }
                 !actions(ui, |ui| ui.button("Cancel").clicked())
+            }
+            Dialog::Reminders => {
+                let Some(at) = self.open_at() else {
+                    return false;
+                };
+                ui.set_width(560.0);
+                ui.heading("Reminders");
+                ui.add_space(6.0);
+                let rows: Vec<(String, bool, bool)> = {
+                    let (list, msgs) = self.later_of(at);
+                    list.iter()
+                        .map(|l| {
+                            let text = clean_text(later_text(l, msgs));
+                            let first = text.lines().next().unwrap_or_default();
+                            let line = format!("{}: {first}", later_label(l));
+                            (line, l.rung, find_reminded(msgs, l).is_some())
+                        })
+                        .collect()
+                };
+                if rows.is_empty() {
+                    return false;
+                }
+                let mut drop = None;
+                let mut show = None;
+                egui::ScrollArea::vertical()
+                    .max_height(360.0)
+                    .show(ui, |ui| {
+                        for (n, (line, rung, found)) in rows.iter().enumerate() {
+                            ui.horizontal(|ui| {
+                                let label = if *rung { "Done" } else { "Cancel" };
+                                if ui.button(label).clicked() {
+                                    drop = Some(n);
+                                }
+                                if *found && ui.button("Show").clicked() {
+                                    show = Some(n);
+                                }
+                                ui.add(
+                                    egui::Label::new(RichText::new(line).monospace().color(p.dim))
+                                        .truncate(),
+                                );
+                            });
+                        }
+                    });
+                if let Some(n) = drop {
+                    self.drop_later(at, n);
+                }
+                if let Some(n) = show {
+                    self.show_later(at, n);
+                    return false;
+                }
+                ui.add_space(10.0);
+                !close_button(ui)
             }
             Dialog::ClearHistory => {
                 ui.set_width(560.0);

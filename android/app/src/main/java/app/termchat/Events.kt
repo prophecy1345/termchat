@@ -87,7 +87,7 @@ internal fun EventChoices(event: EventView, mine: Boolean, picking: Boolean, act
         if (event.going.isNotEmpty()) Text("Going: " + event.going.joinToString { it.name }, style = Tc.small)
         if (event.maybe.isNotEmpty()) Text("Maybe: " + event.maybe.joinToString { it.name }, style = Tc.small)
         if (event.cantGo.isNotEmpty()) Text("Can't go: " + event.cantGo.joinToString { it.name }, style = Tc.small)
-        if (event.reminder) Text("Reminder set", style = Tc.small.copy(color = Tc.lime))
+        if (event.reminder != null) Text("Reminder set", style = Tc.small.copy(color = Tc.lime))
         if (!picking) {
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 Flat("Going", color = if (event.ownAnswer == 1.toUByte()) Tc.lime else Tc.dim, enabled = event.active) { act(if (event.ownAnswer == 1.toUByte()) "rsvp:0" else "rsvp:1") }
@@ -96,9 +96,10 @@ internal fun EventChoices(event: EventView, mine: Boolean, picking: Boolean, act
             }
             if (!event.cancelled) Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text("Remind me", style = Tc.small, modifier = Modifier.align(androidx.compose.ui.Alignment.CenterVertically))
-                Flat("At start") { act("event-remind:0") }
-                Flat("15 min before") { act("event-remind:900") }
-                Flat("1 hour before") { act("event-remind:3600") }
+                // The chosen one stands out, as pressed; pressed again, it goes.
+                for ((label, offset) in listOf("At start" to 0uL, "15 min before" to 900uL, "1 hour before" to 3600uL)) {
+                    Flat(label, color = if (event.reminder == offset) Tc.lime else Tc.dim) { act("event-remind:$offset") }
+                }
             }
             if (mine) Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 Flat("Change time", color = Tc.lime) { act("change-event") }

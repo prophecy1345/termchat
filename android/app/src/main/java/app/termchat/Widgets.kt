@@ -10,6 +10,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -180,25 +181,47 @@ internal fun LaterMenu(open: Boolean, close: () -> Unit, pick: (ULong) -> Unit) 
 
 /** PLAN Q4: the messages waiting to go later and the reminders, each with a cross. */
 @Composable
-internal fun LaterStrip(items: List<app.termchat.engine.LaterView>, cancel: (UInt, ULong) -> Unit) {
+internal fun LaterStrip(
+    items: List<app.termchat.engine.LaterView>,
+    cancel: (UInt, ULong) -> Unit,
+    show: (app.termchat.engine.LaterView) -> Unit,
+) {
+    // What waits here: one button, the list in its own window, so many
+    // reminders never crowd the input.
+    if (items.isEmpty()) return
     val context = androidx.compose.ui.platform.LocalContext.current
-    items.forEachIndexed { n, l ->
-        Row(Modifier.fillMaxWidth().padding(start = 12.dp, end = 4.dp, top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-            val label = when {
-                l.rung -> "Reminder"
-                l.remind -> "Remind ${laterAt(context, l.at)}"
-                else -> "Later ${laterAt(context, l.at)}"
-            }
-            Text(
-                "$label · ${l.text.lineSequence().first()}",
-                style = Tc.small.copy(color = Tc.dim),
-                maxLines = 1,
-                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f),
-            )
-            IconTap("close", if (l.remind) "Dismiss" else "Do not send it") { cancel(n.toUInt(), l.at) }
-        }
+    var open by remember { mutableStateOf(false) }
+    Row(Modifier.fillMaxWidth().padding(start = 12.dp, end = 4.dp, top = 4.dp)) {
+        Flat("Reminders (${items.size})", color = if (items.any { it.rung }) Tc.lime else Tc.dim) { open = true }
     }
+    if (!open) return
+    androidx.compose.material3.AlertDialog(
+        onDismissRequest = { open = false },
+        title = { Text("Reminders", style = Tc.name) },
+        containerColor = Tc.surface,
+        shape = corner,
+        text = {
+            Column(
+                Modifier.heightIn(max = 420.dp).verticalScroll(androidx.compose.foundation.rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                items.forEachIndexed { n, l ->
+                    val label = when {
+                        l.rung -> "Reminder"
+                        l.remind -> "Remind ${laterAt(context, l.at)}"
+                        else -> "Later ${laterAt(context, l.at)}"
+                    }
+                    Text("$label · ${l.text.lineSequence().first()}", style = Tc.small, maxLines = 2,
+                        overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        if (l.message != null) Flat("Show") { open = false; show(l) }
+                        Flat(if (l.rung) "Done" else "Cancel", color = Tc.dim) { cancel(n.toUInt(), l.at) }
+                    }
+                }
+            }
+        },
+        confirmButton = { Flat("Close", color = Tc.dim) { open = false } },
+    )
 }
 
 /** A flat capitals button, like SEND. */

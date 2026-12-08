@@ -331,6 +331,10 @@ pub struct LaterView {
     /// A reminder of a message, never sent; `rung` once it came due.
     pub remind: bool,
     pub rung: bool,
+    /// The message it reminds of, for Show; none for a send later.
+    pub message: Option<MessageKey>,
+    /// That message answers in a thread: Show opens the thread at it.
+    pub thread_root: Option<MessageKey>,
 }
 
 fn still_planned(
@@ -345,13 +349,26 @@ fn still_planned(
 }
 
 fn views(later: &[termchat_engine::data::Later], messages: &[Msg]) -> Vec<LaterView> {
+    if later.is_empty() {
+        return Vec::new();
+    }
+    let threads = engine::threads(messages);
+    let key_of = |r: usize| msg_key(&messages[r]);
     later
         .iter()
-        .map(|l| LaterView {
-            at: l.at,
-            text: termchat_engine::engine::later_text(l, messages).to_string(),
-            remind: l.remind,
-            rung: l.rung,
+        .map(|l| {
+            let row = engine::find_reminded(messages, l)
+                .and_then(|m| messages.iter().position(|x| std::ptr::eq(x, m)));
+            LaterView {
+                at: l.at,
+                text: termchat_engine::engine::later_text(l, messages).to_string(),
+                remind: l.remind,
+                rung: l.rung,
+                message: row.map(key_of),
+                thread_root: row
+                    .and_then(|row| threads.root(row).filter(|&root| root != row))
+                    .map(key_of),
+            }
         })
         .collect()
 }
@@ -539,7 +556,8 @@ pub struct EventView {
     pub maybe: Vec<EventAnswer>,
     pub cant_go: Vec<EventAnswer>,
     pub own_answer: u8,
-    pub reminder: bool,
+    /// Seconds before the start our waiting reminder rings, if one waits.
+    pub reminder: Option<u64>,
 }
 
 #[derive(uniffi::Record)]

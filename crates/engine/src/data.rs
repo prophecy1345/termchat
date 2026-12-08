@@ -1253,7 +1253,8 @@ pub struct EventView {
     pub maybe: Vec<EventAnswer>,
     pub cant_go: Vec<EventAnswer>,
     pub own_answer: u8,
-    pub reminder: bool,
+    /// Seconds before the start our waiting reminder rings, if one waits.
+    pub reminder: Option<u64>,
 }
 
 pub struct EventAnswer {

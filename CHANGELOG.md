@@ -3,6 +3,17 @@
 Shown inside termchat.app: Ctrl+P, n in the terminal, Settings → What's new in
 the desktop app.
 
+## Unreleased
+
+- Events: the chosen answer and reminder show as pressed in the terminal,
+  desktop and Android apps; pressing the chosen reminder again removes it.
+  Buttons in one's own event read left to right on the desktop.
+- Reminders and messages sent later wait behind one Reminders button over
+  the input on the desktop and Android, in a window with Cancel, Done and
+  Show, so many of them no longer crowd the chat.
+- Desktop: reaction sprites under a message are no longer cut off on
+  standard-density screens.
+
 ## 0.64.0
 
 - Groups: members can create end-to-end encrypted events with Going, Maybe

@@ -1069,11 +1069,12 @@ impl Engine {
                 _ => {}
             }
         }
-        let reminder = msg.id.is_some_and(|id| {
+        let reminder = msg.id.and_then(|id| {
             group
                 .later
                 .iter()
-                .any(|l| !l.rung && later_matches_event(l, id, msg.mine, msg.author))
+                .find(|l| !l.rung && later_matches_event(l, id, msg.mine, msg.author))
+                .and_then(|l| l.event_offset)
         });
         Some(EventView {
             starts_at: event.starts_at,
@@ -1264,9 +1265,24 @@ impl Engine {
         let (msg_mine, msg_author) = (msg.mine, msg.author);
         let group = &mut self.data.groups[g];
         let before = group.later.clone();
+        let same = |l: &data::Later| {
+            !l.rung
+                && later_matches_event(l, id, msg_mine, msg_author)
+                && l.event_offset == Some(offset)
+        };
+        // The chosen reminder pressed again takes it away, like an answer.
+        let again = group.later.iter().any(same);
         group
             .later
             .retain(|l| l.rung || !later_matches_event(l, id, msg_mine, msg_author));
+        if again {
+            if self.persist() {
+                return Ok(());
+            }
+            self.data.groups[g].later = before;
+            self.persist();
+            return Err("cannot save: the reminder stays".into());
+        }
         queue(
             &mut group.later,
             data::Later {

@@ -6,11 +6,11 @@ use std::time::{Duration, Instant};
 
 use eframe::egui::{self, Align, Align2, Color32, Layout, RichText, Stroke};
 use termchat_core::proto::{REACTIONS, Ref};
-use termchat_engine::data::{Contact, Group, Msg, MsgKey, Status, reaction_buckets};
+use termchat_engine::data::{self, Contact, Group, Msg, MsgKey, Status, reaction_buckets};
 use termchat_engine::engine::ThreadIndex;
 use termchat_engine::engine::{IntroAnswer, NoteFilter, PendingIntro, note_shown};
 use termchat_engine::engine::{
-    LATER, OLDER_APP, REACTION_NAMES, TIMERS, age, clean_text, later_label, later_text, now, span,
+    LATER, OLDER_APP, REACTION_NAMES, TIMERS, age, clean_text, find_reminded, now, span,
 };
 use termchat_engine::icons::Icon;
 use termchat_engine::notify::{self, SOUND_GAP};
@@ -24,7 +24,7 @@ type Key = [u8; 32];
 
 /// What the right side shows: a chat or a group (ADR-027), by index.
 #[derive(Clone, Copy)]
-enum Open {
+pub(crate) enum Open {
     Chat(usize),
     Group(usize),
 }
@@ -1674,8 +1674,25 @@ impl Chat {
 
     /// PLAN Q4: what waits to go later here, each with Cancel; a reminder
     /// that came due, with Done.
+    /// What waits in the open chat or group: one button, the list in its
+    /// own window, so many reminders never crowd the input.
     fn later_strip(&mut self, ui: &mut egui::Ui, p: &Pal, at: Open) {
-        let (list, messages) = match at {
+        let list = self.later_of(at).0;
+        if list.is_empty() {
+            return;
+        }
+        let due = list.iter().any(|l| l.rung);
+        let label = RichText::new(format!("Reminders ({})", list.len()))
+            .monospace()
+            .color(if due { p.accent } else { p.dim });
+        if ui.small_button(label).clicked() {
+            self.dialog = Some(Dialog::Reminders);
+        }
+    }
+
+    /// The open chat's or group's waiting list and its messages.
+    pub(crate) fn later_of(&self, at: Open) -> (&[data::Later], &[Msg]) {
+        match at {
             Open::Chat(i) => {
                 let c = &self.engine.data.contacts[i];
                 (&c.later, &c.messages)
@@ -1684,21 +1701,22 @@ impl Chat {
                 let g = &self.engine.data.groups[g];
                 (&g.later, &g.messages)
             }
-        };
-        let mut cancel = None;
-        for (n, l) in list.iter().enumerate() {
-            ui.horizontal(|ui| {
-                let label = if l.rung { "Done" } else { "Cancel" };
-                if ui.small_button(label).clicked() {
-                    cancel = Some(n);
-                }
-                let first = clean_text(later_text(l, messages));
-                let first = first.lines().next().unwrap_or_default().to_string();
-                let line = format!("{}: {first}", later_label(l));
-                ui.add(egui::Label::new(RichText::new(line).monospace().color(p.dim)).truncate());
-            });
         }
-        let Some(n) = cancel else { return };
+    }
+
+    /// The chat or group on screen, if any.
+    pub(crate) fn open_at(&self) -> Option<Open> {
+        match self.open_group() {
+            Some(g) => Some(Open::Group(g)),
+            None => self
+                .open
+                .and_then(|k| self.engine.index(&k))
+                .map(Open::Chat),
+        }
+    }
+
+    /// Cancels, or clears once rung, item `n` of the open list.
+    pub(crate) fn drop_later(&mut self, at: Open, n: usize) {
         let done = match at {
             Open::Chat(i) => self.engine.cancel_later(i, n),
             Open::Group(g) => self.engine.cancel_group_later(g, n),
@@ -1706,6 +1724,22 @@ impl Chat {
         if let Err(e) = done {
             self.status = e;
         }
+    }
+
+    /// Scrolls to the message item `n` reminds of, into its thread if any.
+    pub(crate) fn show_later(&mut self, at: Open, n: usize) {
+        let (list, msgs) = self.later_of(at);
+        let Some(m) = list.get(n).and_then(|l| find_reminded(msgs, l)) else {
+            return;
+        };
+        let key = MsgKey::of(m);
+        if let Some(row) = key.row(msgs)
+            && let Some(root) = self.thread_root(msgs, row)
+        {
+            self.thread = Some(root);
+            self.focus_thread = true;
+        }
+        self.pin_jump = Some((key, false));
     }
 
     /// Instead of the input while picking: how many, Delete, Cancel.
@@ -2869,15 +2903,21 @@ fn messages(ui: &mut egui::Ui, p: &Pal, v: View) -> Option<Act> {
                                 ));
                             }
                         }
-                        if event.reminder {
+                        if event.reminder.is_some() {
                             ui.label(RichText::new("Reminder set").color(p.accent));
                         }
+                        // Left to right even in our own right-aligned bubble.
+                        let row = Layout::left_to_right(Align::Center).with_main_wrap(true);
                         if v.picked.is_none() {
-                            ui.horizontal_wrapped(|ui| {
+                            ui.with_layout(row, |ui| {
                                 for (label, answer) in [("Going", 1), ("Maybe", 2), ("Can't go", 3)]
                                 {
+                                    let pressed = event.own_answer == answer;
                                     if ui
-                                        .add_enabled(event.active, egui::Button::new(label))
+                                        .add_enabled(
+                                            event.active,
+                                            egui::Button::new(label).selected(pressed),
+                                        )
                                         .clicked()
                                     {
                                         let answer = if event.own_answer == answer {
@@ -2890,21 +2930,23 @@ fn messages(ui: &mut egui::Ui, p: &Pal, v: View) -> Option<Act> {
                                 }
                             });
                             if !event.cancelled {
-                                ui.horizontal_wrapped(|ui| {
+                                ui.with_layout(row, |ui| {
                                     ui.label("Remind me");
                                     for (label, offset) in [
                                         ("At start", 0),
                                         ("15 min before", 900),
                                         ("1 hour before", 3600),
                                     ] {
-                                        if ui.button(label).clicked() {
+                                        let pressed = event.reminder == Some(offset);
+                                        let button = egui::Button::new(label).selected(pressed);
+                                        if ui.add(button).clicked() {
                                             act = Some(Act::EventRemind(n, offset));
                                         }
                                     }
                                 });
                             }
                             if m.mine {
-                                ui.horizontal_wrapped(|ui| {
+                                ui.with_layout(row, |ui| {
                                     if ui.button("Change time").clicked() {
                                         act = Some(Act::ChangeEvent(n));
                                     }
@@ -3168,6 +3210,10 @@ fn messages(ui: &mut egui::Ui, p: &Pal, v: View) -> Option<Act> {
 /// Reaction `r` as its arcade sprite, `px` points a pixel, with a soft glow
 /// (ADR-025). `on`: ours, framed.
 fn sprite(ui: &mut egui::Ui, p: &Pal, r: u8, px: f32, on: bool) -> egui::Response {
+    // `paint` rounds to whole screen pixels: 1.5 becomes 2 on a 1x screen,
+    // so size the box from the rounded size or the edge is cut off.
+    let ppp = ui.ctx().pixels_per_point();
+    let px = (px * ppp).round().max(1.0) / ppp;
     let side = 11.0 * px + 4.0;
     let (rect, response) = ui.allocate_exact_size(egui::vec2(side, side), egui::Sense::click());
     let name = REACTION_NAMES[usize::from(r).min(REACTION_NAMES.len() - 1)];

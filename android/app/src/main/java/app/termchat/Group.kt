@@ -231,10 +231,19 @@ fun Group(m: Model, index: UInt) {
             }
         }
         if (m.note.isNotEmpty()) Text(m.note, style = Tc.small.copy(color = Tc.warn), modifier = Modifier.padding(horizontal = 12.dp))
-        // PLAN Q4: what waits to go later, each with a cross.
-        LaterStrip(runCatching { a.groupLater(index) }.getOrDefault(emptyList())) { n, at ->
-            runCatching { a.cancelGroupLater(index, n, at) }.onFailure(fail)
-            m.changed()
+        // PLAN Q4: what waits to go later, behind one Reminders button.
+        LaterStrip(
+            runCatching { a.groupLater(index) }.getOrDefault(emptyList()),
+            cancel = { n, at ->
+                runCatching { a.cancelGroupLater(index, n, at) }.onFailure(fail)
+                m.changed()
+            },
+        ) { l ->
+            val key = l.message ?: return@LaterStrip
+            l.threadRoot?.let { root -> m.screen = Screen.Thread(index, root); return@LaterStrip }
+            val feed = messages.filter { !it.inThread }.asReversed()
+            val pos = feed.indexOfFirst { it.id == key.id && it.mine == key.mine && it.at == key.at }
+            if (pos >= 0) scope.launch { listState.animateScrollToItem(pos) }
         }
         compose?.let { (_, edit, label) ->
             Row(Modifier.fillMaxWidth().padding(start = 12.dp, end = 4.dp, top = 6.dp), verticalAlignment = Alignment.CenterVertically) {

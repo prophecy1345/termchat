@@ -1729,7 +1729,7 @@ impl Main {
             let waiting = self.later_list().len();
             rows.push(match waiting {
                 0 => ('u', "send later".into()),
-                n => ('u', format!("send later ({n} waiting)")),
+                n => ('u', format!("send later, reminders ({n} waiting)")),
             });
         }
         rows

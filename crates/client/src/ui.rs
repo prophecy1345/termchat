@@ -1100,7 +1100,7 @@ fn chat_pane(
             } else if event.changed {
                 first.push_str(" · time changed");
             }
-            if event.reminder {
+            if event.reminder.is_some() {
                 first.push_str(" · reminder set");
             }
             lines.push(Line::styled(fit(&first, width), Style::new().fg(t.accent)));
@@ -2421,24 +2421,27 @@ fn popup_pane(
             } else if event.changed {
                 lines.push(Line::styled("time changed", Style::new().fg(t.yellow)));
             }
-            if event.reminder {
+            if event.reminder.is_some() {
                 lines.push(Line::styled("reminder set", Style::new().fg(t.accent)));
             }
+            // The chosen answer and reminder stand out, as pressed.
+            let answer = |n| event.own_answer == n;
+            let remind = |s| event.reminder == Some(s);
             let mut buttons = vec![
-                ("1 Going", false, key(KeyCode::Char('1'))),
-                ("2 Maybe", false, key(KeyCode::Char('2'))),
-                ("3 Can't go", false, key(KeyCode::Char('3'))),
-                ("5 at start", false, key(KeyCode::Char('5'))),
-                ("6 15 min before", false, key(KeyCode::Char('6'))),
-                ("7 1 hour before", false, key(KeyCode::Char('7'))),
+                ("1 Going", answer(1), key(KeyCode::Char('1'))),
+                ("2 Maybe", answer(2), key(KeyCode::Char('2'))),
+                ("3 Can't go", answer(3), key(KeyCode::Char('3'))),
+                ("5 at start", remind(0), key(KeyCode::Char('5'))),
+                ("6 15 min before", remind(900), key(KeyCode::Char('6'))),
+                ("7 1 hour before", remind(3600), key(KeyCode::Char('7'))),
             ];
             if event.cancelled {
                 buttons.clear();
             }
             if msg.mine {
-                buttons.insert(0, ("t change time", true, key(KeyCode::Char('t'))));
+                buttons.insert(0, ("t change time", false, key(KeyCode::Char('t'))));
                 if !event.cancelled {
-                    buttons.insert(1, ("c cancel event", true, key(KeyCode::Char('c'))));
+                    buttons.insert(1, ("c cancel event", false, key(KeyCode::Char('c'))));
                 }
             }
             buttons.push(("esc close", false, esc));

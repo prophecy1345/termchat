@@ -439,10 +439,19 @@ fun Chat(m: Model, index: UInt, ask: String? = null) {
             }
         }
         if (m.note.isNotEmpty()) Text(m.note, style = Tc.small.copy(color = Tc.warn), modifier = Modifier.padding(horizontal = 12.dp))
-        // PLAN Q4: what waits to go later, each with a cross.
-        LaterStrip(runCatching { a.later(index) }.getOrDefault(emptyList())) { n, at ->
-            runCatching { a.cancelLater(index, n, at) }.onFailure { m.note = it.message ?: "$it" }
-            m.changed()
+        // PLAN Q4: what waits to go later, behind one Reminders button.
+        LaterStrip(
+            runCatching { a.later(index) }.getOrDefault(emptyList()),
+            cancel = { n, at ->
+                runCatching { a.cancelLater(index, n, at) }.onFailure { m.note = it.message ?: "$it" }
+                m.changed()
+            },
+        ) { l ->
+            val key = l.message ?: return@LaterStrip
+            val pos = shown.asReversed().indexOfFirst {
+                it.value.id == key.id && it.value.mine == key.mine && it.value.at == key.at
+            }
+            if (pos >= 0) scope.launch { listState.animateScrollToItem(pos) }
         }
         compose?.let { cm ->
             Row(Modifier.fillMaxWidth().padding(start = 12.dp, end = 4.dp, top = 6.dp), verticalAlignment = Alignment.CenterVertically) {

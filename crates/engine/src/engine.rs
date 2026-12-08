@@ -560,18 +560,22 @@ fn find(messages: &[Msg], id: u64) -> Option<&Msg> {
 
 /// The message a reminder names. Event reminders also bind the author and
 /// require an event row, as ADR-062 requires in a group.
-fn find_reminded<'a>(messages: &'a [Msg], l: &data::Later) -> Option<&'a Msg> {
+pub fn find_reminded<'a>(messages: &'a [Msg], l: &data::Later) -> Option<&'a Msg> {
     let id = l.of?;
-    let m = find(messages, id)?;
-    if l.event_offset.is_some() {
-        let author_ok = if l.author_mine {
-            m.mine
-        } else {
-            l.author.is_some_and(|author| m.author == Some(author))
-        };
-        return (author_ok && m.event.is_some()).then_some(m);
+    if l.event_offset.is_none() {
+        return find(messages, id);
     }
-    Some(m)
+    // ADR-062: another author's message may carry the same id.
+    messages.iter().find(|m| {
+        m.id == Some(id)
+            && !m.deleted
+            && m.event.is_some()
+            && if l.author_mine {
+                m.mine
+            } else {
+                l.author.is_some_and(|author| m.author == Some(author))
+            }
+    })
 }
 
 /// What a listed item says: the text to send, or the reminded message's.
@@ -5677,6 +5681,10 @@ mod tests {
         );
         assert_eq!(e.data.groups[g].messages[0].text, "Picnic");
 
+        e.remind_event(g, 0, 900).unwrap();
+        assert_eq!(e.group_event(g, 0).unwrap().reminder, Some(900));
+        e.remind_event(g, 0, 900).unwrap();
+        assert_eq!(e.group_event(g, 0).unwrap().reminder, None);
         e.remind_event(g, 0, 900).unwrap();
         assert_eq!(e.data.groups[g].later.len(), 1);
         assert_eq!(e.data.groups[g].later[0].at, start - 900);

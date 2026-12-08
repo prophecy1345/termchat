@@ -94,11 +94,11 @@ Choose a selected option again to withdraw it. Each bar shows the share of voter
 
 ## Group events
 
-Open **New event** in a private group, enter a title, start as `YYYY-MM-DD HH:MM`, an optional duration in minutes and an optional place. The time is read in the device local zone; if the system cannot say it, the apps use and mark UTC. Members answer **Going**, **Maybe** or **Can't go**; choosing the same answer again withdraws it. Only the author can **Change time** or **Cancel event**. **Remind me** offers **At start**, **15 min before** and **1 hour before**; the reminder is local, moves after a time change, and goes away with cancellation, deletion or expiry. Title and place cannot be edited. Events are end-to-end encrypted like other group messages and disappear with the group timer.
+Open **New event** in a private group, enter a title, start as `YYYY-MM-DD HH:MM`, an optional duration in minutes and an optional place. The time is read in the device local zone; if the system cannot say it, the apps use and mark UTC. Members answer **Going**, **Maybe** or **Can't go**; choosing the same answer again withdraws it. The chosen answer and reminder stand out as pressed. Only the author can **Change time** or **Cancel event**. **Remind me** offers **At start**, **15 min before** and **1 hour before**; pressing the chosen one again removes it. The reminder is local, moves after a time change, and goes away with cancellation, deletion or expiry. Title and place cannot be edited. Events are end-to-end encrypted like other group messages and disappear with the group timer.
 
 ## Send later
 
-Write a message now and let it go later: in 10 minutes, 1, 3 or 8 hours, or a day. On Android long-press **Send**; in the desktop app right-click **SEND**; in the terminal type the message, then **Ctrl+P**, **u** and a number. What waits is listed over the field (on Android and the desktop) or in the same **Ctrl+P**, **u** window (terminal), where you can cancel it.
+Write a message now and let it go later: in 10 minutes, 1, 3 or 8 hours, or a day. On Android long-press **Send**; in the desktop app right-click **SEND**; in the terminal type the message, then **Ctrl+P**, **u** and a number. On Android and the desktop, a **Reminders (N)** button over the field opens what waits in this chat; in the terminal it is in the same **Ctrl+P**, **u** window. There you can cancel it.
 
 The message waits only on this device, in its encrypted state, and goes out as an ordinary message when its time comes, so the relay learns nothing in advance. It goes only while the app is unlocked (open, or in the background on Android); if it is locked then, the message goes at the next unlock. A chat without history keeps nothing for later, and turning it on drops what waited.
 
@@ -106,7 +106,7 @@ The message waits only on this device, in its encrypted state, and goes out as a
 
 Bring a message back to mind later: in 10 minutes, 1, 3 or 8 hours, or a day. On Android long-press the message, or in the desktop app right-click it, and pick **Remind me**; in the terminal pick it (**Shift+Up**), press **m** and a number. Nothing is sent to anyone.
 
-When the time comes, a "reminder" card or notification appears, even in a muted chat; a system notification shows no name and no text. The message then waits over the input as **Reminder** until you dismiss it. Before that it is listed there with its time, and you can cancel it.
+When the time comes, a "reminder" card or notification appears, even in a muted chat; a system notification shows no name and no text. It then waits in **Reminders** as **Reminder** until you mark it **Done**. Before that it is listed there with its time, and you can cancel it; **Show** scrolls to the message.
 
 The reminder lives only on this device and keeps no copy of the text: it points at the message, so it goes when the message goes (deleted by its author, history cleared). A disappearing message, an older message from before answers and reactions, and a chat without history take no reminder.
 
