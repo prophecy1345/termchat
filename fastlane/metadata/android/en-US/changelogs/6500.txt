@@ -1,0 +1,1 @@
+Events show your chosen answer and reminder as pressed. Reminders and messages sent later wait behind one Reminders button, with Cancel, Done and Show. Desktop reactions are no longer cut off.

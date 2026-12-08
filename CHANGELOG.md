@@ -3,7 +3,7 @@
 Shown inside termchat.app: Ctrl+P, n in the terminal, Settings → What's new in
 the desktop app.
 
-## Unreleased
+## 0.65.0
 
 - Events: the chosen answer and reminder show as pressed in the terminal,
   desktop and Android apps; pressing the chosen reminder again removes it.
