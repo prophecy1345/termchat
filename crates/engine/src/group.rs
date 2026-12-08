@@ -1249,7 +1249,7 @@ impl Engine {
         let group = self.data.groups.get(g).ok_or("no such group")?;
         let msg = group.messages.get(m).ok_or("no such message")?;
         let event = msg.event.as_ref().ok_or("no such event")?;
-        if event.cancelled || !matches!(msg.status, Status::Sent | Status::Received) {
+        if !self.group_locally_joined(g) || !event_open(msg, now()) {
             return Err("this event keeps no reminder yet".into());
         }
         let at = event
@@ -4053,7 +4053,7 @@ impl Engine {
         list_no: u64,
     ) -> bool {
         let learned = now();
-        let own = self.me();
+        let own = self.identity_key();
         let mut changed = false;
         {
             let group = &mut self.data.groups[g];
@@ -4062,6 +4062,8 @@ impl Engine {
             }) {
                 msg.wipe();
                 msg.removed_by = Some(by);
+                group.reactions.retain(|(id, _, _)| *id != target.id);
+                group.prune_poll_outbox(own, learned);
                 changed = true;
             } else if !group.messages.iter().any(|msg| {
                 msg.id == Some(target.id) && msg.author.unwrap_or(own) == author && msg.deleted
@@ -4110,17 +4112,24 @@ impl Engine {
         let Some(hit) = hit else {
             return false;
         };
-        let own = self.me();
-        let group = &mut self.data.groups[g];
-        let Some(msg) = group
-            .messages
-            .iter_mut()
-            .find(|msg| msg.id == Some(id) && msg.author.unwrap_or(own) == author && !msg.deleted)
-        else {
-            return false;
+        let own = self.identity_key();
+        let removed = {
+            let group = &mut self.data.groups[g];
+            let Some(msg) = group.messages.iter_mut().find(|msg| {
+                msg.id == Some(id) && msg.author.unwrap_or(own) == author && !msg.deleted
+            }) else {
+                return false;
+            };
+            let was_event = msg.event.is_some();
+            msg.wipe();
+            msg.removed_by = Some(hit.by);
+            group.reactions.retain(|(x, _, _)| *x != id);
+            group.prune_poll_outbox(own, now());
+            was_event
         };
-        msg.wipe();
-        msg.removed_by = Some(hit.by);
+        if removed {
+            self.sync_event_reminders(g, id);
+        }
         true
     }
 
@@ -5939,6 +5948,72 @@ mod tests {
             e.data.groups[g].mute_of(&member).unwrap().until,
             Some(base + proto::MUTE_DAY),
             "on one key and time a mute still beats an unmute"
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// ADR-066: a verified removal wipes the event, its answers, reactions,
+    /// queued writes and local reminder together.
+    #[tokio::test]
+    async fn event_removal_wipes_everything_that_belongs_to_it() {
+        let (mut e, dir) = offline_engine("event-removal");
+        let g = e.create_group("ops").unwrap();
+        let author = [7; 32];
+        let id = 77;
+        let start = now() + 3600;
+        e.data.groups[g].messages.push(Msg {
+            text: "Picnic".into(),
+            status: Status::Received,
+            file: None,
+            poll: None,
+            event: Some(EventData::new(start, Some(1800), None, None)),
+            author: Some(author),
+            id: Some(id),
+            ..Default::default()
+        });
+        e.data.groups[g].messages[0]
+            .event
+            .as_mut()
+            .unwrap()
+            .rsvps
+            .push(Rsvp {
+                member: [8; 32],
+                device: [8; 32],
+                seq: 1,
+                answer: proto::RSVP_GOING,
+            });
+        e.data.groups[g].set_reaction(id, author, Some(0));
+        e.data.groups[g].outbox.push(Body::Rsvp {
+            target: Ref { id, theirs: true },
+            author,
+            answer: proto::RSVP_GOING,
+            seq: 1,
+        });
+        e.data.groups[g].outbox.push(Body::EventChange {
+            id,
+            seq: 1,
+            change: EventUpdate::Cancel,
+        });
+        e.data.groups[g].later.push(crate::data::Later {
+            at: start - 900,
+            remind: true,
+            of: Some(id),
+            author: Some(author),
+            event_offset: Some(900),
+            ..Default::default()
+        });
+
+        assert!(e.apply_mod_delete(g, [9; 32], Ref { id, theirs: true }, author, 1));
+        let group = &e.data.groups[g];
+        assert!(group.messages[0].event.is_none());
+        assert!(group.messages[0].removed_by.is_some());
+        assert!(group.reactions.is_empty());
+        assert!(group.later.is_empty());
+        assert!(
+            !group
+                .outbox
+                .iter()
+                .any(|body| matches!(body, Body::Rsvp { .. } | Body::EventChange { .. }))
         );
         let _ = std::fs::remove_dir_all(dir);
     }

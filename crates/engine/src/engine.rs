@@ -5722,6 +5722,17 @@ mod tests {
             "old answers stay; ignored ones do not return"
         );
 
+        // A withdrawal keeps its sequence, so an older or ignored answer cannot return.
+        e.group_body(g, voter, rsvp_for(1, author, 4, proto::RSVP_WITHDRAW));
+        e.group_body(g, voter, rsvp_for(1, author, 3, proto::RSVP_GOING));
+        let view = e.group_event(g, 0).unwrap();
+        assert_eq!(view.cant_go.len(), 0);
+        assert_eq!(view.going.len(), 0);
+        // A key outside the roster and an answer to an unknown event do nothing.
+        e.group_body(g, [10; 32], rsvp_for(1, author, 1, proto::RSVP_GOING));
+        e.group_body(g, third, rsvp_for(99, author, 1, proto::RSVP_GOING));
+        assert_eq!(e.group_event(g, 0).unwrap().going.len(), 0);
+
         // Equal ids from two authors name different events.
         e.group_body(g, voter, event(1, start, None));
         assert_eq!(e.data.groups[g].messages.len(), 2);

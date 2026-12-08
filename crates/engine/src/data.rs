@@ -3567,6 +3567,59 @@ mod tests {
     }
 
     #[test]
+    fn event_registers_use_sequence_then_device_and_keep_withdrawals() {
+        let mut event = Event::new(1, None, None, None);
+        let low = Rsvp {
+            member: [7; 32],
+            device: [1; 32],
+            seq: 1,
+            answer: proto::RSVP_GOING,
+        };
+        let high = Rsvp {
+            device: [2; 32],
+            ..low.clone()
+        };
+        assert_eq!(event.set_rsvp(low.clone()), Ok(true));
+        assert_eq!(event.set_rsvp(high), Ok(true));
+        assert_eq!(event.rsvps[0].device, [2; 32]);
+        assert_eq!(event.set_rsvp(low), Ok(false));
+
+        let withdraw = Rsvp {
+            member: [7; 32],
+            device: [1; 32],
+            seq: 2,
+            answer: proto::RSVP_WITHDRAW,
+        };
+        assert_eq!(event.set_rsvp(withdraw), Ok(true));
+        let stale = Rsvp {
+            member: [7; 32],
+            device: [9; 32],
+            seq: 1,
+            answer: proto::RSVP_GOING,
+        };
+        assert_eq!(event.set_rsvp(stale), Ok(false));
+        assert_eq!(event.rsvps[0].answer, proto::RSVP_WITHDRAW);
+
+        assert!(event.apply_change(
+            [2; 32],
+            1,
+            &proto::EventUpdate::Time {
+                starts_at: 10,
+                duration: None,
+            },
+        ));
+        assert!(!event.apply_change(
+            [1; 32],
+            1,
+            &proto::EventUpdate::Time {
+                starts_at: 20,
+                duration: None,
+            },
+        ));
+        assert_eq!(event.starts_at, 10);
+    }
+
+    #[test]
     fn a_contact_changes_only_its_own_messages() {
         let mut c = Contact::default();
         for (mine, id) in [(true, 1), (false, 2)] {
