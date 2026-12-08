@@ -67,6 +67,22 @@ async fn main() -> anyhow::Result<()> {
         }
     }
 
+    // Security audit 2026-12-08, S4: umask covers new files, not a folder
+    // the operator chose; say so if others can read where the database lives.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let path = std::path::Path::new(&db);
+        let dir = match path.parent() {
+            Some(p) if !p.as_os_str().is_empty() => p,
+            _ => std::path::Path::new("."),
+        };
+        for p in [dir, path] {
+            if std::fs::metadata(p).is_ok_and(|m| m.permissions().mode() & 0o077 != 0) {
+                tracing::warn!("others can read {}; chmod go-rwx it", p.display());
+            }
+        }
+    }
     let listener = tokio::net::TcpListener::bind(&listen).await?;
     let onion = match &onion_listen {
         Some(addr) => Some(tokio::net::TcpListener::bind(addr).await?),

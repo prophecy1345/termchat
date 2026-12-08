@@ -597,7 +597,12 @@ fn queue(list: &mut Vec<data::Later>, l: data::Later) {
 /// history cleared) goes; one that came due is marked rung. When the
 /// latest of those was due, if any.
 fn ring_due(list: &mut Vec<data::Later>, messages: &[Msg], t: u64) -> Option<u64> {
-    list.retain(|l| l.of.is_none_or(|_| find_reminded(messages, l).is_some()));
+    // A message whose timer ran out rings nothing (audit 2026-12-08, finding 3).
+    list.retain(|l| {
+        l.of.is_none_or(|_| {
+            find_reminded(messages, l).is_some_and(|m| m.expires_at.is_none_or(|e| t < e))
+        })
+    });
     let mut rang = None;
     for l in list.iter_mut().filter(|l| l.remind && !l.rung && l.at <= t) {
         l.rung = true;
@@ -716,9 +721,11 @@ pub fn restore(state: &Path, backup: &Path, password: &[u8]) -> Result<Unlocked,
         Err(e) => Err(e.to_string()),
         Ok((core, key, app)) => {
             let data = Data::from_json(&app).map_err(|e| e.to_string())?;
-            data::write_atomic(state, &bytes).map_err(|e| e.to_string())?;
             // ADR-003: the copy brought onto this device is erased with it.
+            // Registered first: a failure here must leave the state as it was
+            // (audit 2026-12-08, finding 1).
             data::remember_backup(state, backup, &bytes).map_err(|e| e.to_string())?;
+            data::write_atomic(state, &bytes).map_err(|e| e.to_string())?;
             Engine::open(core, key, data, state.to_owned()).map(Unlocked::Open)
         }
     }
@@ -2216,7 +2223,8 @@ impl Engine {
                     self.finish_wipe("");
                 }
             }
-            ServerFrame::Reported => self.note("reported to the relay operator, and blocked"),
+            // Audit 2026-12-08, finding 6: the relay answers so even when its log is full.
+            ServerFrame::Reported => self.note("blocked; the report went to the relay, which does not confirm the operator keeps it"),
             ServerFrame::PushSet => {}
             // ADR-027: groups are taken in in a later stage.
             ServerFrame::GroupCreated { .. }
@@ -3118,6 +3126,8 @@ impl Engine {
         self.retire_old_queues();
         self.hurry_open_links();
         self.create_refused();
+        // Audit 2026-12-08, finding 3: what ran out goes before reminders ring.
+        self.expire();
         self.send_due();
         if self.reclaim.is_some_and(|at| Instant::now() >= at) {
             self.reclaim = None;
@@ -3135,7 +3145,6 @@ impl Engine {
                 }
             }
         }
-        self.expire();
         self.receipts_due();
         self.rotate_aged_fallbacks();
         self.send_chunks();
@@ -4868,6 +4877,26 @@ mod tests {
                 unknown
             ]
         );
+    }
+
+    /// Audit 2026-12-08, finding 3: a reminder of a message whose timer ran
+    /// out goes without ringing, whatever order the timers run in.
+    #[test]
+    fn an_expired_message_rings_no_reminder() {
+        let mut m = Msg::default();
+        m.id = Some(5);
+        m.expires_at = Some(100);
+        let later = data::Later {
+            at: 90,
+            remind: true,
+            of: Some(5),
+            ..Default::default()
+        };
+        let mut list = vec![later.clone()];
+        assert_eq!(ring_due(&mut list, std::slice::from_ref(&m), 120), None);
+        assert!(list.is_empty());
+        let mut list = vec![later];
+        assert_eq!(ring_due(&mut list, &[m], 95), Some(90));
     }
 
     /// ADR-030 amendment 1, section 5: the first reason that fits, by time.

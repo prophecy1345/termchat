@@ -15,16 +15,38 @@ import app.termchat.engine.EventView
 import java.time.Instant
 import java.time.LocalDateTime
 import java.time.ZoneId
+import java.time.ZoneOffset
 import java.time.format.DateTimeFormatter
+import java.time.format.ResolverStyle
 
 private val eventFormat: DateTimeFormatter = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm")
 
 internal fun eventTimeText(ts: ULong): String =
     Instant.ofEpochSecond(ts.toLong()).atZone(ZoneId.systemDefault()).format(eventFormat)
 
+/** Strict: 2027-02-30 is refused, not moved to the 28th (audit 2026-12-08, finding 2). */
+private val eventInput: DateTimeFormatter =
+    DateTimeFormatter.ofPattern("uuuu-MM-dd HH:mm").withResolverStyle(ResolverStyle.STRICT)
+
+/** As the engine reads it: local time, or with UTC or an offset such as +02:00 after it. */
 internal fun parseEventTime(text: String): Result<ULong> = runCatching {
-    val at = LocalDateTime.parse(text.trim(), eventFormat).atZone(ZoneId.systemDefault()).toEpochSecond()
-    if (at < 0) error("use YYYY-MM-DD HH:MM") else at.toULong()
+    val bad = "use YYYY-MM-DD HH:MM"
+    val parts = text.trim().split(Regex("\\s+"))
+    if (parts.size !in 2..3) error(bad)
+    val local = runCatching { LocalDateTime.parse("${parts[0]} ${parts[1]}", eventInput) }.getOrElse { error(bad) }
+    val at = if (parts.size == 3) {
+        val offset = if (parts[2] == "UTC") ZoneOffset.UTC else runCatching { ZoneOffset.of(parts[2]) }.getOrElse { error("write the offset as +02:00") }
+        local.toEpochSecond(offset)
+    } else {
+        // A time the clocks skip is refused; one they pass twice needs the offset.
+        val valid = ZoneId.systemDefault().rules.getValidOffsets(local)
+        when (valid.size) {
+            0 -> error("that time does not exist here: the clocks skip it")
+            1 -> local.toEpochSecond(valid[0])
+            else -> error("that time happens twice here: add the offset, as in 02:30 +02:00")
+        }
+    }
+    if (at < 0) error(bad) else at.toULong()
 }
 
 @Composable

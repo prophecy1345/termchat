@@ -152,56 +152,68 @@ pub fn show_event_time(ts: u64) -> String {
     format!("{y:04}-{m:02}-{d:02} {hh:02}:{mm:02}{suffix}")
 }
 
-/// Parses `YYYY-MM-DD HH:MM` as local time and returns Unix UTC seconds.
-/// The offset is evaluated at the entered moment, with one refinement pass
-/// for daylight-saving boundaries. Without platform offset information the
-/// input is read as UTC, matching the displayed fallback.
+/// Parses `YYYY-MM-DD HH:MM` as local time, or with `UTC` or an offset such
+/// as `+02:00` after it, and returns Unix UTC seconds. A local time the clocks
+/// skip is refused, and one they pass twice needs the offset (audit
+/// 2026-12-08, finding 2). Without platform offset information the input is
+/// read as UTC, matching the displayed fallback.
 pub fn parse_event_time(text: &str) -> Result<u64, String> {
+    parse_with(text, utc_offset_at)
+}
+
+fn parse_with(text: &str, offset_at: impl Fn(u64) -> Option<i32>) -> Result<u64, String> {
     let bad = || "use YYYY-MM-DD HH:MM".to_string();
-    let (date, time) = text.trim().split_once(' ').ok_or_else(bad)?;
+    let mut parts = text.split_whitespace();
+    let (date, time) = (parts.next().ok_or_else(bad)?, parts.next().ok_or_else(bad)?);
+    let given = match parts.next() {
+        None => None,
+        Some("UTC") => Some(0),
+        Some(o) => Some(parse_offset(o).ok_or_else(|| "write the offset as +02:00".to_string())?),
+    };
+    if parts.next().is_some() {
+        return Err(bad());
+    }
+    let number = |p: Option<&str>| p.and_then(|p| p.parse::<u32>().ok()).ok_or_else(bad);
     let mut dp = date.split('-');
     let y = dp
         .next()
-        .ok_or_else(bad)?
-        .parse::<i64>()
-        .map_err(|_| bad())?;
-    let mo = dp
-        .next()
-        .ok_or_else(bad)?
-        .parse::<u32>()
-        .map_err(|_| bad())?;
-    let da = dp
-        .next()
-        .ok_or_else(bad)?
-        .parse::<u32>()
-        .map_err(|_| bad())?;
-    if dp.next().is_some() {
-        return Err(bad());
-    }
+        .and_then(|p| p.parse::<i64>().ok())
+        .ok_or_else(bad)?;
+    let (mo, da) = (number(dp.next())?, number(dp.next())?);
     let mut tp = time.split(':');
-    let hh = tp
-        .next()
-        .ok_or_else(bad)?
-        .parse::<u32>()
-        .map_err(|_| bad())?;
-    let mm = tp
-        .next()
-        .ok_or_else(bad)?
-        .parse::<u32>()
-        .map_err(|_| bad())?;
-    if tp.next().is_some() || hh > 23 || mm > 59 {
+    let (hh, mm) = (number(tp.next())?, number(tp.next())?);
+    if dp.next().is_some() || tp.next().is_some() || hh > 23 || mm > 59 {
         return Err(bad());
     }
     let days = days_from_civil(y, mo, da).ok_or_else(bad)?;
-    let naive = (days * 86_400 + i64::from(hh) * 3600 + i64::from(mm) * 60).max(0) as u64;
-    let first = utc_offset_at(naive).unwrap_or(0);
-    let guess = naive as i64 - i64::from(first) * 60;
-    let second = utc_offset_at(guess.max(0) as u64).unwrap_or(first);
-    let ts = naive as i64 - i64::from(second) * 60;
-    if ts < 0 {
-        return Err(bad());
-    }
-    Ok(ts as u64)
+    let naive = days * 86_400 + i64::from(hh) * 3600 + i64::from(mm) * 60;
+    let at = |offset: i32| naive - i64::from(offset) * 60;
+    let ts = match given {
+        Some(offset) => at(offset),
+        None => {
+            // The offsets a day either side: a local time is valid under
+            // each that holds at the moment it gives.
+            let near = |d: i64| offset_at((naive + d).max(0) as u64).unwrap_or(0);
+            let mut valid: Vec<i64> = [near(-86_400), near(86_400)]
+                .into_iter()
+                .map(at)
+                .filter(|ts| {
+                    offset_at((*ts).max(0) as u64).unwrap_or(0) == (naive - ts) as i32 / 60
+                })
+                .collect();
+            valid.dedup();
+            match valid[..] {
+                [ts] => ts,
+                [] => return Err("that time does not exist here: the clocks skip it".into()),
+                _ => {
+                    return Err(
+                        "that time happens twice here: add the offset, as in 02:30 +02:00".into(),
+                    );
+                }
+            }
+        }
+    };
+    u64::try_from(ts).map_err(|_| bad())
 }
 
 #[cfg(test)]
@@ -215,6 +227,38 @@ mod tests {
             assert_eq!(civil_from_days(days), Some((m, d)));
         }
         assert_eq!(days_from_civil(2023, 2, 29), None);
+    }
+
+    /// Audit 2026-12-08, finding 2: Europe/Belgrade, spring 2027-03-28 at
+    /// 01:00 UTC (+60 to +120) and autumn 2027-10-31 at 01:00 UTC (+120 to +60).
+    #[test]
+    fn clock_changes_are_refused_or_asked() {
+        let spring = 1_806_195_600; // 2027-03-28 01:00 UTC
+        let autumn = 1_824_944_400; // 2027-10-31 01:00 UTC
+        let belgrade = |ts: u64| {
+            Some(if (spring..autumn).contains(&ts) {
+                120
+            } else {
+                60
+            })
+        };
+        let parse = |t| parse_with(t, belgrade);
+        assert!(
+            parse("2027-03-28 02:30")
+                .unwrap_err()
+                .contains("does not exist")
+        );
+        assert_eq!(parse("2027-03-28 03:30"), Ok(spring + 30 * 60));
+        assert_eq!(parse("2027-03-28 01:30"), Ok(spring - 30 * 60));
+        assert!(parse("2027-10-31 02:30").unwrap_err().contains("twice"));
+        assert_eq!(parse("2027-10-31 02:30 +02:00"), Ok(autumn - 30 * 60));
+        assert_eq!(parse("2027-10-31 02:30 +0100"), Ok(autumn + 30 * 60));
+        assert_eq!(parse("2027-10-31 03:30"), Ok(autumn + 90 * 60));
+        assert_eq!(parse("2027-07-01 12:00 UTC"), Ok(1_814_443_200));
+        assert!(parse("2027-02-30 12:00").is_err());
+        assert!(parse("2027-07-01 12:00 soon").is_err());
+        // No platform offsets: read as UTC.
+        assert_eq!(parse_with("2027-07-01 12:00", |_| None), Ok(1_814_443_200));
     }
 
     #[test]

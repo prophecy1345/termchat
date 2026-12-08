@@ -137,7 +137,11 @@ that shows when someone was active, for as long as Prometheus keeps it.
   The admin gets every reader's token from the relay before handing it on,
   so the admin could read (as ciphertext) and delete what waits for a
   member. A reader past its quota or its rate limit loses group messages;
-  as in a chat, the gap shows as "messages missing" (ADR-030).
+  as in a chat, the gap shows as "messages missing" (ADR-030). "Sent" in a
+  group means the relay stored the message for at least one reader, not
+  that every member got it. Answers, votes and event changes from two
+  devices of one member with the same number keep one of the two: the
+  other is lost without a word until the next change.
 - **Group events** (ADR-066). Titles, places, times, answers and the
   author's time changes are end-to-end encrypted group content, visible to
   every member and to anyone who later reads these devices. Only the author

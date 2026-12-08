@@ -666,8 +666,20 @@ impl Engine {
         let record = seal_record(&self.key, &aad(id, index), data)
             .map_err(|e| io::Error::other(e.to_string()))?;
         let path = self.spool_path(spool);
+        // Security audit 2026-12-08, S9: never written through a symlink. The
+        // first part makes the file anew (O_EXCL does not follow one); later
+        // ones refuse a symlink put there since.
         let mut file = match index {
-            0 => data::create_private(&path, false)?,
+            0 => {
+                match std::fs::remove_file(&path) {
+                    Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
+                    _ => {}
+                }
+                data::create_private(&path, true)?
+            }
+            _ if std::fs::symlink_metadata(&path)?.file_type().is_symlink() => {
+                return Err(io::Error::other("the spool file is a symlink"));
+            }
             _ => std::fs::OpenOptions::new().write(true).open(&path)?,
         };
         let at = (usize::from(index) * RECORD) as u64;
@@ -830,5 +842,41 @@ mod tests {
         assert!(!stale(&doc(true, 10, true, true), late - 1));
         assert!(!stale(&doc(true, 33, true, false), late));
         assert!(!stale(&doc(false, 33, true, true), late));
+    }
+}
+
+#[cfg(all(test, unix))]
+mod symlink_tests {
+    use super::*;
+
+    /// Security audit 2026-12-08, S9: a symlink in the spool is never written through.
+    #[tokio::test]
+    async fn spool_parts_never_write_through_a_symlink() {
+        let dir = std::env::temp_dir().join(format!("termchat-spool-link-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let setup = crate::Setup {
+            relay_url: "ws://127.0.0.1:9/",
+            onion_url: None,
+            tor: false,
+            nickname: "me",
+            password: "correct horse battery staple violin",
+        };
+        let e = Engine::setup(&dir.join("state"), &setup).unwrap();
+        let victim = dir.join("victim");
+        std::fs::write(&victim, b"keep").unwrap();
+        let spool = e.spool_path("s1");
+        std::fs::create_dir_all(spool.parent().unwrap()).unwrap();
+        std::os::unix::fs::symlink(&victim, &spool).unwrap();
+        assert!(e.write_part("s1", 1, 1, b"data").is_err());
+        assert_eq!(std::fs::read(&victim).unwrap(), b"keep");
+        e.write_part("s1", 1, 0, b"data").unwrap();
+        assert_eq!(std::fs::read(&victim).unwrap(), b"keep");
+        assert!(
+            !std::fs::symlink_metadata(&spool)
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

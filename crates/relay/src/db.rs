@@ -379,6 +379,20 @@ impl Db {
         self.queue_bytes
     }
 
+    /// One transaction around several writes (a group's fan-out).
+    pub fn begin(&self) -> Result<()> {
+        self.conn.execute_batch("BEGIN")
+    }
+
+    pub fn commit(&self) -> Result<()> {
+        self.conn.execute_batch("COMMIT")
+    }
+
+    /// Undoes an open transaction; nothing to undo is fine.
+    pub fn rollback(&self) {
+        let _ = self.conn.execute_batch("ROLLBACK");
+    }
+
     pub fn enqueue(&mut self, queue: &QueueId, envelope: &Envelope, now: i64) -> Result<u64> {
         let size = envelope.body.len();
         let id = self.last_id + 1;

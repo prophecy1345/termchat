@@ -915,14 +915,32 @@ fn handle(
             // Accepted if any reader's queue took it; refused by all, the
             // sender hears why and its link tries again (ADR-020). No reader
             // at all: nowhere to keep it, refused for good (audit G5).
-            let (mut stored, mut refused) = (false, None);
-            for reader in db(relay.db.readers(&group))? {
-                match put(relay, limits, reader, envelope.clone(), now)? {
-                    None => stored = true,
-                    Some(code) => refused = Some(code),
+            // Audit 2026-12-08, finding 7: one transaction for every reader,
+            // each still within its own quota; deliveries after the commit.
+            let readers = db(relay.db.readers(&group))?;
+            let (mut stored, mut refused) = (Vec::new(), None);
+            db(relay.db.begin())?;
+            for reader in readers {
+                match admit(relay, limits, reader, &envelope, now) {
+                    Ok(Ok(relay_id)) => stored.push((reader, relay_id)),
+                    Ok(Err(code)) => refused = Some(code),
+                    // shortcut: the in-memory byte counts keep a rolled-back
+                    // write until restart; only on a database error.
+                    Err(e) => {
+                        relay.db.rollback();
+                        return Err(e);
+                    }
                 }
             }
-            match (stored, refused) {
+            if let Err(e) = db(relay.db.commit()) {
+                relay.db.rollback();
+                return Err(e);
+            }
+            let any = !stored.is_empty();
+            for (reader, relay_id) in stored {
+                notify(relay, reader, relay_id, envelope.clone(), now)?;
+            }
+            match (any, refused) {
                 (true, _) => reply(vec![ServerFrame::Accepted { client_id }]),
                 (false, Some(code)) => reply(vec![error(Some(client_id), code)]),
                 (false, None) => unknown_send(relay, mine, origin, client_id),
@@ -1121,6 +1139,21 @@ fn put(
     envelope: Envelope,
     now: Instant,
 ) -> Result<Option<ErrorCode>, ErrorCode> {
+    match admit(relay, limits, to, &envelope, now)? {
+        Ok(relay_id) => notify(relay, to, relay_id, envelope, now).map(|()| None),
+        Err(code) => Ok(Some(code)),
+    }
+}
+
+/// Stores `envelope` in queue `to` if its quotas allow: the id it got, or
+/// why not. Delivery is `notify`'s, once the write is committed.
+fn admit(
+    relay: &mut Relay,
+    limits: &Limits,
+    to: QueueId,
+    envelope: &Envelope,
+    now: Instant,
+) -> Result<Result<u64, ErrorCode>, ErrorCode> {
     let invite = db(relay.db.is_invite(&to))?;
     let q = relay
         .mem
@@ -1136,7 +1169,7 @@ fn put(
         false => q.sends.take(limits.sends_per_queue, now),
     };
     if !paced {
-        return Ok(Some(ErrorCode::RateLimited));
+        return Ok(Err(ErrorCode::RateLimited));
     }
     let size = envelope.body.len() as u64;
     let (count, bytes, born) = db(relay.db.queue_stats(&to))?;
@@ -1155,14 +1188,25 @@ fn put(
         || over
         || crowded
     {
-        return Ok(Some(ErrorCode::QueueFull));
+        return Ok(Err(ErrorCode::QueueFull));
     }
-    let relay_id = db(relay.db.enqueue(&to, &envelope, unix))?;
+    let relay_id = db(relay.db.enqueue(&to, envelope, unix))?;
     if young {
         relay.db.count_young(size);
     }
     relay.stats.envelopes += 1;
     relay.stats.envelope_bytes += size;
+    Ok(Ok(relay_id))
+}
+
+/// Hands stored envelope `relay_id` to the reader of `to`, or wakes it.
+fn notify(
+    relay: &mut Relay,
+    to: QueueId,
+    relay_id: u64,
+    envelope: Envelope,
+    now: Instant,
+) -> Result<(), ErrorCode> {
     let deliver = ServerFrame::Deliver {
         recv_id: to,
         relay_id,
@@ -1188,7 +1232,7 @@ fn put(
         q.pushed = Some(now);
         tokio::spawn(push::wake(url));
     }
-    Ok(None)
+    Ok(())
 }
 
 /// ADR-060: a `Send` to a queue that does not exist; the connection goes

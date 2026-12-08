@@ -1045,16 +1045,6 @@ impl Engine {
         let msg = group.messages.get(m)?;
         let event = msg.event.as_ref()?;
         let own = self.identity_key();
-        let answer = |member, device, seq, answer| {
-            let name = group
-                .display_name_of(&member)
-                .unwrap_or_else(|| "someone".into());
-            (
-                answer,
-                EventAnswer { name, key: member },
-                (member, device, seq),
-            )
-        };
         let mut going = Vec::new();
         let mut maybe = Vec::new();
         let mut cant_go = Vec::new();
@@ -1063,7 +1053,12 @@ impl Engine {
             if r.member == own {
                 own_answer = r.answer;
             }
-            let (_, row, _) = answer(r.member, r.device, r.seq, r.answer);
+            let row = EventAnswer {
+                name: group
+                    .display_name_of(&r.member)
+                    .unwrap_or_else(|| "someone".into()),
+                key: r.member,
+            };
             match r.answer {
                 proto::RSVP_GOING => going.push(row),
                 proto::RSVP_MAYBE => maybe.push(row),
@@ -1184,7 +1179,8 @@ impl Engine {
                 change,
             },
         )?;
-        self.sync_event_reminders(g, target.id);
+        let author = self.data.groups[g].messages[m].author;
+        self.sync_event_reminders(g, target.id, author);
         self.persist();
         Ok(())
     }
@@ -1212,13 +1208,15 @@ impl Engine {
 
     /// Recomputes active event reminders after a time write, removes them after
     /// cancellation or deletion, and never lets one outlive its event row.
-    fn sync_event_reminders(&mut self, g: usize, id: u64) {
+    /// `author`: `None` for our own event. ADR-062: another author's event may
+    /// carry the same id (audit 2026-12-08, finding 4).
+    fn sync_event_reminders(&mut self, g: usize, id: u64, author: Option<Ed25519Key>) {
         let group = &mut self.data.groups[g];
         prune_event_reminders(group, now());
         let Some(msg) = group
             .messages
             .iter()
-            .find(|m| m.id == Some(id) && m.event.is_some())
+            .find(|m| m.id == Some(id) && m.author == author && m.event.is_some())
         else {
             return;
         };
@@ -1680,6 +1678,8 @@ impl Engine {
             }
         }
         self.data.groups[g].prune_poll_outbox(own, now());
+        // Audit 2026-12-08, finding 3: its reminders go in the same save.
+        prune_event_reminders(&mut self.data.groups[g], now());
         self.persist();
         self.flush_group(g);
         Ok(())
@@ -2920,6 +2920,7 @@ impl Engine {
                 }
                 let mut applied = false;
                 let mut notify = false;
+                let mut author = None;
                 {
                     let group = &mut self.data.groups[g];
                     if let Some(row) = group.event_row(sender, id, own, now())
@@ -2927,10 +2928,11 @@ impl Engine {
                     {
                         applied = event.apply_change(device, seq, &change);
                         notify = applied && !mine && !muted(group.muted_until);
+                        author = group.messages[row].author;
                     }
                 }
                 if applied {
-                    self.sync_event_reminders(g, id);
+                    self.sync_event_reminders(g, id, author);
                     if notify {
                         let gid = self.data.groups[g].id;
                         self.happened.push(Happened::GroupAlert { group: gid });
@@ -3037,6 +3039,7 @@ impl Engine {
             }
             Body::Delete { id } => {
                 let mut event_deleted = false;
+                let mut author = None;
                 if let Some(m) = self.data.groups[g].messages.iter_mut().find(|m| {
                     m.id == Some(id)
                         && !m.deleted
@@ -3044,12 +3047,13 @@ impl Engine {
                             || (mine && m.mine && (m.poll.is_some() || m.event.is_some())))
                 }) {
                     event_deleted = m.event.is_some();
+                    author = m.author;
                     m.wipe();
                     self.data.groups[g].reactions.retain(|(x, _, _)| *x != id);
                     self.data.groups[g].prune_poll_outbox(own, now());
                 }
                 if event_deleted {
-                    self.sync_event_reminders(g, id);
+                    self.sync_event_reminders(g, id, author);
                 }
             }
             Body::React { target, reaction } => {
@@ -4191,7 +4195,8 @@ impl Engine {
                     list_no,
                 },
             );
-            self.sync_event_reminders(g, target.id);
+            let author = (author != own).then_some(author);
+            self.sync_event_reminders(g, target.id, author);
         }
         changed
     }
@@ -4224,7 +4229,7 @@ impl Engine {
             was_event
         };
         if removed {
-            self.sync_event_reminders(g, id);
+            self.sync_event_reminders(g, id, (author != own).then_some(author));
         }
         true
     }
@@ -6283,6 +6288,46 @@ mod tests {
                 .iter()
                 .any(|body| matches!(body, Body::Rsvp { .. } | Body::EventChange { .. }))
         );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Audit 2026-12-08, finding 4: two authors' events with one id; moving
+    /// ours moves our reminder, not by the first row with that id.
+    #[tokio::test]
+    async fn a_moved_event_moves_its_own_reminder_when_ids_collide() {
+        let (mut e, dir) = offline_engine("event-same-id");
+        let g = e.create_group("ops").unwrap();
+        let (id, start) = (77, now() + 7200);
+        let event = |author, mine| {
+            let mut m = Msg::default();
+            m.text = "Picnic".into();
+            m.status = Status::Received;
+            m.event = Some(EventData::new(start, None, None, None));
+            m.author = author;
+            m.mine = mine;
+            m.id = Some(id);
+            m
+        };
+        e.data.groups[g].messages.push(event(Some([7; 32]), false));
+        e.data.groups[g].messages.push(event(None, true));
+        e.data.groups[g].later.push(crate::data::Later {
+            at: start - 900,
+            remind: true,
+            of: Some(id),
+            author_mine: true,
+            event_offset: Some(900),
+            ..Default::default()
+        });
+        let moved = start + 3600;
+        if let Some(ev) = e.data.groups[g].messages[1].event.as_mut() {
+            ev.starts_at = moved;
+        }
+        e.sync_event_reminders(g, id, None);
+        assert_eq!(e.data.groups[g].later[0].at, moved - 900);
+        // Deleting it takes the reminder in the same save (finding 3).
+        e.data.groups[g].messages[1].status = Status::Sent;
+        e.delete_group_message(g, 1).unwrap();
+        assert!(e.data.groups[g].later.is_empty());
         let _ = std::fs::remove_dir_all(dir);
     }
 

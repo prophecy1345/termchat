@@ -274,6 +274,21 @@ async fn a_wrong_restore_password_writes_nothing() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+/// Audit 2026-12-08, finding 1: when the list of backups cannot be written,
+/// restore fails before the state is replaced.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_failed_backup_list_keeps_the_state() {
+    let (mut e, dir) = world("restore-list").await;
+    let (state, backup) = (state(&dir, "new"), dir.join("backup"));
+    e[ALICE].backup(&backup, PASSWORD, None).unwrap();
+    std::fs::write(&state, b"previous state").unwrap();
+    // A folder where the list goes: writing it fails.
+    std::fs::create_dir_all(state.with_file_name("backups").join("x")).unwrap();
+    assert!(termchat_engine::engine::restore(&state, &backup, PASSWORD.as_bytes()).is_err());
+    assert_eq!(std::fs::read(&state).unwrap(), b"previous state");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// ADR-003, amendment 2: a backup written with its own duress password still
 /// restores with its main password.
 #[tokio::test(flavor = "multi_thread")]
