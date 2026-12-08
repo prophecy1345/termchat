@@ -179,5 +179,6 @@ To delete only some messages on this device, pick them: in the terminal **Shift+
 
 ## Warnings in a chat
 
-- **"⚠ N message(s) missing so far"**: something sent to you did not arrive, lost or dropped by the relay. It goes away if the message turns up later.
+- **"⚠ N message(s) missing so far"**: something sent to you did not arrive, lost or dropped by the relay. It goes away if the message turns up later. After the colon it says why, when that is known: the relay lost this chat's queue, you were offline longer than the relay keeps messages (14 days), or the reason is unknown.
+- **"⚠ N message(s) could not be read, probably a newer format"**: they arrived whole, but your version cannot show them. Update termchat.app.
 - **"⚠ they restarted the conversation"**: your contact restored a backup or reinstalled. Messages sent around then may be lost; nothing else to do.
