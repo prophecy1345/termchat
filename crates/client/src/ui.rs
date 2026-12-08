@@ -2425,21 +2425,24 @@ fn popup_pane(
                 lines.push(Line::styled("reminder set", Style::new().fg(t.accent)));
             }
             let mut buttons = vec![
-                ("Going", false, key(KeyCode::Char('1'))),
-                ("Maybe", false, key(KeyCode::Char('2'))),
-                ("Can't go", false, key(KeyCode::Char('3'))),
-                ("At start", false, key(KeyCode::Char('5'))),
-                ("15 min before", false, key(KeyCode::Char('6'))),
-                ("1 hour before", false, key(KeyCode::Char('7'))),
+                ("1 Going", false, key(KeyCode::Char('1'))),
+                ("2 Maybe", false, key(KeyCode::Char('2'))),
+                ("3 Can't go", false, key(KeyCode::Char('3'))),
+                ("5 at start", false, key(KeyCode::Char('5'))),
+                ("6 15 min before", false, key(KeyCode::Char('6'))),
+                ("7 1 hour before", false, key(KeyCode::Char('7'))),
             ];
+            if event.cancelled {
+                buttons.clear();
+            }
             if msg.mine {
-                buttons.insert(0, ("Change time", true, key(KeyCode::Char('t'))));
+                buttons.insert(0, ("t change time", true, key(KeyCode::Char('t'))));
                 if !event.cancelled {
-                    buttons.insert(1, ("Cancel event", true, key(KeyCode::Char('c'))));
+                    buttons.insert(1, ("c cancel event", true, key(KeyCode::Char('c'))));
                 }
             }
-            buttons.push(("Close", false, esc));
-            window(f, t, h, "event", lines, &buttons, 64, false);
+            buttons.push(("esc close", false, esc));
+            window(f, t, h, "event", lines, &buttons, 72, false);
         }
         Popup::Poll {
             target,
