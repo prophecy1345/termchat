@@ -783,6 +783,16 @@ pub enum Body {
         seq: u64,
         change: EventUpdate,
     },
+    /// ADR-067: a member's own nickname and icon in one group. Inside Megolm
+    /// it is the write itself, and `device` must be the sender; one to one it
+    /// is only the catch-up copy of the winning write, byte for byte.
+    GroupProfile {
+        group: GroupId,
+        seq: u64,
+        device: Ed25519Key,
+        nickname: Option<String>,
+        icon: Option<u8>,
+    },
     /// A kind this version does not know, from a newer client (ADR-025): its
     /// `seq` counts, nothing is shown. Never on the wire; keep it last, and
     /// put new kinds above it.
@@ -793,8 +803,13 @@ pub enum Body {
 /// Readers of a group queue, the admin included (ADR-027).
 pub const MAX_GROUP_MEMBERS: usize = 32;
 
+/// ADR-067: icons a group profile may name, indexes into the client's own
+/// drawings. `proto` cannot see the engine's `contact_icons::ALL`; the engine
+/// tests that the two counts agree. The order of the drawings is wire-stable.
+pub const GROUP_ICON_COUNT: u8 = 15;
+
 /// Kinds of `Body` on the wire: every variant but `Unknown`.
-const KNOWN_KINDS: u32 = 53;
+const KNOWN_KINDS: u32 = 54;
 
 /// What `Understands` says this version reads: 1 = ADR-025, 2 = groups
 /// (ADR-027), 3 = devices (ADR-028), 4 = devices that prove themselves and
@@ -802,8 +817,11 @@ const KNOWN_KINDS: u32 = 53;
 /// group admins (ADR-042), 7 = documents on request (ADR-043), 8 =
 /// introductions (ADR-045), 9 = notes to self (ADR-046), 10 = polls (ADR-057),
 /// 11 = pinned messages (ADR-064), 12 = group moderators (ADR-042,
-/// amendment 5), 13 = group events (ADR-066).
-pub const UNDERSTANDS: u16 = EVENTS_LEVEL;
+/// amendment 5), 13 = group events (ADR-066), 14 = group profiles (ADR-067).
+pub const UNDERSTANDS: u16 = GROUP_PROFILE_LEVEL;
+
+/// The level from which a member takes group profile writes (ADR-067).
+pub const GROUP_PROFILE_LEVEL: u16 = 14;
 
 /// The level from which a member takes group events (ADR-066).
 pub const EVENTS_LEVEL: u16 = 13;
@@ -1499,9 +1517,14 @@ fn check_body(body: &Body) -> Result<(), Error> {
         },
         // One level: a copy of a copy is no message anyone sent.
         // ADR-042: the admin token goes to the admin's primary device alone.
+        // ADR-067: a profile write is never chat content in a copy; its only
+        // one-to-one use is the bare catch-up copy.
         Body::Copy { body, .. }
             if matches!(**body, Body::Copy { .. })
-                || matches!(**body, Body::ModDelete { .. } | Body::ModMute { .. })
+                || matches!(
+                    **body,
+                    Body::ModDelete { .. } | Body::ModMute { .. } | Body::GroupProfile { .. }
+                )
                 || direct_only(body) =>
         {
             Err(Error::Malformed)
@@ -1526,6 +1549,15 @@ fn check_body(body: &Body) -> Result<(), Error> {
         Body::GroupModerators { group, list } if list.group == *group => list.check(),
         Body::GroupModerators { .. } => Err(Error::Malformed),
         Body::ModMute { at, until, .. } => check_mute_time(*at, *until),
+        Body::GroupProfile { nickname, icon, .. } => {
+            if let Some(nickname) = nickname {
+                check_nickname(nickname)?;
+            }
+            if icon.is_some_and(|i| i >= GROUP_ICON_COUNT) {
+                return Err(Error::Malformed);
+            }
+            Ok(())
+        }
         Body::GroupKey { key, .. } if key.0.len() > MAX_GROUP_KEY_BYTES => Err(Error::TooLarge),
         Body::LinkedContact { contact } => {
             check_nickname(&contact.nickname)?;
@@ -1854,8 +1886,17 @@ mod tests {
             change: EventUpdate::Cancel,
         }))
         .unwrap();
-        assert_eq!(u32::from(raw[head.len()]), KNOWN_KINDS - 1);
         assert_eq!(raw[head.len()], 52);
+        let raw = postcard::to_allocvec(&with(Body::GroupProfile {
+            group: [2; 16],
+            seq: 1,
+            device: [3; 32],
+            nickname: None,
+            icon: None,
+        }))
+        .unwrap();
+        assert_eq!(u32::from(raw[head.len()]), KNOWN_KINDS - 1);
+        assert_eq!(raw[head.len()], 53);
     }
 
     #[test]
@@ -2165,6 +2206,131 @@ mod tests {
         }
         assert_eq!(check_rsvp(RSVP_CANT_GO), Ok(()));
         assert_eq!(check_event_duration(Some(MAX_EVENT_DURATION_SECS)), Ok(()));
+    }
+
+    #[test]
+    fn group_profiles_round_trip_in_groups_and_one_to_one() {
+        for body in [
+            Body::GroupProfile {
+                group: [2; 16],
+                seq: 1,
+                device: [3; 32],
+                nickname: Some("Alice".into()),
+                icon: Some(14),
+            },
+            Body::GroupProfile {
+                group: [2; 16],
+                seq: u64::MAX,
+                device: [3; 32],
+                nickname: None,
+                icon: None,
+            },
+            Body::GroupProfile {
+                group: [2; 16],
+                seq: 2,
+                device: [3; 32],
+                nickname: Some("é".repeat(16)),
+                icon: Some(0),
+            },
+        ] {
+            let inner = with(body.clone());
+            assert_eq!(Inner::from_padded(&inner.to_padded().unwrap()), Ok(inner));
+            let group = GroupInner {
+                sender: [1; 32],
+                group: [2; 16],
+                body: body.clone(),
+            };
+            assert_eq!(
+                GroupInner::from_padded(&group.to_padded().unwrap()),
+                Ok(group)
+            );
+            // ADR-067: never chat content in a copy, never a note.
+            let copy = with(Body::Copy {
+                contact: [2; 32],
+                body: Box::new(body.clone()),
+            });
+            assert_eq!(
+                Inner::from_padded(&pad(postcard::to_allocvec(&copy).unwrap())),
+                Err(Error::Malformed)
+            );
+            let note = with(Body::Note {
+                body: Box::new(body),
+            });
+            assert_eq!(
+                Inner::from_padded(&pad(postcard::to_allocvec(&note).unwrap())),
+                Err(Error::Malformed)
+            );
+        }
+    }
+
+    #[test]
+    fn a_group_profile_fits_the_small_direct_bucket() {
+        let full = with(Body::GroupProfile {
+            group: [2; 16],
+            seq: u64::MAX,
+            device: [3; 32],
+            nickname: Some("é".repeat(MAX_NICKNAME_BYTES / 2)),
+            icon: Some(14),
+        });
+        assert_eq!(full.to_padded().unwrap().len(), 512);
+    }
+
+    #[test]
+    fn malformed_group_profiles_are_rejected_by_the_wire_decoder() {
+        let profile = |nickname: Option<String>, icon| Body::GroupProfile {
+            group: [2; 16],
+            seq: 1,
+            device: [3; 32],
+            nickname,
+            icon,
+        };
+        for body in [
+            profile(Some(" ".into()), None),
+            profile(Some(String::new()), None),
+            profile(Some("a".repeat(MAX_NICKNAME_BYTES + 1)), None),
+            profile(Some("bad\n".into()), None),
+            profile(Some("bad\t".into()), None),
+            profile(None, Some(GROUP_ICON_COUNT)),
+            profile(None, Some(u8::MAX)),
+        ] {
+            let inner = with(body.clone());
+            let raw = postcard::to_allocvec(&inner).unwrap();
+            assert!(matches!(
+                Inner::from_padded(&pad(raw)),
+                Err(Error::Malformed | Error::TooLarge)
+            ));
+            let group = GroupInner {
+                sender: [1; 32],
+                group: [2; 16],
+                body,
+            };
+            assert!(matches!(
+                GroupInner::from_padded(&pad(postcard::to_allocvec(&group).unwrap())),
+                Err(Error::Malformed | Error::TooLarge)
+            ));
+        }
+        // Trailing bytes and a cut input stay malformed.
+        let good = with(profile(Some("Al".into()), Some(3)));
+        let raw = postcard::to_allocvec(&good).unwrap();
+        let mut trailed = raw.clone();
+        trailed.extend(b"x");
+        assert_eq!(Inner::from_padded(&pad(trailed)), Err(Error::Malformed));
+        assert!(matches!(
+            Inner::from_padded(&pad(raw[..raw.len() - 1].to_vec())),
+            Err(Error::Malformed)
+        ));
+        // A non-canonical overlong varint in `seq` is not accepted.
+        let mut noncanonical =
+            postcard::to_allocvec(&with(profile(Some("Al".into()), Some(3)))).unwrap();
+        // `seq` follows the kind varint and the group id: kind(1) + group(16).
+        let at = 32 + 32 + 1 + 1 + 16;
+        assert_eq!(noncanonical[at], 1);
+        noncanonical[at] = 0x81;
+        noncanonical.insert(at + 1, 0);
+        assert_eq!(
+            Inner::from_padded(&pad(noncanonical)),
+            Err(Error::Malformed)
+        );
     }
 
     #[test]

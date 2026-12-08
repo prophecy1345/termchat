@@ -2894,6 +2894,9 @@ impl Engine {
             | Body::Event { .. }
             | Body::Rsvp { .. }
             | Body::EventChange { .. } => return self.persist(),
+            // ADR-067: a profile write one to one is only the group catch-up
+            // copy; the engine layer routes it there.
+            Body::GroupProfile { .. } => return self.persist(),
             // ADR-042, amendment 5: these bodies only have meaning inside a group.
             Body::ModDelete { .. } | Body::ModMute { .. } => return self.persist(),
             // Pointing at messages waits for the request to be accepted.
