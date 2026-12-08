@@ -1,6 +1,6 @@
 # ADR-030: keys known by someone's word, and addresses from peers
 
-Status: **accepted** by the maintainer (2026-11-19), whole. Sections 2, 3, 5, 7 and finding 8 shipped in 0.16.1; sections 1, 4 and 6 in 0.17.0 (level 4). §7: a fair share once full, in 0.17.1. Русская версия: [030-keys-by-someones-word.ru.md](030-keys-by-someones-word.ru.md). Amendment 1 (why messages are missing) proposed 2026-12-08.
+Status: **accepted** by the maintainer (2026-11-19), whole. Sections 2, 3, 5, 7 and finding 8 shipped in 0.16.1; sections 1, 4 and 6 in 0.17.0 (level 4). §7: a fair share once full, in 0.17.1. Русская версия: [030-keys-by-someones-word.ru.md](030-keys-by-someones-word.ru.md). Amendment 1 (why messages are missing) accepted 2026-12-08.
 
 ## Context
 
@@ -64,7 +64,7 @@ Sections 5 (links never fail to start, the address check) and 3 need no wire cha
 - **Local rules only, no proof (sections 2 and 3 alone):** stops the attacks found, but a list could still name a key we have not met yet, and every new feature would need to remember the rule.
 - **A fingerprint over both keys:** every contact would have to verify again.
 
-## Amendment 1 (2026-12-08, proposed): why messages are missing
+## Amendment 1 (2026-12-08, accepted): why messages are missing
 
 Today a gap in `seq` (chats) or in Megolm indexes (groups, section 6) shows one line, "⚠ N message(s) missing so far", with no reason. This amendment says the reason when the device really knows it, and says "reason unknown" when it does not (rule 10). Nothing new goes on the wire, no level changes, and the cryptography does not change.
 
@@ -81,10 +81,10 @@ Today a gap in `seq` (chats) or in Megolm indexes (groups, section 6) shows one 
 
 1. **Groups skip unknown kinds as chats do.** `GroupInner::from_padded` gets the same unknown-kind path as `Inner`: after a valid head (`sender`, `group`) a kind at or past `KNOWN_KINDS` decodes as `Body::Unknown`. Sender and group are checked as for any group message, the index is marked as read, and the engine ignores the body. A newer ignorable kind is then no gap and shows nothing, as in chats.
 2. **Authentic but unreadable is counted apart.** When the plaintext is authentic but does not decode (finding 2, and a known group kind that fails), the core reads only the head. If the head is valid and names the right sender and recipient or group, the core accepts the `seq` or index and adds one to an `unreadable` counter in the same session state (`#[serde(default)]`). If the head is not valid either, nothing changes from today. The engine shows a separate line: "⚠ N message(s) could not be read, probably a newer format. Update termchat.app". The count comes only from messages that the sender's own session authenticated, so a relay cannot raise it.
-3. **Last fetch is kept.** Per relay, the engine keeps the time of the last successful subscribe to our queues (`synced_at`, local, plain). When a link comes up again more than 14 days after `synced_at`, the engine records that absence (`away: Option<(from, to)>`, the latest one only).
-4. **Queue loss is kept.** When the engine renews a queue after `UnknownQueue`, it records the time on that chat or group reader (`queue_lost_at`, the latest only).
+3. **Last contact is kept.** Per relay, the engine keeps the last time a link to it was up (`synced_at`, updated while connected and saved with the next save). When a link comes up again more than 14 days after `synced_at`, the engine records that absence (`away: Option<(from, to)>`, the latest one only).
+4. **Queue loss is kept.** When the engine renews a chat's queue after `UnknownQueue`, it records the time on that chat (`queue_lost_at`, the latest only). A group's lost reader already shows its own line (ADR-042, A1).
 5. **The reason is chosen when the line changes.** The missing line becomes "⚠ N message(s) missing so far: REASON", where REASON is the first that applies:
-   - "the relay lost this chat's queue" (or "this group's reader"), if `queue_lost_at` is after the last message read before the gap;
+   - "the relay lost this chat's queue" (chats only), if `queue_lost_at` is after the last message read before the gap;
    - "you were offline longer than the relay keeps messages (14 days)", if a recorded absence is after that message;
    - otherwise "reason unknown: the relay or the network may have lost them".
    It is the same text in the TUI, desktop and Android. There is no Update button: termchat.app is updated by brew, F-Droid, Play or a download, and the app does not know which.

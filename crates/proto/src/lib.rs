@@ -1240,6 +1240,13 @@ struct InnerHead {
     seq: u64,
 }
 
+/// The part of `GroupInner` before the body, as `InnerHead` is for `Inner`.
+#[derive(Deserialize)]
+struct GroupInnerHead {
+    sender: Ed25519Key,
+    group: GroupId,
+}
+
 /// Pads to the smallest bucket (ISO/IEC 7816-4: 0x80, then zeros).
 fn pad(mut buf: Vec<u8>, largest: usize) -> Result<Vec<u8>, Error> {
     let bucket = *BUCKETS
@@ -1296,6 +1303,13 @@ impl Inner {
         Ok(inner)
     }
 
+    /// ADR-030 amendment 1: sender, recipient and `seq` of a message this
+    /// version cannot read; `None` when not even the head is valid.
+    pub fn head(bytes: &[u8]) -> Option<(Ed25519Key, Ed25519Key, u64)> {
+        let (head, _) = postcard::take_from_bytes::<InnerHead>(unpad(bytes).ok()?).ok()?;
+        Some((head.sender, head.recipient, head.seq))
+    }
+
     /// A body of a kind newer than this version, after a valid head.
     fn unknown_kind(bytes: &[u8]) -> Option<Self> {
         let (head, rest) = postcard::take_from_bytes::<InnerHead>(bytes).ok()?;
@@ -1346,9 +1360,35 @@ impl GroupInner {
         if bytes.len() > SMALL_BUCKET {
             return Err(Error::Malformed);
         }
-        let inner: Self = decode_exact(unpad(bytes)?)?;
+        let bytes = unpad(bytes)?;
+        let inner: Self = match decode_exact(bytes) {
+            Ok(inner) => inner,
+            // ADR-030 amendment 1: a newer kind is skipped, as in a chat.
+            Err(e) => return Self::unknown_kind(bytes).ok_or(e),
+        };
         inner.check_body()?;
         Ok(inner)
+    }
+
+    /// A body of a kind newer than this version, after a valid head.
+    fn unknown_kind(bytes: &[u8]) -> Option<Self> {
+        let (head, rest) = postcard::take_from_bytes::<GroupInnerHead>(bytes).ok()?;
+        let (kind, _) = postcard::take_from_bytes::<u32>(rest).ok()?;
+        (kind >= KNOWN_KINDS).then_some(Self {
+            sender: head.sender,
+            group: head.group,
+            body: Body::Unknown,
+        })
+    }
+
+    /// ADR-030 amendment 1: who sent a message this version cannot read, and
+    /// in which group; `None` when not even the head is valid.
+    pub fn head(bytes: &[u8]) -> Option<(Ed25519Key, GroupId)> {
+        if bytes.len() > SMALL_BUCKET {
+            return None;
+        }
+        let (head, _) = postcard::take_from_bytes::<GroupInnerHead>(unpad(bytes).ok()?).ok()?;
+        Some((head.sender, head.group))
     }
 
     fn check_body(&self) -> Result<(), Error> {
@@ -2780,6 +2820,39 @@ mod tests {
             Inner::from_padded(&pad(vec![1; 40])),
             Err(Error::Malformed)
         ));
+    }
+
+    /// ADR-030 amendment 1: a group skips a newer kind as a chat does, and
+    /// the head of a broken body still names its sender.
+    #[test]
+    fn a_group_skips_a_newer_kind_and_heads_are_read() {
+        let mut raw = postcard::to_allocvec(&(&[1u8; 32], &[9u8; 16])).unwrap();
+        raw.extend(postcard::to_allocvec(&KNOWN_KINDS).unwrap());
+        raw.extend(b"newer");
+        let unknown = GroupInner::from_padded(&pad(raw)).unwrap();
+        assert_eq!(
+            unknown,
+            GroupInner {
+                sender: [1; 32],
+                group: [9; 16],
+                body: Body::Unknown
+            }
+        );
+        let mut broken = postcard::to_allocvec(&GroupInner {
+            sender: [1; 32],
+            group: [9; 16],
+            body: Body::Delete { id: 1 },
+        })
+        .unwrap();
+        broken.extend(b"trailing");
+        let broken = pad(broken);
+        assert!(GroupInner::from_padded(&broken).is_err());
+        assert_eq!(GroupInner::head(&broken), Some(([1; 32], [9; 16])));
+        assert_eq!(GroupInner::head(&pad(vec![1; 20])), None);
+        let mut chat = postcard::to_allocvec(&with(Body::Delete { id: 1 })).unwrap();
+        chat.extend(b"trailing");
+        assert_eq!(Inner::head(&pad(chat)), Some(([1; 32], [2; 32], 7)));
+        assert_eq!(Inner::head(&pad(vec![1; 40])), None);
     }
 
     #[test]

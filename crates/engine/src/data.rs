@@ -1,6 +1,6 @@
 //! App data stored inside the encrypted state file, and writing that file.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 /// A group's reactions by message id: (member, reaction) each.
 pub type Reactions = HashMap<u64, Vec<(Ed25519Key, u8)>>;
@@ -54,6 +54,13 @@ pub struct Addr {
 #[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Data {
+    /// ADR-030 amendment 1: per relay, when a link to it was last up.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub synced_at: BTreeMap<String, u64>,
+    /// ADR-030 amendment 1: the latest absence longer than a relay keeps
+    /// messages, as (from, to).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub away: Option<(u64, u64)>,
     /// ADR-045: introductions in flight, whatever our part in them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub intros: Vec<Intro>,
@@ -387,6 +394,9 @@ pub struct Group {
     pub left: bool,
     /// Group messages missing, as last shown (ADR-030, section 6).
     pub missed: u64,
+    /// ADR-030 amendment 1: unreadable group messages, as last shown.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub unreadable: u64,
     /// ADR-042: admin lists taken, oldest first, the last in force; none
     /// while the creator is the only admin.
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -1081,6 +1091,12 @@ pub struct Contact {
     /// Messages from them known to be missing, as last shown in the chat.
     #[serde(default)]
     pub missed: u64,
+    /// ADR-030 amendment 1: unreadable messages from them, as last shown.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub unreadable: u64,
+    /// ADR-030 amendment 1: when the relay last lost our queue for them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub queue_lost_at: Option<u64>,
     /// Our queue for them (ADR-023). `None`: not made yet, or deleted on block.
     #[serde(default)]
     pub mine: Option<Queue>,
@@ -1670,6 +1686,8 @@ impl Data {
             c.device_outbox.clear();
             // Which documents arrived and when (audit 2026-11-30e, finding 6).
             c.acks_due.clear();
+            c.unreadable = 0;
+            c.queue_lost_at = None;
         }
         for g in &mut self.groups {
             g.messages.clear();
@@ -1679,7 +1697,11 @@ impl Data {
             g.outbox.clear();
             g.modlog.clear();
             g.modlog_dropped = 0;
+            g.unreadable = 0;
         }
+        // ADR-030 amendment 1: facts about this device alone.
+        self.synced_at.clear();
+        self.away = None;
         if let Some(ai) = &mut self.ai {
             ai.key = None;
         }

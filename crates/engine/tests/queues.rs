@@ -398,3 +398,35 @@ async fn without_tor_links_come_up_at_once_after_unlock() {
     assert!(!alice.chat_connecting(&key));
     let _ = std::fs::remove_dir_all(d);
 }
+
+/// ADR-030 amendment 1: a link back up after longer than the relay keeps
+/// messages is remembered as an absence; a short one is not.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_long_absence_is_remembered() {
+    use termchat_engine::Event;
+    use termchat_engine::engine::Link;
+    let url = start_relay().await;
+    let (mut alice, mut bob, d) = meet(&url, "away").await;
+    let link = Link {
+        who: alice.data.contacts[0].key,
+        relay: url.clone(),
+    };
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    alice.data.synced_at.insert(url.clone(), now - 86_400);
+    alice.on_relay((link.clone(), Event::Connected));
+    assert_eq!(alice.data.away, None);
+    let old = now - 15 * 86_400;
+    alice.data.synced_at.insert(url.clone(), old);
+    alice.on_relay((link, Event::Connected));
+    assert!(
+        alice
+            .data
+            .away
+            .is_some_and(|(from, to)| from == old && to >= now)
+    );
+    pump(&mut alice, &mut bob, |_, _| true).await;
+    let _ = std::fs::remove_dir_all(d);
+}

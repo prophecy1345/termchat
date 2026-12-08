@@ -32,6 +32,9 @@ pub(crate) struct Group {
     made_at: u64,
     sent: u32,
     inbound: Vec<Inbound>,
+    /// ADR-030 amendment 1: messages that came, authentic, but this version
+    /// could not read.
+    unreadable: u64,
 }
 
 struct Inbound {
@@ -47,6 +50,7 @@ impl Group {
             made_at: now,
             sent: 0,
             inbound: Vec::new(),
+            unreadable: 0,
         }
     }
 
@@ -219,15 +223,33 @@ impl Groups {
                 continue;
             };
             let plain = Zeroizing::new(plain.plaintext);
-            let inner = GroupInner::from_padded(&plain)?;
+            // ADR-030 amendment 1: authentic but unreadable marks its index
+            // read, counts apart, and goes on as a body of unknown kind.
+            let (inner, unreadable) = match GroupInner::from_padded(&plain) {
+                Ok(inner) => (inner, false),
+                Err(e) => match GroupInner::head(&plain) {
+                    Some((sender, group)) => {
+                        let body = Body::Unknown;
+                        (
+                            GroupInner {
+                                sender,
+                                group,
+                                body,
+                            },
+                            true,
+                        )
+                    }
+                    None => return Err(e.into()),
+                },
+            };
             if inner.sender != s.member || inner.group != *group {
                 why = Error::SenderMismatch;
                 continue;
             }
-            found = Some((n, inner));
+            found = Some((n, inner, unreadable));
             break;
         }
-        let (n, inner) = found.ok_or(why)?;
+        let (n, inner, unreadable) = found.ok_or(why)?;
         let s = &mut g.inbound[n];
         let index = message.message_index();
         if (s.seen.len() >= SEEN_PER_SESSION
@@ -239,7 +261,15 @@ impl Groups {
         if s.seen.len() > SEEN_PER_SESSION {
             s.seen.pop_first();
         }
+        if unreadable {
+            g.unreadable += 1;
+        }
         Ok((inner.sender, inner.body))
+    }
+
+    /// ADR-030 amendment 1: authentic group messages this version could not read.
+    pub(crate) fn unreadable(&self, group: &GroupId) -> u64 {
+        self.0.get(group).map_or(0, |g| g.unreadable)
     }
 
     /// ADR-030, section 6: group messages we never got, over every member's
@@ -280,6 +310,7 @@ impl Groups {
                     .iter()
                     .map(|s| (s.member, s.session.pickle(), s.seen.clone()))
                     .collect(),
+                unreadable: g.unreadable,
             })
             .collect()
     }
@@ -303,6 +334,7 @@ impl Groups {
                         made_at: g.made_at,
                         sent: g.sent,
                         inbound,
+                        unreadable: g.unreadable,
                     };
                     (g.id, group)
                 })
@@ -318,4 +350,41 @@ pub(crate) struct GroupState {
     made_at: u64,
     sent: u32,
     inbound: Vec<(Ed25519Key, InboundGroupSessionPickle, BTreeSet<u32>)>,
+    #[serde(default)]
+    unreadable: u64,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// ADR-030 amendment 1: an authentic group message this version cannot
+    /// read marks its index read and counts apart; it is no gap.
+    #[test]
+    fn an_unreadable_group_message_is_no_gap() {
+        const G: GroupId = [7; 16];
+        let me = [1; 32];
+        let mut groups = Groups::default();
+        groups.start(G, me, 0).unwrap();
+        let first = groups.encrypt(G, me, Body::Delete { id: 1 }).unwrap();
+        groups.decrypt(&G, &first).unwrap();
+        let inner = GroupInner {
+            sender: me,
+            group: G,
+            body: Body::Delete { id: 2 },
+        };
+        let plain = crate::tests::break_after(inner.to_padded().unwrap());
+        let g = groups.0.get_mut(&G).unwrap();
+        let message = g.outbound.encrypt(&plain);
+        g.sent += 1;
+        let broken = GroupCiphertext {
+            session_id: g.outbound.session_id(),
+            message: message.to_bytes(),
+        }
+        .encode();
+        assert_eq!(groups.decrypt(&G, &broken).unwrap(), (me, Body::Unknown));
+        let next = groups.encrypt(G, me, Body::Delete { id: 3 }).unwrap();
+        groups.decrypt(&G, &next).unwrap();
+        assert_eq!((groups.missed(&G), groups.unreadable(&G)), (0, 1));
+    }
 }

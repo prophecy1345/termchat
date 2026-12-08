@@ -449,6 +449,8 @@ const RETIRE_TIMEOUT: Duration = Duration::from_secs(60);
 /// Incognito identities whose invite nobody used yet.
 const MAX_WAITING_PROFILES: usize = 5;
 const MISSING_SUFFIX: &str = " message(s) missing so far";
+const UNREADABLE_SUFFIX: &str = " message(s) could not be read";
+const UNREADABLE_TAIL: &str = ", probably a newer format. Update termchat.app";
 const MISSING_PROFILE: &str = "this contact's incognito identity is missing";
 
 /// Goodbyes sent and not yet accepted, then every queue deleted (ADR-009).
@@ -1966,6 +1968,18 @@ impl Engine {
             }
             Event::Connected => {
                 live.connected = true;
+                // ADR-030 amendment 1: down longer than the relay keeps messages.
+                let now = now();
+                let ttl = proto::QUEUE_TTL_DAYS * 86_400;
+                if let Some(&last) = self.data.synced_at.get(&link.relay)
+                    && now.saturating_sub(last) > ttl
+                {
+                    self.data.away = Some((last, now));
+                }
+                self.data.synced_at.insert(link.relay.clone(), now);
+                let Some(live) = self.links.get_mut(&link) else {
+                    return;
+                };
                 live.creating.clear();
                 if who == self.me() {
                     self.connected = true;
@@ -2259,6 +2273,8 @@ impl Engine {
             self.note("the relay lost your invite queue; invites given out before stop working");
         } else if let Some(i) = self.index(&who) {
             self.data.contacts[i].mine = None;
+            // ADR-030 amendment 1: what was in it is gone.
+            self.data.contacts[i].queue_lost_at = Some(now());
         }
         self.persist();
         self.ensure_queue(who);
@@ -2624,7 +2640,9 @@ impl Engine {
                 "⚠ they restarted the conversation (restored a backup?); messages may be lost",
             );
         }
-        show_missed(&mut self.data.contacts[i], got.missed);
+        let c = &mut self.data.contacts[i];
+        show_unreadable_in(&mut c.messages, &mut c.unreadable, got.unreadable);
+        show_missed(c, got.missed, self.data.away);
         let alert = |request| Happened::Alert {
             key: sender,
             request,
@@ -3074,6 +3092,23 @@ impl Engine {
     /// Timers: disappearing messages, the rotated-out fallback key, a wipe
     /// waiting for the relay. Call about once a second.
     pub fn tick(&mut self) {
+        // ADR-030 amendment 1: while a link is up, nothing waits on its relay
+        // long. Saved with whatever is saved next, and at least daily, so a
+        // quiet week online is not read as a week away after a restart.
+        let now = now();
+        let mut up = false;
+        for (link, _) in self.links.iter().filter(|(_, l)| l.connected) {
+            up = true;
+            match self.data.synced_at.get_mut(&link.relay) {
+                Some(at) => *at = now,
+                None => {
+                    self.data.synced_at.insert(link.relay.clone(), now);
+                }
+            }
+        }
+        if up && self.saved_at.elapsed() > Duration::from_secs(86_400) {
+            self.persist();
+        }
         // ADR-053: at most a save a second for what came in, however often
         // the caller ticks (audit 2026-11-30d, finding 6).
         if self.saved_at.elapsed() >= Duration::from_secs(1) {
@@ -4684,26 +4719,67 @@ impl Engine {
 
 /// One notice per chat, redrawn only when the count changes: the tracker reports
 /// the same gap with every later message, and a file is many messages.
-fn show_missed(c: &mut Contact, missed: u64) {
-    show_missed_in(&mut c.messages, &mut c.missed, missed);
+/// ADR-030 amendment 1: the line for chat `c`, with the likeliest reason.
+fn show_missed(c: &mut Contact, missed: u64, away: Option<(u64, u64)>) {
+    let reason = missing_reason(last_heard(&c.messages), c.queue_lost_at, away, true);
+    show_missed_in(&mut c.messages, &mut c.missed, missed, reason);
+}
+
+/// When the newest message from them before this second came: the gap lies
+/// between it and now.
+pub(crate) fn last_heard(messages: &[Msg]) -> u64 {
+    let now = now();
+    messages
+        .iter()
+        .filter(|m| !m.mine && m.status != Status::System && m.at < now)
+        .map(|m| m.at)
+        .max()
+        .unwrap_or(0)
+}
+
+/// ADR-030 amendment 1, section 5: the first reason that fits, by time only.
+pub(crate) fn missing_reason(
+    heard: u64,
+    lost: Option<u64>,
+    away: Option<(u64, u64)>,
+    chat: bool,
+) -> &'static str {
+    match () {
+        _ if chat && lost.is_some_and(|at| at > heard) => "the relay lost this chat's queue",
+        _ if away.is_some_and(|(_, to)| to > heard) => {
+            "you were offline longer than the relay keeps messages (14 days)"
+        }
+        _ => "reason unknown: the relay or the network may have lost them",
+    }
 }
 
 /// The same for a group (ADR-030, section 6) or a chat.
-pub(crate) fn show_missed_in(messages: &mut Vec<Msg>, shown: &mut u64, missed: u64) {
-    if missed == *shown {
+pub(crate) fn show_missed_in(messages: &mut Vec<Msg>, shown: &mut u64, missed: u64, why: &str) {
+    show_count(messages, shown, missed, MISSING_SUFFIX, &format!(": {why}"));
+}
+
+/// ADR-030 amendment 1: authentic messages this version could not read.
+pub(crate) fn show_unreadable_in(messages: &mut Vec<Msg>, shown: &mut u64, n: u64) {
+    show_count(messages, shown, n, UNREADABLE_SUFFIX, UNREADABLE_TAIL);
+}
+
+/// One system line "⚠ N{marker}{tail}", replaced when `n` changes.
+fn show_count(messages: &mut Vec<Msg>, shown: &mut u64, n: u64, marker: &str, tail: &str) {
+    if n == *shown {
         return;
     }
-    *shown = missed;
-    messages.retain(|m| !(m.status == Status::System && m.text.ends_with(MISSING_SUFFIX)));
-    if missed > 0 {
+    *shown = n;
+    // Lines from before amendment 1 end with the marker; later ones go on.
+    messages.retain(|m| !(m.status == Status::System && m.text.contains(marker)));
+    if n > 0 {
         // The number comes from the peer's `seq`; do not let it look alarming on purpose.
-        let n = match missed {
-            0..=9999 => missed.to_string(),
+        let n = match n {
+            0..=9999 => n.to_string(),
             _ => "over 9999".to_string(),
         };
         messages.push(Msg {
             mine: false,
-            text: format!("⚠ {n}{MISSING_SUFFIX}"),
+            text: format!("⚠ {n}{marker}{tail}"),
             at: now(),
             expires_at: None,
             status: Status::System,
@@ -4767,15 +4843,55 @@ mod tests {
         let mut c = Contact::default();
         let notices =
             |c: &Contact| -> Vec<String> { c.messages.iter().map(|m| m.text.clone()).collect() };
-        show_missed(&mut c, 1);
+        let unknown = "⚠ 1 message(s) missing so far: reason unknown: the relay or the network may have lost them";
+        show_missed(&mut c, 1, None);
         for _ in 0..10 {
-            show_missed(&mut c, 1);
+            show_missed(&mut c, 1, None);
         }
-        assert_eq!(notices(&c), ["⚠ 1 message(s) missing so far"]);
-        show_missed(&mut c, 2);
-        assert_eq!(notices(&c), ["⚠ 2 message(s) missing so far"]);
-        show_missed(&mut c, 0);
+        assert_eq!(notices(&c), [unknown]);
+        show_missed(&mut c, 2, None);
+        assert_eq!(notices(&c)[0], unknown.replace("⚠ 1", "⚠ 2"));
+        show_missed(&mut c, 0, None);
         assert!(c.messages.is_empty());
+        // A line from before amendment 1 is replaced too.
+        let mut old = Msg::default();
+        old.text = "⚠ 3 message(s) missing so far".into();
+        old.status = Status::System;
+        c.messages.push(old);
+        c.missed = 3;
+        show_unreadable_in(&mut c.messages, &mut c.unreadable, 2);
+        show_missed(&mut c, 1, None);
+        assert_eq!(
+            notices(&c),
+            [
+                "⚠ 2 message(s) could not be read, probably a newer format. Update termchat.app",
+                unknown
+            ]
+        );
+    }
+
+    /// ADR-030 amendment 1, section 5: the first reason that fits, by time.
+    #[test]
+    fn the_missing_reason_goes_by_what_happened_since_last_heard() {
+        let unknown = "reason unknown: the relay or the network may have lost them";
+        let lost = "the relay lost this chat's queue";
+        let away = "you were offline longer than the relay keeps messages (14 days)";
+        assert_eq!(missing_reason(100, None, None, true), unknown);
+        assert_eq!(missing_reason(100, Some(50), Some((10, 90)), true), unknown);
+        assert_eq!(missing_reason(100, Some(150), Some((10, 200)), true), lost);
+        assert_eq!(missing_reason(100, Some(150), Some((10, 200)), false), away);
+        assert_eq!(missing_reason(100, None, Some((10, 200)), true), away);
+        let msg = |at, mine| {
+            let mut m = Msg::default();
+            m.at = at;
+            m.mine = mine;
+            m
+        };
+        let mut m = msg(5, false);
+        let (mine, now) = (msg(9, true), msg(now(), false));
+        assert_eq!(last_heard(&[m.clone(), mine, now]), 5);
+        m.status = Status::System;
+        assert_eq!(last_heard(&[m]), 0);
     }
 
     /// Audit 2026-11-25, finding 3: a document is found by its id after an

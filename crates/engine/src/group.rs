@@ -4821,8 +4821,15 @@ impl Engine {
             return;
         };
         let missed = self.core().group_missed(&group.id);
+        let unreadable = self.core().group_unreadable(&group.id);
+        let away = self.data.away;
         let group = &mut self.data.groups[g];
-        crate::engine::show_missed_in(&mut group.messages, &mut group.missed, missed);
+        let n = &mut group.unreadable;
+        crate::engine::show_unreadable_in(&mut group.messages, n, unreadable);
+        // A lost reader says so in its own line (ADR-042, A1).
+        let heard = crate::engine::last_heard(&group.messages);
+        let why = crate::engine::missing_reason(heard, None, away, false);
+        crate::engine::show_missed_in(&mut group.messages, &mut group.missed, missed, why);
     }
 
     fn group_system(&mut self, g: usize, text: String) {

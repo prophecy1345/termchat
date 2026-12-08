@@ -234,7 +234,7 @@ Later kinds follow in this order, each specified in its ADR: `Message`,
 the device kinds of section 9 (ADR-028); `Copy` (ADR-030); and
 `Heartbeat { sent_at: u64 }` (ADR-031), which travels only directly between
 primary devices, never inside a group or a `Copy`, and never shows in a chat.
-A kind a client does not know is counted in `seq` and skipped.
+A kind a client does not know is counted in `seq` and skipped. Since ADR-030 amendment 1 a group skips it the same way, and a message that decrypts and names the right sender but does not decode is counted apart as unreadable, not as missing.
 
 Limits: `text` up to 16000 bytes, `nickname` up to 64 bytes, `note` up to 256
 bytes.

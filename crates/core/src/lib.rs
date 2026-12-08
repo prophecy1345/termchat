@@ -99,6 +99,9 @@ pub struct Received {
     pub body: Body,
     /// Messages known to be missing in this session (dropped or not yet arrived).
     pub missed: u64,
+    /// ADR-030 amendment 1: messages of this session that came, authentic,
+    /// but this version could not read.
+    pub unreadable: u64,
     /// This message started a new session (first contact or the peer reset its state).
     pub new_session: bool,
     /// The sender is a contact request not accepted yet: the app keeps such
@@ -369,9 +372,29 @@ impl Client {
                     }
                     continue;
                 };
-                let inner = open_inner(&plain, &sender, &me)?;
+                // ADR-030 amendment 1: authentic but unreadable counts its
+                // `seq`, apart, and goes on as a body of unknown kind.
+                let (inner, unreadable) = match open_inner(&plain, &sender, &me) {
+                    Ok(inner) => (inner, false),
+                    Err(e) => match proto::Inner::head(&plain) {
+                        Some((from, to, seq)) if from == sender && to == me => (
+                            proto::Inner {
+                                sender,
+                                recipient: me,
+                                seq,
+                                body: Body::Unknown,
+                            },
+                            true,
+                        ),
+                        _ => return Err(e),
+                    },
+                };
                 s.received.accept(inner.seq)?;
+                if unreadable {
+                    s.received.unreadable += 1;
+                }
                 let missed = s.received.missed();
+                let unreadable = s.received.unreadable;
                 remember_nickname(c, &inner.body);
                 // The session the peer uses becomes our active one.
                 let s = c.sessions.remove(i);
@@ -380,6 +403,7 @@ impl Client {
                     sender,
                     body: inner.body,
                     missed,
+                    unreadable,
                     new_session: false,
                     request: c.is_request,
                 });
@@ -479,6 +503,7 @@ impl Client {
             sender,
             body: inner.body,
             missed,
+            unreadable: 0,
             new_session: true,
             request,
         })
@@ -729,6 +754,11 @@ impl Client {
         self.groups.missed(group)
     }
 
+    /// ADR-030 amendment 1: authentic group messages this version could not read.
+    pub fn group_unreadable(&self, group: &proto::GroupId) -> u64 {
+        self.groups.unreadable(group)
+    }
+
     /// A group member, known by the keys the admin signed for (ADR-027), or
     /// a device of a contact or of our own, known by its owner's signed device
     /// list (ADR-028): not by an invite; kept apart from contacts by the app.
@@ -936,6 +966,9 @@ struct SeqTracker {
     missing: BTreeSet<u64>,
     /// Missing numbers that no longer fit in `missing`.
     lost: u64,
+    /// ADR-030 amendment 1: numbers that came but could not be read.
+    #[serde(default)]
+    unreadable: u64,
 }
 
 impl SeqTracker {
@@ -1141,6 +1174,63 @@ fn verify_message(signer: &Ed25519Key, msg: &[u8], sig: &Signature) -> Result<()
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Valid padded bytes broken after the content, where the 0x80 marker
+    /// was: the head reads, the whole does not (ADR-030 amendment 1).
+    pub(crate) fn break_after(mut padded: Vec<u8>) -> Vec<u8> {
+        let len = padded.iter().rposition(|b| *b != 0).unwrap();
+        padded[len] = 1;
+        padded[len + 1] = 0x80;
+        padded
+    }
+
+    #[test]
+    fn an_authentic_unreadable_message_counts_apart_from_missing() {
+        let mut alice = Client::default();
+        let mut bob = Client::default();
+        let otk = bob.prekeys(0, true).one_time.remove(0);
+        alice.add_contact(&bob.identity()).unwrap();
+        bob.add_contact(&alice.identity()).unwrap();
+        let (a, b) = (alice.ed25519(), bob.ed25519());
+        alice.start_session(&b, &otk).unwrap();
+        let first = alice.encrypt(&b, Body::Delete { id: 1 }).unwrap();
+        assert_eq!(bob.decrypt(Some(&a), &first).unwrap().unreadable, 0);
+        let mut raw = |sender, seq| {
+            let inner = Inner {
+                sender,
+                recipient: b,
+                seq,
+                body: Body::Delete { id: 2 },
+            };
+            let plain = break_after(inner.to_padded().unwrap());
+            let s = alice
+                .contacts
+                .get_mut(&b)
+                .unwrap()
+                .sessions
+                .last_mut()
+                .unwrap();
+            s.sent = seq;
+            let (t, body) = s.session.encrypt(&plain).unwrap().to_parts();
+            Envelope {
+                version: proto::VERSION,
+                olm_type: t as u8,
+                body,
+            }
+        };
+        let broken = raw(a, 2);
+        let got = bob.decrypt(Some(&a), &broken).unwrap();
+        assert_eq!(
+            (got.body, got.missed, got.unreadable),
+            (Body::Unknown, 0, 1)
+        );
+        // A head naming someone else is refused as before, and counts nowhere.
+        let forged = raw([9; 32], 3);
+        assert!(bob.decrypt(Some(&a), &forged).is_err());
+        let next = alice.encrypt(&b, Body::Delete { id: 4 }).unwrap();
+        let got = bob.decrypt(Some(&a), &next).unwrap();
+        assert_eq!((got.missed, got.unreadable), (1, 1));
+    }
 
     #[test]
     fn wiped_json_equals_serde_json_across_many_growths() {
