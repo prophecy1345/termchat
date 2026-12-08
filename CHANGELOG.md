@@ -3,6 +3,15 @@
 Shown inside termchat.app: Ctrl+P, n in the terminal, Settings → What's new in
 the desktop app.
 
+## 0.63.1
+
+- Groups: a muted member can still delete their own messages while an edit,
+  reaction or vote waits for the timeout to end, and what waited goes out as
+  soon as they are unmuted. A removal or mute that arrives before the admin
+  list naming its moderator now waits for that list instead of being lost.
+- Android: the Mute durations stand in a column, so the dialog fits a
+  narrow phone.
+
 ## 0.63.0
 
 - Groups: the main admin can make ordinary members moderators. Moderators

@@ -1,0 +1,1 @@
+Groups: a muted member can still delete their own messages, actions sent before a moderator's role arrives are no longer lost, and the Mute dialog fits a narrow phone.
