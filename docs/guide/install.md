@@ -70,10 +70,12 @@ A window shows more to the rest of the computer than a terminal does: screenshot
 
 Android 8.0 or newer; no Google services needed.
 
+[Get it on Google Play](https://play.google.com/store/apps/details?id=app.termchat), or install the APK yourself:
+
 1. Download `termchat-<version>-android-arm64.apk` from the [releases](https://github.com/prophecy1345/termchat/releases).
 2. Open it. Android asks once to allow installs from your browser.
 
-The app shows a note in the chat list when a newer version is out. An F-Droid build is on its way, with the same signature.
+Google Play updates the app by itself. The APK shows a note in the chat list when a newer version is out. An F-Droid build is on its way, with the same signature.
 
 ## By hand
 

@@ -1,6 +1,6 @@
 ---
 import "../styles/site.css";
-import { REDDIT, REPO, SPONSOR, commands, texts, type Lang } from "../i18n";
+import { PLAY, REDDIT, REPO, SPONSOR, commands, texts, type Lang } from "../i18n";
 import Cmd from "./Cmd.astro";
 import Head from "./Head.astro";
 import Footer from "./Footer.astro";
@@ -209,7 +209,7 @@ const ld = {
           </div>
           <div class="panel" data-for="os-android">
             <p>{t.install.android}</p>
-            <p><a class="button" href={`${REPO}/releases/latest`}>{t.install.releases}</a></p>
+            <p><a class="button primary" href={PLAY}>Google Play</a> <a class="button" href={`${REPO}/releases/latest`}>{t.install.releases}</a></p>
           </div>
           <div class="panel" data-for="os-manual">
             <p>{t.install.manual}</p>

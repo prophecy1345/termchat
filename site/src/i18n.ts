@@ -4,6 +4,7 @@
 export const REPO = "https://github.com/prophecy1345/termchat";
 export const SPONSOR = "https://github.com/sponsors/prophecy1345";
 export const REDDIT = "https://www.reddit.com/r/termchat_app/";
+export const PLAY = "https://play.google.com/store/apps/details?id=app.termchat";
 const RAW = "https://raw.githubusercontent.com/prophecy1345/termchat/main";
 
 export const commands = {
@@ -151,7 +152,7 @@ const en = {
     sh: "Or with one command",
     ps: "In PowerShell",
     zip: "Or download the .zip, open it and double-click termchat.exe.",
-    android: "Download termchat-…-android-arm64.apk from the releases page and open it; Android asks once to allow installs from your browser. No Google services needed. For messages while the app is closed, install ntfy and turn on wake-ups in the app's settings.",
+    android: "Install it from Google Play, or download termchat-…-android-arm64.apk from the releases page and open it; Android asks once to allow installs from your browser. Both carry the same signature. No Google services needed. For messages while the app is closed, install ntfy and turn on wake-ups in the app's settings.",
     manual: "Download the archive for your system from the releases page, check it against SHA256SUMS and run termchat.",
     then: "Then type termchat. The setup screen is already filled in with the public relay.",
     verify: "Verify a release",
@@ -315,7 +316,7 @@ const ru: typeof en = {
     sh: "Или одной командой",
     ps: "В PowerShell",
     zip: "Или скачайте .zip, откройте его и дважды щёлкните termchat.exe.",
-    android: "Скачайте termchat-…-android-arm64.apk со страницы релизов и откройте его; Android один раз спросит разрешение ставить приложения из браузера. Сервисы Google не нужны. Чтобы сообщения приходили при закрытом приложении, поставьте ntfy и включите пробуждения в настройках.",
+    android: "Установите его из Google Play или скачайте termchat-…-android-arm64.apk со страницы релизов и откройте его; Android один раз спросит разрешение ставить приложения из браузера. Подпись у обоих одна. Сервисы Google не нужны. Чтобы сообщения приходили при закрытом приложении, поставьте ntfy и включите пробуждения в настройках.",
     manual: "Скачайте архив для своей системы на странице релизов, сверьте его с SHA256SUMS и запустите termchat.",
     then: "Потом наберите termchat. Экран настройки уже заполнен адресом публичного relay.",
     verify: "Как проверить релиз",

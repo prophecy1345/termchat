@@ -70,10 +70,12 @@ $env:TERMCHAT_GUI = 1; irm https://raw.githubusercontent.com/prophecy1345/termch
 
 Android 8.0 или новее; сервисы Google не нужны.
 
+[Установите из Google Play](https://play.google.com/store/apps/details?id=app.termchat) или поставьте APK сами:
+
 1. Скачайте `termchat-<версия>-android-arm64.apk` со страницы [релизов](https://github.com/prophecy1345/termchat/releases).
 2. Откройте его. Android один раз попросит разрешить установку из браузера.
 
-Когда выходит новая версия, приложение показывает отметку в списке чатов. Сборка для F-Droid на подходе, с той же подписью.
+Google Play обновляет приложение сам. Установленный APK показывает отметку в списке чатов, когда выходит новая версия. Сборка для F-Droid на подходе, с той же подписью.
 
 ## Вручную
 

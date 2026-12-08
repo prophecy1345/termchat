@@ -1,6 +1,6 @@
 ---
 // The same footer on every page, links grouped by what they are for.
-import { REDDIT, REPO, SPONSOR, texts, type Lang } from "../i18n";
+import { PLAY, REDDIT, REPO, SPONSOR, texts, type Lang } from "../i18n";
 
 interface Props {
   lang: Lang;
@@ -20,6 +20,7 @@ const groups: [string, [string, string][]][] = [
   [g.app, [
     [url(`${p}/manifesto/`), t.footer.manifesto],
     [url(`${p}/#install`), g.install],
+    [PLAY, "Google Play"],
     [url(`${p}/changelog/`), t.footer.changelog],
     [url(`${p}/blog/`), t.nav.blog],
     [url("/rss.xml"), "RSS"],

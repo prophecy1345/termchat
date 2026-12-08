@@ -7,7 +7,7 @@ description: "Приложение termchat.app для Android без серви
 
 English version: [android.md](android.md).
 
-Приложению нужен Android 8.0 или новее и не нужны сервисы Google. [Установите](install.ru.md) APK со страницы релизов; сборка для F-Droid на подходе, с той же подписью.
+Приложению нужен Android 8.0 или новее и не нужны сервисы Google. [Установите](install.ru.md) его из Google Play или APK со страницы релизов; сборка для F-Droid на подходе, с той же подписью.
 
 ## Экраны
 
