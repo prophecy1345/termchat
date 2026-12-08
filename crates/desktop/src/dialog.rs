@@ -161,6 +161,12 @@ pub enum Dialog {
     },
     /// The open group's members.
     Members,
+    /// ADR-067: our own nickname and icon in the open group.
+    GroupProfile {
+        nickname: String,
+        icon: Option<u8>,
+        error: String,
+    },
     /// ADR-065: the open group's local moderation log.
     ModLog,
     /// Contacts the admin can invite to the open group; why the last failed.
@@ -1138,8 +1144,7 @@ impl Chat {
                     return false;
                 };
                 let name = self.engine.data.groups[g]
-                    .name_of(who)
-                    .map(termchat_engine::clean)
+                    .display_name_of(who)
                     .unwrap_or_default();
                 ui.set_width(560.0);
                 ui.heading("Mute a member");
@@ -1247,6 +1252,60 @@ impl Chat {
                 }
                 stay
             }
+            Dialog::GroupProfile {
+                nickname,
+                icon,
+                error,
+            } => {
+                let Some(g) = self.open_group() else {
+                    return false;
+                };
+                ui.set_width(560.0);
+                ui.heading("Your group profile");
+                ui.add_space(6.0);
+                ui.label(
+                    "Your name and icon in this group only, for everyone in it. An empty nickname is your roster nickname; the letter is no icon.",
+                );
+                ui.add_space(8.0);
+                ui.label("Nickname");
+                ui.add(
+                    egui::TextEdit::singleline(nickname)
+                        .char_limit(64)
+                        .font(egui::TextStyle::Monospace),
+                );
+                ui.add_space(8.0);
+                ui.label("Icon");
+                let mut picked = None;
+                ui.horizontal_wrapped(|ui| {
+                    if ui.selectable_label(icon.is_none(), "Letter").clicked() {
+                        picked = Some(None);
+                    }
+                    for (n, drawing) in termchat_engine::contact_icons::ALL.iter().enumerate() {
+                        if icon_tile(ui, p, *drawing, *icon == Some(n as u8)).clicked() {
+                            picked = Some(Some(n as u8));
+                        }
+                    }
+                });
+                if let Some(choice) = picked {
+                    *icon = choice;
+                }
+                if !error.is_empty() {
+                    ui.add_space(4.0);
+                    ui.label(RichText::new(error.as_str()).color(p.danger));
+                }
+                ui.add_space(8.0);
+                let (save, stay) = buttons(ui, p, "Save");
+                if save {
+                    let name = nickname.trim();
+                    let nickname =
+                        (!name.is_empty()).then(|| name.chars().take(64).collect::<String>());
+                    match self.engine.set_group_profile(g, nickname, *icon) {
+                        Ok(()) => return false,
+                        Err(e) => *error = e,
+                    }
+                }
+                stay
+            }
             Dialog::Members => {
                 let Some(g) = self.open_group() else {
                     return false;
@@ -1269,15 +1328,19 @@ impl Chat {
                 let mut mute = None;
                 for m in group.members() {
                     row(ui, p, |ui| {
-                        let icon = self
-                            .engine
-                            .data
-                            .contacts
-                            .iter()
-                            .find(|c| c.key == m.ed25519);
-                        avatar_letter(ui, p, &m.nickname, icon.and_then(|c| c.icon.as_deref()));
+                        // ADR-067: in a group the member's own profile icon is
+                        // authoritative; `None` really is the letter, never a
+                        // local contact icon.
+                        let icon = group
+                            .icon_of(&m.ed25519)
+                            .and_then(termchat_engine::contact_icons::ContactIcon::at)
+                            .map(|i| i.name());
+                        let base = group.base_name_of(&m.ed25519).unwrap_or_default();
+                        avatar_letter(ui, p, &base, icon);
                         ui.vertical(|ui| {
-                            let mut name = termchat_engine::clean(&m.nickname);
+                            let mut name = group
+                                .display_name_of(&m.ed25519)
+                                .unwrap_or_else(|| "someone".into());
                             if m.ed25519 == me {
                                 name.push_str(" (you)");
                             }
@@ -1465,8 +1528,7 @@ impl Chat {
                     return false;
                 };
                 let name = self.engine.data.groups[g]
-                    .name_of(who)
-                    .map(termchat_engine::clean)
+                    .display_name_of(who)
                     .unwrap_or_default();
                 ui.set_width(560.0);
                 ui.heading("Remove from the group");
@@ -1487,8 +1549,7 @@ impl Chat {
                     return false;
                 };
                 let name = self.engine.data.groups[g]
-                    .name_of(who)
-                    .map(termchat_engine::clean)
+                    .display_name_of(who)
                     .unwrap_or_default();
                 ui.set_width(560.0);
                 let (title, text, go) = match what {

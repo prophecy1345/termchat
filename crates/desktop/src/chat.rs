@@ -1134,11 +1134,14 @@ impl Chat {
                     });
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         let more = sprites::button(ui, p, Icon::Menu, "Group menu");
-                        egui::Popup::menu(&more).show(|ui| match group_menu(ui, p, group, admin) {
-                            Some(Menu::Open(d)) => next = Some(d),
-                            Some(Menu::Search) => search = true,
-                            Some(Menu::Mute) => mute_next = true,
-                            _ => {}
+                        let profile = self.engine.group_profile(g);
+                        egui::Popup::menu(&more).show(|ui| {
+                            match group_menu(ui, p, group, admin, &profile) {
+                                Some(Menu::Open(d)) => next = Some(d),
+                                Some(Menu::Search) => search = true,
+                                Some(Menu::Mute) => mute_next = true,
+                                _ => {}
+                            }
                         });
                     });
                 });
@@ -2551,7 +2554,13 @@ fn chat_menu(ui: &mut egui::Ui, p: &Pal, c: &Contact, request: bool) -> Option<M
 }
 
 /// The menu of the open group, in the same sections as a chat's.
-fn group_menu(ui: &mut egui::Ui, p: &Pal, group: &Group, admin: bool) -> Option<Menu> {
+fn group_menu(
+    ui: &mut egui::Ui,
+    p: &Pal,
+    group: &Group,
+    admin: bool,
+    profile: &(Option<String>, Option<u8>),
+) -> Option<Menu> {
     ui.set_min_width(180.0);
     let mut next = None;
     let mut pick = |ui: &mut egui::Ui, label: RichText, m: Menu| {
@@ -2584,6 +2593,17 @@ fn group_menu(ui: &mut egui::Ui, p: &Pal, group: &Group, admin: bool) -> Option<
     pick(ui, RichText::new("Export"), Menu::Open(Dialog::Export));
     menu_heading(ui, p, "GROUP", false);
     pick(ui, RichText::new("Members"), Menu::Open(Dialog::Members));
+    if !group.left {
+        pick(
+            ui,
+            RichText::new("Your group profile"),
+            Menu::Open(Dialog::GroupProfile {
+                nickname: profile.0.clone().unwrap_or_default(),
+                icon: profile.1,
+                error: String::new(),
+            }),
+        );
+    }
     pick(
         ui,
         RichText::new("Moderation log"),
@@ -2733,13 +2753,12 @@ fn messages(ui: &mut egui::Ui, p: &Pal, v: View) -> Option<Act> {
             && !m.mine
             && last_author != Some(m.author)
         {
-            let who = m.author.and_then(|k| g.name_of(&k)).unwrap_or("someone");
+            let who = m
+                .author
+                .and_then(|k| g.display_name_of(&k))
+                .unwrap_or_else(|| "someone".into());
             let colour = m.author.map_or(p.mauve, |k| p.slots[themes::name_slot(&k)]);
-            ui.label(
-                RichText::new(termchat_engine::clean(who))
-                    .small()
-                    .color(colour),
-            );
+            ui.label(RichText::new(who).small().color(colour));
         }
         last_author = Some(m.author);
         let mut mark = match &m.status {
@@ -2809,9 +2828,11 @@ fn messages(ui: &mut egui::Ui, p: &Pal, v: View) -> Option<Act> {
                     match () {
                         _ if m.deleted => {
                             let removed = m.removed_by.map(|key| {
-                                let who =
-                                    v.group.and_then(|g| g.name_of(&key)).unwrap_or("someone");
-                                format!("Message removed by {}", clean_text(who))
+                                let who = v
+                                    .group
+                                    .and_then(|g| g.display_name_of(&key))
+                                    .unwrap_or_else(|| "someone".into());
+                                format!("Message removed by {who}")
                             });
                             ui.label(
                                 RichText::new(removed.unwrap_or_else(|| "message deleted".into()))
@@ -3173,7 +3194,7 @@ fn messages(ui: &mut egui::Ui, p: &Pal, v: View) -> Option<Act> {
                 if let (Some(g), Some(list)) = (v.group, theirs) {
                     let who = |k: &Key| match *k == v.me {
                         true => "you".to_string(),
-                        false => termchat_engine::clean(g.name_of(k).unwrap_or("someone")),
+                        false => g.display_name_of(k).unwrap_or_else(|| "someone".into()),
                     };
                     for (r, keys) in reaction_buckets(list) {
                         let names: Vec<String> = keys.iter().map(who).collect();
