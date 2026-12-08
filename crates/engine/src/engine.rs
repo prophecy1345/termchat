@@ -22,6 +22,8 @@ use crate::data::{self, Addr, Contact, Data, FileMsg, Msg, Queue, Status};
 
 #[path = "devices.rs"]
 mod devices;
+#[path = "event_time.rs"]
+pub mod event_time;
 #[path = "group.rs"]
 mod group;
 #[path = "intro.rs"]
@@ -556,10 +558,26 @@ fn find(messages: &[Msg], id: u64) -> Option<&Msg> {
     messages.iter().find(|m| m.id == Some(id) && !m.deleted)
 }
 
+/// The message a reminder names. Event reminders also bind the author and
+/// require an event row, as ADR-062 requires in a group.
+fn find_reminded<'a>(messages: &'a [Msg], l: &data::Later) -> Option<&'a Msg> {
+    let id = l.of?;
+    let m = find(messages, id)?;
+    if l.event_offset.is_some() {
+        let author_ok = if l.author_mine {
+            m.mine
+        } else {
+            l.author.is_some_and(|author| m.author == Some(author))
+        };
+        return (author_ok && m.event.is_some()).then_some(m);
+    }
+    Some(m)
+}
+
 /// What a listed item says: the text to send, or the reminded message's.
 pub fn later_text<'a>(l: &'a data::Later, messages: &'a [Msg]) -> &'a str {
     match l.of {
-        Some(id) => find(messages, id).map_or("", |m| m.text.as_str()),
+        Some(_) => find_reminded(messages, l).map_or("", |m| m.text.as_str()),
         None => &l.text,
     }
 }
@@ -573,7 +591,7 @@ fn queue(list: &mut Vec<data::Later>, l: data::Later) {
 /// history cleared) goes; one that came due is marked rung. When the
 /// latest of those was due, if any.
 fn ring_due(list: &mut Vec<data::Later>, messages: &[Msg], t: u64) -> Option<u64> {
-    list.retain(|l| l.of.is_none_or(|id| find(messages, id).is_some()));
+    list.retain(|l| l.of.is_none_or(|_| find_reminded(messages, l).is_some()));
     let mut rang = None;
     for l in list.iter_mut().filter(|l| l.remind && !l.rung && l.at <= t) {
         l.rung = true;
@@ -1624,6 +1642,7 @@ impl Engine {
             status: Status::System,
             file: None,
             poll: None,
+            event: None,
             unfetched: false,
             ..Default::default()
         });
@@ -2620,6 +2639,7 @@ impl Engine {
                         status: Status::Received,
                         file: None,
                         poll: None,
+                        event: None,
                         unfetched: true,
                         ..Default::default()
                     }),
@@ -2639,6 +2659,7 @@ impl Engine {
                     status: Status::Received,
                     file: None,
                     poll: None,
+                    event: None,
                     unfetched: true,
                     ..Default::default()
                 });
@@ -2930,6 +2951,7 @@ impl Engine {
                     status: Status::Received,
                     file: None,
                     poll: None,
+                    event: None,
                     unfetched: true,
                     id: Some(id),
                     // Seen from us: their `theirs` is ours.
@@ -3112,6 +3134,7 @@ impl Engine {
                 let ids: BTreeSet<u64> = g.messages.iter().filter_map(|m| m.id).collect();
                 g.reactions.retain(|(id, _, _)| ids.contains(id));
                 g.prune_poll_outbox(own, t);
+                group::prune_event_reminders(g, t);
                 changed = true;
             }
         }
@@ -3154,6 +3177,7 @@ impl Engine {
             status: Status::System,
             file: None,
             poll: None,
+            event: None,
             unfetched: false,
             ..Default::default()
         });
@@ -3440,6 +3464,7 @@ impl Engine {
             status: Status::Queued,
             file: None,
             poll: None,
+            event: None,
             id: Some(id),
             reply_to,
             ..Default::default()
@@ -3722,6 +3747,7 @@ impl Engine {
         let kept: Vec<u64> = group.messages.iter().filter_map(|m| m.id).collect();
         group.reactions.retain(|(id, _, _)| kept.contains(id));
         group.prune_poll_outbox(own, now());
+        group::prune_event_reminders(group, now());
         self.persist();
         Ok(n)
     }
@@ -3735,6 +3761,7 @@ impl Engine {
         let kept: Vec<u64> = group.messages.iter().filter_map(|m| m.id).collect();
         group.reactions.retain(|(id, _, _)| kept.contains(id));
         group.prune_poll_outbox(own, now());
+        group::prune_event_reminders(group, now());
         group.unread = 0;
         group.modlog.clear();
         group.modlog_dropped = 0;
@@ -4671,6 +4698,7 @@ pub(crate) fn show_missed_in(messages: &mut Vec<Msg>, shown: &mut u64, missed: u
             status: Status::System,
             file: None,
             poll: None,
+            event: None,
             unfetched: false,
             ..Default::default()
         });
@@ -4788,6 +4816,7 @@ mod tests {
             status: Status::Received,
             file: None,
             poll: None,
+            event: None,
             unfetched: false,
             id: Some(7),
             ..Default::default()
@@ -4863,6 +4892,7 @@ mod tests {
                 status: Status::Received,
                 file: None,
                 poll: None,
+                event: None,
                 unfetched: false,
                 author: Some(author),
                 id: Some(3),
@@ -4921,6 +4951,7 @@ mod tests {
             status: Status::Sent,
             file: None,
             poll: None,
+            event: None,
             unfetched: false,
             id: Some(3),
             ..Default::default()
@@ -4965,6 +4996,7 @@ mod tests {
             status: Status::Sent,
             file: None,
             poll: None,
+            event: None,
             unfetched: false,
             id: Some(id),
             author: if mine { None } else { Some([key; 32]) },
@@ -5571,6 +5603,155 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn group_events_keep_ordered_rsvps_changes_reminders_and_expiry() {
+        use proto::{EventUpdate, Ref, Roster, RosterMember};
+
+        let (mut e, dir) = offline("group-events");
+        let g = e.create_group("trip").unwrap();
+        let (author, voter, third) = ([7; 32], [8; 32], [9; 32]);
+        let group = &mut e.data.groups[g];
+        group.roster = Some(Roster {
+            group: group.id,
+            admin: author,
+            no: 1,
+            name: "trip".into(),
+            members: [author, voter, third]
+                .into_iter()
+                .map(|who| RosterMember {
+                    ed25519: who,
+                    curve25519: [0; 32],
+                    nickname: format!("m{}", who[0]),
+                    reader: [0; 16],
+                })
+                .collect(),
+            expires_in: None,
+            signature: [0; 64],
+        });
+        let start = now() + 3600;
+        let event = |id, starts_at, expires_in| Body::Event {
+            id,
+            sent_at: 0,
+            expires_in,
+            title: "Picnic".into(),
+            starts_at,
+            duration: Some(1800),
+            place: Some("park".into()),
+        };
+        let rsvp_for = |id, author, seq, answer| Body::Rsvp {
+            target: Ref { id, theirs: true },
+            author,
+            answer,
+            seq,
+        };
+        e.group_body(g, voter, rsvp_for(1, author, 1, proto::RSVP_GOING));
+        e.group_body(g, author, event(1, start, None));
+        assert_eq!(e.group_event(g, 0).unwrap().going.len(), 0);
+        e.group_body(g, voter, rsvp_for(1, author, 1, proto::RSVP_GOING));
+        e.group_body(g, third, rsvp_for(1, author, 1, proto::RSVP_MAYBE));
+        e.group_body(g, voter, rsvp_for(1, author, 2, proto::RSVP_CANT_GO));
+        e.group_body(g, voter, rsvp_for(1, author, 1, proto::RSVP_GOING));
+        let view = e.group_event(g, 0).unwrap();
+        assert_eq!(view.cant_go.len(), 1);
+        assert_eq!(view.maybe.len(), 1);
+        assert_eq!(view.going.len(), 0);
+
+        // A member who is not the author cannot move or cancel it.
+        e.group_body(
+            g,
+            voter,
+            Body::EventChange {
+                id: 1,
+                seq: 1,
+                change: EventUpdate::Cancel,
+            },
+        );
+        assert!(!e.group_event(g, 0).unwrap().cancelled);
+
+        e.remind_event(g, 0, 900).unwrap();
+        assert_eq!(e.data.groups[g].later.len(), 1);
+        assert_eq!(e.data.groups[g].later[0].at, start - 900);
+        let moved = start + 1200;
+        e.group_body(
+            g,
+            author,
+            Body::EventChange {
+                id: 1,
+                seq: 1,
+                change: EventUpdate::Time {
+                    starts_at: moved,
+                    duration: None,
+                },
+            },
+        );
+        let view = e.group_event(g, 0).unwrap();
+        assert!(view.changed);
+        assert_eq!(view.starts_at, moved);
+        assert_eq!(view.duration, None);
+        assert_eq!(e.data.groups[g].later[0].at, moved - 900);
+
+        e.group_body(
+            g,
+            author,
+            Body::EventChange {
+                id: 1,
+                seq: 2,
+                change: EventUpdate::Cancel,
+            },
+        );
+        assert!(e.group_event(g, 0).unwrap().cancelled);
+        assert!(e.data.groups[g].later.is_empty());
+        e.group_body(g, voter, rsvp_for(1, author, 3, proto::RSVP_GOING));
+        assert_eq!(e.group_event(g, 0).unwrap().going.len(), 0);
+        e.group_body(
+            g,
+            author,
+            Body::EventChange {
+                id: 1,
+                seq: 3,
+                change: EventUpdate::Time {
+                    starts_at: moved,
+                    duration: Some(600),
+                },
+            },
+        );
+        let view = e.group_event(g, 0).unwrap();
+        assert!(!view.cancelled);
+        assert_eq!(
+            view.cant_go.len(),
+            1,
+            "old answers stay; ignored ones do not return"
+        );
+
+        // Equal ids from two authors name different events.
+        e.group_body(g, voter, event(1, start, None));
+        assert_eq!(e.data.groups[g].messages.len(), 2);
+        e.group_body(g, third, rsvp_for(1, voter, 1, proto::RSVP_GOING));
+        assert_eq!(e.group_event(g, 0).unwrap().going.len(), 0);
+        assert_eq!(e.group_event(g, 1).unwrap().going.len(), 1);
+
+        e.group_body(g, author, Body::Delete { id: 1 });
+        assert!(e.data.groups[g].messages[0].deleted);
+        assert!(e.group_event(g, 0).is_none());
+        assert!(e.data.groups[g].messages[0].text.is_empty());
+        assert!(e.group_event(g, 1).is_some());
+
+        e.group_body(g, author, event(2, start, Some(60)));
+        e.group_body(g, voter, rsvp_for(2, author, 1, proto::RSVP_GOING));
+        let row = e.data.groups[g].messages.len() - 1;
+        assert_eq!(e.group_event(g, row).unwrap().going.len(), 1);
+        e.data.groups[g].messages[row].expires_at = Some(now());
+        e.expire();
+        assert_eq!(e.data.groups[g].messages.len(), 2);
+
+        let older: Msg = serde_json::from_str(
+            r#"{"mine":false,"text":"x","at":1,"expires_at":null,"status":"Received"}"#,
+        )
+        .unwrap();
+        assert!(older.event.is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
     async fn group_script_requires_the_exact_ack_and_saves_before_handoff() {
         use data::Msg;
 
@@ -5654,6 +5835,7 @@ mod tests {
             status: Status::Received,
             file: None,
             poll: None,
+            event: None,
             group_unfetched: true,
             ..Msg::default()
         };
@@ -6090,6 +6272,7 @@ mod tests {
             status: Status::Received,
             file: None,
             poll: None,
+            event: None,
             unfetched,
             ..Default::default()
         };

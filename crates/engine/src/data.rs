@@ -14,9 +14,9 @@ use serde::{Deserialize, Serialize};
 use subtle::ConstantTimeEq;
 use termchat_core::store::file_id;
 use termchat_proto::{
-    self as proto, AdminGrant, AdminList, Body, DeviceList, Ed25519Key, GroupId, Identity,
-    InviteCode, ModeratorList, QueueId, QueueToken, ReaderGrant, Ref, Resign, Roster, RosterMember,
-    SecretBytes,
+    self as proto, AdminGrant, AdminList, Body, DeviceList, Ed25519Key, EventUpdate, GroupId,
+    Identity, InviteCode, ModeratorList, QueueId, QueueToken, ReaderGrant, Ref, Resign, Roster,
+    RosterMember, SecretBytes,
 };
 use zeroize::{Zeroize, Zeroizing};
 
@@ -564,6 +564,7 @@ impl Group {
                         status: Status::System,
                         file: None,
                         poll: None,
+                        event: None,
                         ..Default::default()
                     });
                 }
@@ -606,6 +607,21 @@ impl Group {
         })
     }
 
+    pub(crate) fn event_row(
+        &self,
+        author: Ed25519Key,
+        id: u64,
+        own: Ed25519Key,
+        now: u64,
+    ) -> Option<usize> {
+        self.messages.iter().position(|m| {
+            m.id == Some(id)
+                && m.author.or(m.mine.then_some(own)) == Some(author)
+                && m.event.is_some()
+                && m.expires_at.is_none_or(|t| now < t)
+        })
+    }
+
     pub(crate) fn prune_poll_outbox(&mut self, own: Ed25519Key, now: u64) {
         let mut outbox = std::mem::take(&mut self.outbox);
         let keep = |body: &Body| match body {
@@ -613,6 +629,10 @@ impl Group {
                 self.poll_row(*author, target.id, own, now).is_some()
             }
             Body::PollClose { id } => self.poll_row(own, *id, own, now).is_some(),
+            Body::Rsvp { target, author, .. } => {
+                self.event_row(*author, target.id, own, now).is_some()
+            }
+            Body::EventChange { id, .. } => self.event_row(own, *id, own, now).is_some(),
             _ => true,
         };
         let removed_first = outbox.first().is_some_and(|body| !keep(body));
@@ -860,6 +880,15 @@ pub struct Later {
     /// The message reminded of: once its author deletes it, the reminder goes too.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub of: Option<u64>,
+    /// ADR-066: for an event reminder, the event author's primary identity.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub author: Option<Ed25519Key>,
+    /// ADR-066: whether that author is this identity; group rows of ours carry no author key.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub author_mine: bool,
+    /// ADR-066: seconds before the event start this reminder rings.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub event_offset: Option<u64>,
 }
 
 #[derive(Clone, Default, Serialize, Deserialize)]
@@ -1020,6 +1049,9 @@ pub struct Msg {
     /// A group poll. The message text holds the question.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub poll: Option<Poll>,
+    /// ADR-066: a group event. The message text holds the title.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub event: Option<Event>,
     /// From the contact and not yet taken by `termchat recv` (ADR-024).
     /// Absent in older files: everything there counts as taken.
     #[serde(default)]
@@ -1127,6 +1159,106 @@ impl Drop for Poll {
             ballot.choices.zeroize();
         }
     }
+}
+
+#[derive(Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Event {
+    pub(crate) starts_at: u64,
+    pub(crate) duration: Option<u32>,
+    pub(crate) place: Option<String>,
+    pub(crate) expires_in: Option<u32>,
+    pub(crate) changed: bool,
+    pub(crate) cancelled: bool,
+    pub(crate) change_seq: u64,
+    pub(crate) change_device: Ed25519Key,
+    pub(crate) rsvps: Vec<Rsvp>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub(crate) struct Rsvp {
+    pub member: Ed25519Key,
+    pub device: Ed25519Key,
+    pub seq: u64,
+    pub answer: u8,
+}
+
+impl Event {
+    pub(crate) fn new(
+        starts_at: u64,
+        duration: Option<u32>,
+        place: Option<String>,
+        expires_in: Option<u32>,
+    ) -> Self {
+        Self {
+            starts_at,
+            duration,
+            place,
+            expires_in,
+            ..Default::default()
+        }
+    }
+
+    pub(crate) fn set_rsvp(&mut self, rsvp: Rsvp) -> Result<bool, proto::Error> {
+        proto::check_rsvp(rsvp.answer)?;
+        if self.cancelled || rsvp.seq == 0 {
+            return Ok(false);
+        }
+        if let Some(old) = self.rsvps.iter_mut().find(|r| r.member == rsvp.member) {
+            if (rsvp.seq, rsvp.device) <= (old.seq, old.device) {
+                return Ok(false);
+            }
+            *old = rsvp;
+        } else {
+            self.rsvps.push(rsvp);
+        }
+        Ok(true)
+    }
+
+    pub(crate) fn apply_change(
+        &mut self,
+        device: Ed25519Key,
+        seq: u64,
+        change: &EventUpdate,
+    ) -> bool {
+        if seq == 0 || (seq, device) <= (self.change_seq, self.change_device) {
+            return false;
+        }
+        self.change_seq = seq;
+        self.change_device = device;
+        match change {
+            EventUpdate::Time {
+                starts_at,
+                duration,
+            } => {
+                self.starts_at = *starts_at;
+                self.duration = *duration;
+                self.cancelled = false;
+                self.changed = true;
+            }
+            EventUpdate::Cancel => self.cancelled = true,
+        }
+        true
+    }
+}
+
+pub struct EventView {
+    pub starts_at: u64,
+    pub duration: Option<u32>,
+    pub place: Option<String>,
+    pub changed: bool,
+    pub cancelled: bool,
+    pub active: bool,
+    pub going: Vec<EventAnswer>,
+    pub maybe: Vec<EventAnswer>,
+    pub cant_go: Vec<EventAnswer>,
+    pub own_answer: u8,
+    pub reminder: bool,
+}
+
+pub struct EventAnswer {
+    pub name: String,
+    pub key: Ed25519Key,
 }
 
 pub struct PollView {
@@ -1523,6 +1655,7 @@ fn take_into(
         status: Status::System,
         file: None,
         poll: None,
+        event: None,
         unfetched: false,
         ..Default::default()
     };
@@ -1573,6 +1706,7 @@ fn take_into(
         status: Status::Received,
         file: Some(file),
         poll: None,
+        event: None,
         author,
         unfetched: true,
         ..Default::default()
@@ -2193,6 +2327,7 @@ impl Msg {
             status: Status::Queued,
             file: Some(file),
             poll: None,
+            event: None,
             ..Default::default()
         }
     }
@@ -2200,6 +2335,17 @@ impl Msg {
     /// This message of ours on the wire, under message id `id` and the
     /// timer the caller chose (as written, or what is left of it).
     pub fn message_body(&self, id: u64, expires_in: Option<u32>) -> Body {
+        if let Some(event) = &self.event {
+            return Body::Event {
+                id,
+                sent_at: self.at,
+                expires_in: event.expires_in,
+                title: self.text.clone(),
+                starts_at: event.starts_at,
+                duration: event.duration,
+                place: event.place.clone(),
+            };
+        }
         if let Some(poll) = &self.poll {
             return Body::Poll {
                 id,
@@ -2222,7 +2368,11 @@ impl Msg {
     /// Its text, or a received document whose bytes are still here; nothing
     /// for notices, deleted messages and documents already saved or sent.
     pub fn forwardable(&self) -> Option<Forward> {
-        if self.deleted || self.status == Status::System || self.poll.is_some() {
+        if self.deleted
+            || self.status == Status::System
+            || self.poll.is_some()
+            || self.event.is_some()
+        {
             return None;
         }
         match &self.file {
@@ -2241,6 +2391,7 @@ impl Msg {
         self.text.zeroize();
         self.text.clear();
         self.poll = None;
+        self.event = None;
         self.deleted = true;
         self.edited = false;
         self.reply_to = None;
@@ -3278,6 +3429,7 @@ mod tests {
             status: Status::Received,
             file: None,
             poll: None,
+            event: None,
             unfetched: false,
             ..Default::default()
         };
@@ -3376,6 +3528,7 @@ mod tests {
             status,
             file: None,
             poll: None,
+            event: None,
             unfetched: false,
             ..Default::default()
         };
@@ -3423,6 +3576,7 @@ mod tests {
                 status: Status::Received,
                 file: None,
                 poll: None,
+                event: None,
                 id: Some(id),
                 ..Default::default()
             });

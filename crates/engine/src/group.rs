@@ -4,13 +4,13 @@
 
 use super::*;
 use crate::data::{
-    Ballot, FileMsg, Group, GroupInvite, GroupMoving, ModLogEvent, ModLogRow, ModTombstone,
-    MuteWrite, Poll, PollOption, PollView, Unconfirmed,
+    Ballot, Event as EventData, EventAnswer, EventView, FileMsg, Group, GroupInvite, GroupMoving,
+    ModLogEvent, ModLogRow, ModTombstone, MuteWrite, Poll, PollOption, PollView, Rsvp, Unconfirmed,
 };
 use std::sync::atomic::Ordering;
 use termchat_core::proto::{
-    AdminList, Envelope, GroupId, ModeratorList, OLM_TYPE_MEGOLM, ReaderGrant, Ref, Roster,
-    RosterMember, SecretBytes,
+    AdminList, Envelope, EventUpdate, GroupId, ModeratorList, OLM_TYPE_MEGOLM, ReaderGrant, Ref,
+    Roster, RosterMember, SecretBytes,
 };
 use termchat_core::{check_admin_change, verify_moderators};
 use zeroize::Zeroizing;
@@ -168,6 +168,53 @@ fn poll_open(msg: &Msg, at: u64) -> bool {
     msg.poll.as_ref().is_some_and(|poll| !poll.closed)
         && matches!(msg.status, Status::Sent | Status::Received)
         && msg.expires_at.is_none_or(|expiry| at < expiry)
+}
+
+fn event_open(msg: &Msg, at: u64) -> bool {
+    msg.event.as_ref().is_some_and(|event| !event.cancelled)
+        && matches!(msg.status, Status::Sent | Status::Received)
+        && msg.expires_at.is_none_or(|expiry| at < expiry)
+}
+
+fn event_time_ok(starts_at: u64, at: u64) -> bool {
+    starts_at.saturating_add(proto::EVENT_MAX_PAST_SECS) >= at
+        && starts_at <= at.saturating_add(proto::EVENT_MAX_AHEAD_SECS)
+}
+
+fn later_matches_event(
+    l: &crate::data::Later,
+    id: u64,
+    mine: bool,
+    author: Option<Ed25519Key>,
+) -> bool {
+    l.remind
+        && l.event_offset.is_some()
+        && l.of == Some(id)
+        && if l.author_mine {
+            mine
+        } else {
+            l.author == author
+        }
+}
+
+fn event_reminder_target(messages: &[Msg], l: &crate::data::Later, at: u64) -> bool {
+    let Some(id) = l.of else {
+        return false;
+    };
+    messages.iter().any(|m| {
+        m.id == Some(id)
+            && !m.deleted
+            && later_matches_event(l, id, m.mine, m.author)
+            && m.expires_at.is_none_or(|expiry| at < expiry)
+            && m.event.as_ref().is_some_and(|event| !event.cancelled)
+    })
+}
+
+pub(crate) fn prune_event_reminders(group: &mut Group, at: u64) {
+    let messages = group.messages.clone();
+    group
+        .later
+        .retain(|l| l.event_offset.is_none() || l.rung || event_reminder_target(&messages, l, at));
 }
 
 #[derive(Debug)]
@@ -756,7 +803,7 @@ impl Engine {
         if text.len() > proto::MAX_TEXT_BYTES {
             return Err(GroupScriptError::Refused("message too long".into()));
         }
-        self.queue_group_message(g, text, reply_to, None)
+        self.queue_group_message(g, text, reply_to, None, None)
     }
 
     /// ADR-064: we may pin in group `g` while we are its main admin; any
@@ -903,8 +950,14 @@ impl Engine {
         multi: bool,
     ) -> Result<u64, String> {
         proto::check_poll(question, &options).map_err(|e| e.to_string())?;
-        self.queue_group_message(g, question, None, Some(Poll::new(options, multi, None)))
-            .map_err(GroupScriptError::message)
+        self.queue_group_message(
+            g,
+            question,
+            None,
+            Some(Poll::new(options, multi, None)),
+            None,
+        )
+        .map_err(GroupScriptError::message)
     }
 
     fn queue_group_message(
@@ -913,6 +966,7 @@ impl Engine {
         text: &str,
         reply_to: Option<Ref>,
         mut poll: Option<Poll>,
+        mut event: Option<EventData>,
     ) -> Result<u64, GroupScriptError> {
         use GroupScriptError::{Refused, State};
         let group = self
@@ -935,7 +989,10 @@ impl Engine {
         if let Some(poll) = &mut poll {
             poll.expires_in = expires_in;
         }
-        let group_local = poll.is_none();
+        if let Some(event) = &mut event {
+            event.expires_in = expires_in;
+        }
+        let group_local = poll.is_none() && event.is_none();
         let reply_author = reply_to.and_then(|r| crate::data::bind_quote(&group.messages, r.id));
         self.data.groups[g].messages.push(Msg {
             mine: true,
@@ -945,6 +1002,7 @@ impl Engine {
             status: Status::Queued,
             file: None,
             poll,
+            event,
             id: Some(id),
             reply_to,
             reply_author,
@@ -958,6 +1016,275 @@ impl Engine {
         }
         self.flush_group(g);
         Ok(id)
+    }
+
+    pub fn event(
+        &mut self,
+        g: usize,
+        title: &str,
+        starts_at: u64,
+        duration: Option<u32>,
+        place: Option<String>,
+    ) -> Result<u64, String> {
+        proto::check_event(title, duration, place.as_deref()).map_err(|e| e.to_string())?;
+        if !event_time_ok(starts_at, now()) {
+            return Err("pick a time no more than a day past and a year ahead".into());
+        }
+        self.queue_group_message(
+            g,
+            title,
+            None,
+            None,
+            Some(EventData::new(starts_at, duration, place, None)),
+        )
+        .map_err(GroupScriptError::message)
+    }
+
+    pub fn group_event(&self, g: usize, m: usize) -> Option<EventView> {
+        let group = self.data.groups.get(g)?;
+        let msg = group.messages.get(m)?;
+        let event = msg.event.as_ref()?;
+        let own = self.identity_key();
+        let answer = |member, device, seq, answer| {
+            let name = clean(group.name_of(&member).unwrap_or("someone"));
+            (
+                answer,
+                EventAnswer { name, key: member },
+                (member, device, seq),
+            )
+        };
+        let mut going = Vec::new();
+        let mut maybe = Vec::new();
+        let mut cant_go = Vec::new();
+        let mut own_answer = proto::RSVP_WITHDRAW;
+        for r in &event.rsvps {
+            if r.member == own {
+                own_answer = r.answer;
+            }
+            let (_, row, _) = answer(r.member, r.device, r.seq, r.answer);
+            match r.answer {
+                proto::RSVP_GOING => going.push(row),
+                proto::RSVP_MAYBE => maybe.push(row),
+                proto::RSVP_CANT_GO => cant_go.push(row),
+                _ => {}
+            }
+        }
+        let reminder = msg.id.is_some_and(|id| {
+            group
+                .later
+                .iter()
+                .any(|l| !l.rung && later_matches_event(l, id, msg.mine, msg.author))
+        });
+        Some(EventView {
+            starts_at: event.starts_at,
+            duration: event.duration,
+            place: event.place.as_deref().map(clean),
+            changed: event.changed,
+            cancelled: event.cancelled,
+            active: self.group_locally_joined(g) && event_open(msg, now()),
+            going,
+            maybe,
+            cant_go,
+            own_answer,
+            reminder,
+        })
+    }
+
+    pub fn answer_event(&mut self, g: usize, m: usize, answer: u8) -> Result<(), String> {
+        proto::check_rsvp(answer).map_err(|e| e.to_string())?;
+        let target = self.group_target(g, m)?;
+        let own = self.identity_key();
+        let msg = &self.data.groups[g].messages[m];
+        if !self.group_locally_joined(g) || !event_open(msg, now()) {
+            return Err("this event is cancelled or not yet sent".into());
+        }
+        let mut event = msg.event.clone().ok_or("no such event")?;
+        let seq = event
+            .rsvps
+            .iter()
+            .find(|r| r.member == own)
+            .map_or(0, |r| r.seq)
+            .checked_add(1)
+            .ok_or("answer number exhausted")?;
+        event
+            .set_rsvp(Rsvp {
+                member: own,
+                device: self.me(),
+                seq,
+                answer,
+            })
+            .map_err(|e| e.to_string())?;
+        let author = msg.author.unwrap_or(own);
+        self.queue_event_update(
+            g,
+            m,
+            event,
+            Body::Rsvp {
+                target,
+                author,
+                answer,
+                seq,
+            },
+        )
+    }
+
+    pub fn change_event(
+        &mut self,
+        g: usize,
+        m: usize,
+        starts_at: u64,
+        duration: Option<u32>,
+    ) -> Result<(), String> {
+        proto::check_event_duration(duration).map_err(|e| e.to_string())?;
+        if !event_time_ok(starts_at, now()) {
+            return Err("pick a time no more than a day past and a year ahead".into());
+        }
+        self.write_event(
+            g,
+            m,
+            EventUpdate::Time {
+                starts_at,
+                duration,
+            },
+        )
+    }
+
+    pub fn cancel_event(&mut self, g: usize, m: usize) -> Result<(), String> {
+        self.write_event(g, m, EventUpdate::Cancel)
+    }
+
+    fn write_event(&mut self, g: usize, m: usize, change: EventUpdate) -> Result<(), String> {
+        let target = self.group_target(g, m)?;
+        let msg = &self.data.groups[g].messages[m];
+        if !msg.mine {
+            return Err("only the author can change this event".into());
+        }
+        if !self.group_locally_joined(g)
+            || !matches!(msg.status, Status::Sent | Status::Received)
+            || msg.expires_at.is_some_and(|expiry| now() >= expiry)
+        {
+            return Err("this event is not available".into());
+        }
+        let mut event = msg.event.clone().ok_or("no such event")?;
+        let seq = event
+            .change_seq
+            .checked_add(1)
+            .ok_or("event change number exhausted")?;
+        event.apply_change(self.me(), seq, &change);
+        self.queue_event_update(
+            g,
+            m,
+            event,
+            Body::EventChange {
+                id: target.id,
+                seq,
+                change,
+            },
+        )?;
+        self.sync_event_reminders(g, target.id);
+        self.persist();
+        Ok(())
+    }
+
+    fn queue_event_update(
+        &mut self,
+        g: usize,
+        m: usize,
+        event: EventData,
+        update: Body,
+    ) -> Result<(), String> {
+        let group = &mut self.data.groups[g];
+        let previous = group.messages[m].event.replace(event);
+        group.outbox.push(update);
+        if !self.persist() {
+            let group = &mut self.data.groups[g];
+            group.messages[m].event = previous;
+            group.outbox.pop();
+            self.persist();
+            return Err(GROUP_SAVE_FAILED.into());
+        }
+        self.flush_group(g);
+        Ok(())
+    }
+
+    /// Recomputes active event reminders after a time write, removes them after
+    /// cancellation or deletion, and never lets one outlive its event row.
+    fn sync_event_reminders(&mut self, g: usize, id: u64) {
+        let group = &mut self.data.groups[g];
+        prune_event_reminders(group, now());
+        let Some(msg) = group
+            .messages
+            .iter()
+            .find(|m| m.id == Some(id) && m.event.is_some())
+        else {
+            return;
+        };
+        let (mine, author, deleted, expiry) = (msg.mine, msg.author, msg.deleted, msg.expires_at);
+        let Some(event) = msg.event.clone() else {
+            return;
+        };
+        group.later.retain_mut(|l| {
+            if l.rung || !later_matches_event(l, id, mine, author) {
+                return true;
+            }
+            if deleted || event.cancelled || expiry.is_some_and(|expiry| now() >= expiry) {
+                return false;
+            }
+            let Some(at) = event.starts_at.checked_sub(l.event_offset.unwrap_or(0)) else {
+                return false;
+            };
+            let valid = at > now() && expiry.is_none_or(|expiry| at < expiry);
+            if valid {
+                l.at = at;
+            }
+            valid
+        });
+        group.later.sort_by_key(|l| l.at);
+    }
+
+    pub fn remind_event(&mut self, g: usize, m: usize, offset: u64) -> Result<(), String> {
+        if !matches!(offset, 0 | 900 | 3600) {
+            return Err("pick a reminder time offered for events".into());
+        }
+        let group = self.data.groups.get(g).ok_or("no such group")?;
+        let msg = group.messages.get(m).ok_or("no such message")?;
+        let event = msg.event.as_ref().ok_or("no such event")?;
+        if event.cancelled || !matches!(msg.status, Status::Sent | Status::Received) {
+            return Err("this event keeps no reminder yet".into());
+        }
+        let at = event
+            .starts_at
+            .checked_sub(offset)
+            .ok_or("this reminder time is not available")?;
+        if at <= now() || msg.expires_at.is_some_and(|expiry| at >= expiry) {
+            return Err("pick a reminder time from now on".into());
+        }
+        let id = msg.id.ok_or("this event cannot be pointed at")?;
+        let own = self.identity_key();
+        let (msg_mine, msg_author) = (msg.mine, msg.author);
+        let group = &mut self.data.groups[g];
+        let before = group.later.clone();
+        group
+            .later
+            .retain(|l| l.rung || !later_matches_event(l, id, msg_mine, msg_author));
+        queue(
+            &mut group.later,
+            data::Later {
+                at,
+                remind: true,
+                of: Some(id),
+                author: Some(msg_author.unwrap_or(own)),
+                author_mine: msg_mine,
+                event_offset: Some(offset),
+                ..Default::default()
+            },
+        );
+        if self.persist() {
+            return Ok(());
+        }
+        self.data.groups[g].later = before;
+        self.persist();
+        Err("cannot save: nothing was planned".into())
     }
 
     pub fn group_poll(&self, g: usize, m: usize) -> Option<PollView> {
@@ -1295,8 +1622,8 @@ impl Engine {
         }
         let target = self.group_target(g, m)?;
         let msg = &mut self.data.groups[g].messages[m];
-        if msg.poll.is_some() {
-            return Err("a poll cannot be edited".into());
+        if msg.poll.is_some() || msg.event.is_some() {
+            return Err("a poll or event cannot be edited".into());
         }
         if !msg.mine {
             return Err("only your own messages can be changed".into());
@@ -1578,6 +1905,8 @@ impl Engine {
                         | Body::React { .. }
                         | Body::Vote { .. }
                         | Body::PollClose { .. }
+                        | Body::Rsvp { .. }
+                        | Body::EventChange { .. }
                         | Body::ModDelete { .. }
                         | Body::ModMute { .. }
                 )
@@ -1585,7 +1914,13 @@ impl Engine {
                 next += 1;
                 continue;
             }
-            if matches!(body, Body::Vote { .. } | Body::PollClose { .. }) {
+            if matches!(
+                body,
+                Body::Vote { .. }
+                    | Body::PollClose { .. }
+                    | Body::Rsvp { .. }
+                    | Body::EventChange { .. }
+            ) {
                 if self.data.groups[g].poll_outbox_id.is_none() {
                     self.data.groups[g].poll_outbox_id = self.send_group_body(g, body);
                 }
@@ -2314,6 +2649,9 @@ impl Engine {
                     | Body::Poll { .. }
                     | Body::Vote { .. }
                     | Body::PollClose { .. }
+                    | Body::Event { .. }
+                    | Body::Rsvp { .. }
+                    | Body::EventChange { .. }
                     | Body::Edit { .. }
                     | Body::React { .. }
                     | Body::File { .. }
@@ -2350,6 +2688,7 @@ impl Engine {
                     status: if mine { Status::Sent } else { Status::Received },
                     file: None,
                     poll: None,
+                    event: None,
                     author: (!mine).then_some(sender),
                     id: Some(id),
                     reply_to,
@@ -2395,6 +2734,7 @@ impl Engine {
                     author: (!mine).then_some(sender),
                     id: Some(id),
                     poll: Some(Poll::new(options, multi, expires_in)),
+                    event: None,
                     ..Default::default()
                 });
                 if mine || self.apply_mod_tombstone(g, sender, id) {
@@ -2408,6 +2748,111 @@ impl Engine {
                 let gid = group.id;
                 if notify {
                     self.happened.push(Happened::GroupAlert { group: gid });
+                }
+            }
+            Body::Event {
+                id,
+                expires_in,
+                title,
+                starts_at,
+                duration,
+                place,
+                ..
+            } => {
+                if !event_time_ok(starts_at, now()) {
+                    return;
+                }
+                let at = now();
+                let group = &mut self.data.groups[g];
+                if group
+                    .messages
+                    .iter()
+                    .any(|m| m.id == Some(id) && (m.author == Some(sender) || (m.mine && mine)))
+                {
+                    return;
+                }
+                group.messages.push(Msg {
+                    mine,
+                    text: title,
+                    at,
+                    expires_at: expires_in.map(|s| at + u64::from(s)),
+                    status: if mine { Status::Sent } else { Status::Received },
+                    file: None,
+                    poll: None,
+                    event: Some(EventData::new(starts_at, duration, place, expires_in)),
+                    author: (!mine).then_some(sender),
+                    id: Some(id),
+                    ..Default::default()
+                });
+                if mine || self.apply_mod_tombstone(g, sender, id) {
+                    return;
+                }
+                let group = &mut self.data.groups[g];
+                if self.open_group != Some(group.id) {
+                    group.unread += 1;
+                }
+                let notify = !muted(group.muted_until);
+                let gid = group.id;
+                if notify {
+                    self.happened.push(Happened::GroupAlert { group: gid });
+                }
+            }
+            Body::Rsvp {
+                target,
+                author,
+                answer,
+                seq,
+            } => {
+                if target.theirs != (author != sender) {
+                    return;
+                }
+                let group = &mut self.data.groups[g];
+                let Some(row) = group.event_row(author, target.id, own, now()) else {
+                    return;
+                };
+                let Some(event) = group.messages[row].event.as_mut() else {
+                    return;
+                };
+                let notify = author == own
+                    && !mine
+                    && answer != proto::RSVP_WITHDRAW
+                    && !muted(group.muted_until);
+                if event.set_rsvp(Rsvp {
+                    member: sender,
+                    device,
+                    seq,
+                    answer,
+                }) == Ok(true)
+                    && notify
+                {
+                    self.happened.push(Happened::GroupAlert { group: group.id });
+                }
+            }
+            Body::EventChange { id, seq, change } => {
+                let valid = match &change {
+                    EventUpdate::Time { starts_at, .. } => event_time_ok(*starts_at, now()),
+                    EventUpdate::Cancel => true,
+                };
+                if !valid {
+                    return;
+                }
+                let mut applied = false;
+                let mut notify = false;
+                {
+                    let group = &mut self.data.groups[g];
+                    if let Some(row) = group.event_row(sender, id, own, now())
+                        && let Some(event) = group.messages[row].event.as_mut()
+                    {
+                        applied = event.apply_change(device, seq, &change);
+                        notify = applied && !mine && !muted(group.muted_until);
+                    }
+                }
+                if applied {
+                    self.sync_event_reminders(g, id);
+                    if notify {
+                        let gid = self.data.groups[g].id;
+                        self.happened.push(Happened::GroupAlert { group: gid });
+                    }
                 }
             }
             Body::Vote {
@@ -2505,14 +2950,20 @@ impl Engine {
                 }
             }
             Body::Delete { id } => {
+                let mut event_deleted = false;
                 if let Some(m) = self.data.groups[g].messages.iter_mut().find(|m| {
                     m.id == Some(id)
                         && !m.deleted
-                        && (m.author == Some(sender) || (mine && m.mine && m.poll.is_some()))
+                        && (m.author == Some(sender)
+                            || (mine && m.mine && (m.poll.is_some() || m.event.is_some())))
                 }) {
+                    event_deleted = m.event.is_some();
                     m.wipe();
                     self.data.groups[g].reactions.retain(|(x, _, _)| *x != id);
                     self.data.groups[g].prune_poll_outbox(own, now());
+                }
+                if event_deleted {
+                    self.sync_event_reminders(g, id);
                 }
             }
             Body::React { target, reaction } => {
@@ -3642,6 +4093,7 @@ impl Engine {
                     list_no,
                 },
             );
+            self.sync_event_reminders(g, target.id);
         }
         changed
     }
@@ -4194,6 +4646,7 @@ impl Engine {
             status: Status::System,
             file: None,
             poll: None,
+            event: None,
             ..Default::default()
         });
     }
@@ -5513,6 +5966,7 @@ mod tests {
                 status: Status::Received,
                 file: None,
                 poll: None,
+                event: None,
                 author: Some(author),
                 id: Some(id),
                 ..Default::default()
@@ -5575,6 +6029,7 @@ mod tests {
             status: Status::Received,
             file: None,
             poll: None,
+            event: None,
             author: Some(author),
             id: Some(77),
             ..Default::default()

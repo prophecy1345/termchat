@@ -421,6 +421,7 @@ impl Engine {
             status: Status::Queued,
             file: Some(file),
             poll: None,
+            event: None,
             id: Some(id),
             ..Default::default()
         });

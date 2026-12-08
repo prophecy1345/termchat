@@ -471,6 +471,7 @@ impl Engine {
                         large: Some(Large::default()),
                     }),
                     poll: None,
+                    event: None,
                     ..Default::default()
                 });
                 let key = self.data.contacts[i].key;

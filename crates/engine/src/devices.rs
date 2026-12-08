@@ -1134,6 +1134,7 @@ impl Engine {
                     id: Some(id),
                     reply_to,
                     poll: None,
+                    event: None,
                     ..Default::default()
                 });
             }
@@ -1150,6 +1151,7 @@ impl Engine {
                     file: None,
                     unfetched: false,
                     poll: None,
+                    event: None,
                     ..Default::default()
                 });
             }
@@ -1216,6 +1218,7 @@ impl Engine {
                     }),
                     unfetched: false,
                     poll: None,
+                    event: None,
                     ..Default::default()
                 });
             }
