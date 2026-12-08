@@ -1,6 +1,6 @@
 # ADR-030: keys known by someone's word, and addresses from peers
 
-Status: **accepted** by the maintainer (2026-11-19), whole. Sections 2, 3, 5, 7 and finding 8 shipped in 0.16.1; sections 1, 4 and 6 in 0.17.0 (level 4). §7: a fair share once full, in 0.17.1. Русская версия: [030-keys-by-someones-word.ru.md](030-keys-by-someones-word.ru.md).
+Status: **accepted** by the maintainer (2026-11-19), whole. Sections 2, 3, 5, 7 and finding 8 shipped in 0.16.1; sections 1, 4 and 6 in 0.17.0 (level 4). §7: a fair share once full, in 0.17.1. Русская версия: [030-keys-by-someones-word.ru.md](030-keys-by-someones-word.ru.md). Amendment 1 (why messages are missing) proposed 2026-12-08.
 
 ## Context
 
@@ -63,3 +63,40 @@ Sections 5 (links never fail to start, the address check) and 3 need no wire cha
 
 - **Local rules only, no proof (sections 2 and 3 alone):** stops the attacks found, but a list could still name a key we have not met yet, and every new feature would need to remember the rule.
 - **A fingerprint over both keys:** every contact would have to verify again.
+
+## Amendment 1 (2026-12-08, proposed): why messages are missing
+
+Today a gap in `seq` (chats) or in Megolm indexes (groups, section 6) shows one line, "⚠ N message(s) missing so far", with no reason. This amendment says the reason when the device really knows it, and says "reason unknown" when it does not (rule 10). Nothing new goes on the wire, no level changes, and the cryptography does not change.
+
+### Findings
+
+1. **A newer format, in a group.** `GroupInner::from_padded` has no unknown-kind path, unlike `Inner`. A body kind added after the reader's version (polls, events, pins, ADR-067 profiles) fails to decode. `Groups::decrypt` returns before it marks the index as read, so the next message from that device makes it a gap. Older clients see "missing" lines that are only a version difference.
+2. **A newer format, in a chat.** An unknown kind already decodes as `Body::Unknown`, counts in `seq` and is skipped (protocol.md, section 7). A known kind that fails to decode or breaks a limit (a newer field, or a broken client) does not: Olm has already advanced, and `seq` is never accepted, so it becomes a gap.
+3. **Not decrypted.** `seq` and the sender are inside the ciphertext, so a failed decryption cannot be tied to a number. A relay can also put garbage in any queue. It stays in the status bar, as now.
+4. **Offline too long.** The relay drops envelopes older than `QUEUE_TTL_DAYS` (14). The engine does not record when it last fetched.
+5. **The queue is gone.** On `UnknownQueue` for our own queue (idle for 90 days, or the relay lost its database) the engine makes a new queue. What was in the old one is gone.
+6. **Not gaps:** `QueueFull` and rate limits (the sender retries), the disappearing timer and deletion (the message arrives and its `seq` counts).
+
+### Decision
+
+1. **Groups skip unknown kinds as chats do.** `GroupInner::from_padded` gets the same unknown-kind path as `Inner`: after a valid head (`sender`, `group`) a kind at or past `KNOWN_KINDS` decodes as `Body::Unknown`. Sender and group are checked as for any group message, the index is marked as read, and the engine ignores the body. A newer ignorable kind is then no gap and shows nothing, as in chats.
+2. **Authentic but unreadable is counted apart.** When the plaintext is authentic but does not decode (finding 2, and a known group kind that fails), the core reads only the head. If the head is valid and names the right sender and recipient or group, the core accepts the `seq` or index and adds one to an `unreadable` counter in the same session state (`#[serde(default)]`). If the head is not valid either, nothing changes from today. The engine shows a separate line: "⚠ N message(s) could not be read, probably a newer format. Update termchat.app". The count comes only from messages that the sender's own session authenticated, so a relay cannot raise it.
+3. **Last fetch is kept.** Per relay, the engine keeps the time of the last successful subscribe to our queues (`synced_at`, local, plain). When a link comes up again more than 14 days after `synced_at`, the engine records that absence (`away: Option<(from, to)>`, the latest one only).
+4. **Queue loss is kept.** When the engine renews a queue after `UnknownQueue`, it records the time on that chat or group reader (`queue_lost_at`, the latest only).
+5. **The reason is chosen when the line changes.** The missing line becomes "⚠ N message(s) missing so far: REASON", where REASON is the first that applies:
+   - "the relay lost this chat's queue" (or "this group's reader"), if `queue_lost_at` is after the last message read before the gap;
+   - "you were offline longer than the relay keeps messages (14 days)", if a recorded absence is after that message;
+   - otherwise "reason unknown: the relay or the network may have lost them".
+   It is the same text in the TUI, desktop and Android. There is no Update button: termchat.app is updated by brew, F-Droid, Play or a download, and the app does not know which.
+6. **Decrypt failures stay in the status bar** (finding 3). The chat must not hold a line a relay can cause at will.
+7. **Not in backups.** `synced_at`, `away` and `queue_lost_at` are local facts about this device and are not backed up. The `unreadable` counter lives in the session state and goes wherever that state goes.
+
+### Limits
+
+- A client older than this amendment keeps showing "missing" for newer group kinds; only an update stops it.
+- The reasons in 5 are inferred from timing, not proven per message. "Reason unknown" is the honest default.
+- A relay that withholds messages while we stay connected still shows as "reason unknown", which is what section 6 is for.
+
+### Tests
+
+Each reason has a test: a new group kind is no gap; a malformed known kind in a chat and in a group counts as unreadable and not as missing; a bad head leaves today's behaviour; an absence over 14 days and a renewed queue pick their text; the order in 5; old state files open unchanged.
