@@ -135,6 +135,14 @@ that shows when someone was active, for as long as Prometheus keeps it.
   so the admin could read (as ciphertext) and delete what waits for a
   member. A reader past its quota or its rate limit loses group messages;
   as in a chat, the gap shows as "messages missing" (ADR-030).
+- **Group events** (ADR-066). Titles, places, times, answers and the
+  author's time changes are end-to-end encrypted group content, visible to
+  every member and to anyone who later reads these devices. Only the author
+  writes the time; admins and moderators can remove a whole event through
+  ordinary moderation but cannot change it. Reminders are local, but while
+  the state is unlocked they disclose the chosen event time on this device.
+  On the wire an event time is Unix UTC; the local time zone never leaves
+  the device.
 - **Several admins** (ADR-042). A group has a main admin and up to three
   more. Every member checks each change against the admin list in force, not
   on the signer's word: another admin can only invite their own contacts and

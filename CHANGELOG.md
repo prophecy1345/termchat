@@ -3,6 +3,13 @@
 Shown inside termchat.app: Ctrl+P, n in the terminal, Settings → What's new in
 the desktop app.
 
+## Unreleased
+
+- Groups: members can create end-to-end encrypted events with Going, Maybe
+  and Can't go answers. The author can move or cancel the time, and each
+  device can keep one local reminder at the start, 15 minutes or 1 hour
+  before it.
+
 ## 0.63.1
 
 - Groups: a muted member can still delete their own messages while an edit,

@@ -92,6 +92,10 @@ Open **New poll** in a private group, enter a question and two to ten options, a
 
 Choose a selected option again to withdraw it. Each bar shows the share of voters who chose that option. Group members can open **Voters** to see who chose each option. Only the author can **Close poll**. The group's disappearing timer removes the poll and its votes together. A member using an older client will miss the poll without an alert to the author.
 
+## Group events
+
+Open **New event** in a private group, enter a title, start as `YYYY-MM-DD HH:MM`, an optional duration in minutes and an optional place. The time is read in the device local zone; if the system cannot say it, the apps use and mark UTC. Members answer **Going**, **Maybe** or **Can't go**; choosing the same answer again withdraws it. Only the author can **Change time** or **Cancel event**. **Remind me** offers **At start**, **15 min before** and **1 hour before**; the reminder is local, moves after a time change, and goes away with cancellation, deletion or expiry. Title and place cannot be edited. Events are end-to-end encrypted like other group messages and disappear with the group timer.
+
 ## Send later
 
 Write a message now and let it go later: in 10 minutes, 1, 3 or 8 hours, or a day. On Android long-press **Send**; in the desktop app right-click **SEND**; in the terminal type the message, then **Ctrl+P**, **u** and a number. What waits is listed over the field (on Android and the desktop) or in the same **Ctrl+P**, **u** window (terminal), where you can cancel it.

@@ -86,7 +86,7 @@ A small private group of up to 32 devices (32 people with one each; fewer when m
 - **New group:** **Ctrl+P**, then **g**, and a name. You are its main admin.
 - **Invite:** in the group, **Ctrl+R** opens the members, **a** lists contacts you can invite. Any admin invites, only their own contacts, on a version that knows groups.
 - **Join:** the invite comes in your chat with the admin who invited you; **Ctrl+Y** there joins.
-- **In the group:** edits, deletes and reactions work as in a chat, and an answer opens the message's [thread](messages.md#threads). Each member's name has a colour of its own, the same on every device. Only the main admin sets the timer (**Ctrl+T**).
+- **In the group:** edits, deletes and reactions work as in a chat, and an answer opens the message's [thread](messages.md#threads). Each member's name has a colour of its own, the same on every device. Only the main admin sets the timer (**Ctrl+T**). Polls and events are created from the group header or **Ctrl+P**; see [Messages](messages.md#group-events).
 - **Documents:** **Ctrl+L** sends one (up to 1 MiB, one at a time), **Ctrl+G** saves the newest one received, as in a chat.
 - **Remove:** **Ctrl+R**, pick the member, **x** (main admin only). The group moves to a new queue; they read nothing from then on.
 - **Moderation log:** **Ctrl+R**, then **l**. It shows the verified member, admin, moderator and pin actions this device knows, newest first; it starts when this device joins and starts anew after Clear history or a rejoin. Rows whose signer cannot be verified after a catch-up gap are marked.
