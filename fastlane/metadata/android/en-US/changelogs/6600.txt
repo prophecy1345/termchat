@@ -1,0 +1,1 @@
+Groups: your own nickname and icon in each group. The missing-messages line says why. Event card laid out in rows; Change time refuses dates that do not exist. Fixes from two reviews of 0.65.0.

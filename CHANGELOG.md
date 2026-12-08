@@ -3,7 +3,7 @@
 Shown inside termchat.app: Ctrl+P, n in the terminal, Settings → What's new in
 the desktop app.
 
-## Unreleased
+## 0.66.0
 
 - Groups: choose your own nickname and one of the fifteen icons in each
   private group with **Your group profile** in the group menu. Everyone in
@@ -12,6 +12,20 @@ the desktop app.
   collide, spell a role word or mix look-alike scripts show five fingerprint
   digits on both sides. New members and newly linked devices learn the
   current profiles end-to-end encrypted when they join.
+- Chats and groups: the missing-messages line says why, when it can: the
+  relay lost the chat's queue, you were offline longer than the relay keeps
+  messages (14 days), or the reason is unknown. Messages that arrived whole
+  but come in a newer format are counted apart, with a hint to update.
+- Events: the card lays out its answers and buttons in rows on every
+  client; Change time on Android starts from the current time and refuses
+  dates that do not exist. A local time the clocks skip is refused, and one
+  they pass twice asks for an offset such as +02:00.
+- Fixes from two reviews of 0.65.0: a restore that fails keeps the old
+  state; a reminder of a message whose timer ran out no longer rings, and
+  deleting an event removes its reminders; a report confirms the block, not
+  that the operator keeps the report; the relay stores a group message for
+  all readers in one transaction and warns when others can read its
+  database; partly received documents are never written through a link.
 
 ## 0.65.0
 
