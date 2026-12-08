@@ -374,19 +374,16 @@ private fun MuteMember(m: Model, index: UInt, fp: String, name: String, fail: (T
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("Their app stops offering the input, and apps hide what they write during the timeout. A modified client can still write: this is a cooperative timeout, not a ban.", style = Tc.mono)
                 member?.mutedUntil?.let { Text("Muted until ${laterAt(context, it)} now.", style = Tc.small.copy(color = Tc.warn)) }
-            }
-        },
-        confirmButton = {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                // A column: five buttons in one row do not fit a narrow phone.
                 listOf("1 hour" to 3600uL, "1 day" to 86400uL, "7 days" to 604800uL).forEach { (label, seconds) ->
-                    Flat(label, color = Tc.lime) {
+                    Flat(label, color = Tc.lime, modifier = Modifier.fillMaxWidth()) {
                         runCatching { a.muteMember(index, fp, seconds) }.onFailure(fail)
                         close()
                     }
                 }
             }
         },
-        dismissButton = {
+        confirmButton = {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (member?.mutedUntil != null) Flat("Unmute", color = Tc.warn) {
                     runCatching { a.unmuteMember(index, fp) }.onFailure(fail)
