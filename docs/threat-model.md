@@ -125,6 +125,9 @@ that shows when someone was active, for as long as Prometheus keeps it.
   size is visible to its operator. Key shares come in bursts when someone
   joins or leaves, which shows membership changes. It cannot read the name,
   the member list or the messages, and does not know who the admin is.
+  A nickname and icon a member chooses inside a group (ADR-067) are visible
+  to every member of that group; roles come only from the signed admin and
+  moderator lists, never from display names.
   Members who are not each other's contacts trust the admin's signed list
   for who the others are, until they compare safety numbers. A new member
   reads nothing from before they joined; a removed one nothing after.

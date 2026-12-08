@@ -82,6 +82,16 @@ If the first message is deleted, the thread stays readable and can still be answ
 
 Emoji are pixel sprites in the style of the reactions, written as `:smile:` in the text. The desktop and Android draw them in the colours of your theme; the terminal shows the text. Pick one with the smile button at the end of the formatting buttons, or **Ctrl+J** on the desktop and in the terminal. Your own packs, their file format and **Add pack**, **Forward**, **Save**, **Delete** and **Ask for pack**: [Emoji and packs](https://github.com/prophecy1345/termchat/blob/main/docs/emoji-packs.md).
 
+## Your group profile
+
+In each private group you can choose a nickname and one of the fifteen icons that count only in that group. Open **Your group profile** in the group menu, type a nickname (an empty field is your roster nickname) and pick an icon or the letter, then save. Everyone in the group then sees that name and icon next to what you write, in the members list, in polls and events. Until you choose anything, nothing changes: the group shows the nickname the admin's roster copied when you joined, and the letter.
+
+- **Terminal:** in the group **Ctrl+P**, **y**; **Tab** cycles the icon, **Enter** saves.
+- **Desktop:** group menu → **Your group profile**, then **Save**.
+- **Android:** group menu → **Your group profile**, then the check mark.
+
+Names are not unique in a group. If yours matches another member's, spells a role word like "admin", or mixes look-alike Latin and Cyrillic letters, the apps add the first five digits of the member's fingerprint to both sides, so nobody passes for someone else or for a role. Roles themselves only ever come from the signed admin and moderator lists. A member who leaves keeps their last name next to what they wrote, but not the icon. New members and newly linked devices learn the current names and icons directly from the other members, end-to-end encrypted like everything else.
+
 ## Group polls
 
 Open **New poll** in a private group, enter a question and two to ten options, and turn on **Multiple answers** to allow more than one choice. The question and options are fixed once the poll is sent.

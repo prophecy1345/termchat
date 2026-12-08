@@ -3,6 +3,16 @@
 Shown inside termchat.app: Ctrl+P, n in the terminal, Settings → What's new in
 the desktop app.
 
+## Unreleased
+
+- Groups: choose your own nickname and one of the fifteen icons in each
+  private group with **Your group profile** in the group menu. Everyone in
+  the group sees them in the feed, the members list, polls and events; an
+  empty nickname is the roster one, the letter is no icon. Names that
+  collide, spell a role word or mix look-alike scripts show five fingerprint
+  digits on both sides. New members and newly linked devices learn the
+  current profiles end-to-end encrypted when they join.
+
 ## 0.65.0
 
 - Events: the chosen answer and reminder show as pressed in the terminal,
