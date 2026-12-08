@@ -2849,6 +2849,25 @@ fn messages(ui: &mut egui::Ui, p: &Pal, v: View) -> Option<Act> {
                             event.cant_go.len(),
                             state
                         ));
+                        for (label, answers) in [
+                            ("Going", &event.going),
+                            ("Maybe", &event.maybe),
+                            ("Can't go", &event.cant_go),
+                        ] {
+                            if !answers.is_empty() {
+                                ui.label(format!(
+                                    "{label}: {}",
+                                    answers
+                                        .iter()
+                                        .map(|answer| answer.name.as_str())
+                                        .collect::<Vec<_>>()
+                                        .join(", ")
+                                ));
+                            }
+                        }
+                        if event.reminder {
+                            ui.label(RichText::new("Reminder set").color(p.accent));
+                        }
                         if v.picked.is_none() {
                             ui.horizontal_wrapped(|ui| {
                                 for (label, answer) in [("Going", 1), ("Maybe", 2), ("Can't go", 3)]
@@ -2857,22 +2876,23 @@ fn messages(ui: &mut egui::Ui, p: &Pal, v: View) -> Option<Act> {
                                         .add_enabled(event.active, egui::Button::new(label))
                                         .clicked()
                                     {
+                                        let answer = if event.own_answer == answer {
+                                            0
+                                        } else {
+                                            answer
+                                        };
                                         act = Some(Act::Rsvp(n, answer));
                                     }
-                                }
-                                if event.active
-                                    && event.own_answer != 0
-                                    && ui.button("Withdraw").clicked()
-                                {
-                                    act = Some(Act::Rsvp(n, 0));
                                 }
                             });
                             if !event.cancelled {
                                 ui.horizontal_wrapped(|ui| {
                                     ui.label("Remind me");
-                                    for (label, offset) in
-                                        [("At start", 0), ("15 min", 900), ("1 hour", 3600)]
-                                    {
+                                    for (label, offset) in [
+                                        ("At start", 0),
+                                        ("15 min before", 900),
+                                        ("1 hour before", 3600),
+                                    ] {
                                         if ui.button(label).clicked() {
                                             act = Some(Act::EventRemind(n, offset));
                                         }
@@ -2990,7 +3010,11 @@ fn messages(ui: &mut egui::Ui, p: &Pal, v: View) -> Option<Act> {
                             }
                         });
                     }
-                    if m.mine && m.file.is_none() && m.poll.is_none() && ui.button("Edit").clicked()
+                    if m.mine
+                        && m.file.is_none()
+                        && m.poll.is_none()
+                        && m.event.is_none()
+                        && ui.button("Edit").clicked()
                     {
                         act = Some(Act::Edit(n));
                         ui.close();
