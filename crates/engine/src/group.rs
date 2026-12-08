@@ -1046,7 +1046,9 @@ impl Engine {
         let event = msg.event.as_ref()?;
         let own = self.identity_key();
         let answer = |member, device, seq, answer| {
-            let name = clean(group.name_of(&member).unwrap_or("someone"));
+            let name = group
+                .display_name_of(&member)
+                .unwrap_or_else(|| "someone".into());
             (
                 answer,
                 EventAnswer { name, key: member },
@@ -1324,7 +1326,9 @@ impl Engine {
                 continue;
             }
             voters += 1;
-            let name = clean(group.name_of(&ballot.member).unwrap_or("someone"));
+            let name = group
+                .display_name_of(&ballot.member)
+                .unwrap_or_else(|| "someone".into());
             for choice in &ballot.choices {
                 if let Some(option) = options.get_mut(usize::from(*choice)) {
                     option.voters.push(name.clone());
@@ -1925,6 +1929,7 @@ impl Engine {
                         | Body::EventChange { .. }
                         | Body::ModDelete { .. }
                         | Body::ModMute { .. }
+                        | Body::GroupProfile { .. }
                 )
             {
                 next += 1;
@@ -2036,13 +2041,26 @@ impl Engine {
                     group: gid,
                     key: SecretBytes(key.to_vec()),
                 };
+                // ADR-067, section 5: next to the first key share, one copy
+                // of our current winning write, byte-for-byte. `profiles_sent`
+                // survives rotations, so unchanged profiles never rebroadcast.
+                let copy = self.profile_copy_for(g, &m.ed25519);
                 match owner.filter(|_| contact.is_none()) {
                     Some(owner) => {
                         self.transmit_device(&owner, m.ed25519, body);
+                        if let Some(copy) = copy {
+                            self.transmit_device(&owner, m.ed25519, copy);
+                            self.data.groups[g].profiles_sent.push(m.ed25519);
+                        }
                         self.data.groups[g].shared.push(m.ed25519);
                     }
                     None => {
                         if self.transmit(&m.ed25519, body).is_ok() {
+                            if let Some(copy) = copy
+                                && self.transmit(&m.ed25519, copy).is_ok()
+                            {
+                                self.data.groups[g].profiles_sent.push(m.ed25519);
+                            }
                             self.data.groups[g].shared.push(m.ed25519);
                         }
                     }
@@ -2052,6 +2070,27 @@ impl Engine {
             }
         }
         self.persist();
+    }
+
+    /// ADR-067: our current winning write as a catch-up copy for device
+    /// `who`, when it is non-default and no copy went to that device yet.
+    fn profile_copy_for(&self, g: usize, who: &Ed25519Key) -> Option<Body> {
+        let group = &self.data.groups[g];
+        if group.profiles_sent.contains(who) {
+            return None;
+        }
+        let own = self.identity_key();
+        let w = group.profile_of(&own)?;
+        if w.is_default() {
+            return None;
+        }
+        Some(Body::GroupProfile {
+            group: group.id,
+            seq: w.seq,
+            device: w.device,
+            nickname: w.nickname.clone(),
+            icon: w.icon,
+        })
     }
 
     /// Members we have never talked to become known to the crypto core by
@@ -2308,6 +2347,32 @@ impl Engine {
                 ) {
                     self.data.groups[g].shared.push(m.ed25519);
                     self.persist();
+                    // ADR-067, section 5: the catch-up copy rides the same
+                    // one-to-one channel, right after the first key share.
+                    if let Some(copy) = self.profile_copy_for(g, &m.ed25519) {
+                        let sealed = {
+                            let mut core = self.core();
+                            core.encrypt(&m.ed25519, copy).ok()
+                        };
+                        if let Some(copy) = sealed {
+                            let client_id = self.data.groups[g].next_client_id;
+                            self.data.groups[g].next_client_id += 1;
+                            if !self.persist() {
+                                return;
+                            }
+                            if self.group_send_ciphertext(
+                                g,
+                                ClientFrame::Send {
+                                    client_id,
+                                    send_id,
+                                    envelope: copy,
+                                },
+                            ) {
+                                self.data.groups[g].profiles_sent.push(m.ed25519);
+                                self.persist();
+                            }
+                        }
+                    }
                 }
             }
             ServerFrame::Deliver {
@@ -2673,6 +2738,7 @@ impl Engine {
                     | Body::File { .. }
                     | Body::ModDelete { .. }
                     | Body::ModMute { .. }
+                    | Body::GroupProfile { .. }
             )
         {
             return;
@@ -3046,6 +3112,27 @@ impl Engine {
                     self.wait_for_group_move(g);
                 }
             }
+            // ADR-067: the write belongs to the member whose device sent it.
+            // Both bindings are checked, not trusted; a mismatch is dropped.
+            // No history row, unread count or alert comes of it (section 4).
+            Body::GroupProfile {
+                group,
+                seq,
+                device: writer,
+                nickname,
+                icon,
+            } if group == self.data.groups[g].id && writer == device => {
+                let write = crate::data::ProfileWrite {
+                    seq,
+                    device: writer,
+                    nickname,
+                    icon,
+                    broadcast: true,
+                };
+                if self.data.groups[g].apply_profile(sender, write) {
+                    self.persist();
+                }
+            }
             _ => {}
         }
     }
@@ -3271,7 +3358,7 @@ impl Engine {
         };
         let winner = self.data.groups[g].roster.as_ref().map(|r| r.admin);
         let name = winner
-            .and_then(|k| self.data.groups[g].name_of(&k).map(clean))
+            .and_then(|k| self.data.groups[g].display_name_of(&k))
             .unwrap_or_else(|| "another admin".into());
         self.group_system(
             g,
@@ -3405,7 +3492,7 @@ impl Engine {
             group.handed_by =
                 (new.first() == Some(&me) && old.first() == Some(&signer)).then_some(signer);
         }
-        let name = |k: &Ed25519Key| group.name_of(k).map_or("someone".into(), clean);
+        let name = |k: &Ed25519Key| group.display_name_of(k).unwrap_or_else(|| "someone".into());
         match (old.first(), new.first()) {
             (Some(was), Some(main)) if handed && *was == signer => {
                 lines.push(format!(
@@ -3564,9 +3651,8 @@ impl Engine {
             .member_devices
             .retain(|(m, ..)| m != who);
         let name = self.data.groups[g]
-            .name_of(who)
-            .unwrap_or("someone")
-            .to_string();
+            .display_name_of(who)
+            .unwrap_or_else(|| "someone".into());
         self.group_system(g, format!("you removed {name}"));
         self.persist();
         Ok(())
@@ -3950,21 +4036,11 @@ impl Engine {
             return self.name(&self.data.contacts[i]);
         }
         let short: String = termchat_core::fingerprint(key).chars().take(11).collect();
-        let group = &self.data.groups[g];
-        let nick = group
-            .members()
-            .iter()
-            .find(|m| m.ed25519 == *key)
-            .map(|m| m.nickname.clone())
-            .or_else(|| {
-                group
-                    .former
-                    .iter()
-                    .find(|(k, _)| k == key)
-                    .map(|(_, n)| n.clone())
-            });
-        match nick {
-            Some(nick) if !clean(&nick).is_empty() => format!("{}·{}", clean(&nick), short),
+        // ADR-067, section 8: for non-contacts the shared resolver's base
+        // name, profile nicknames and frozen former names included. The log's
+        // own eleven-digit suffix already keeps every collision apart.
+        match self.data.groups[g].base_name_of(key) {
+            Some(nick) => format!("{nick}·{short}"),
             _ => short,
         }
     }
@@ -4647,13 +4723,96 @@ impl Engine {
             .collect()
     }
 
-    /// What a member is called in group `g`: their roster nickname.
+    /// What a member is called in group `g` (ADR-067): the display name the
+    /// shared resolver gives, profile nickname and collision suffix included.
     fn member_name(&self, g: usize, who: &Ed25519Key) -> String {
         self.data.groups[g]
-            .members()
-            .iter()
-            .find(|m| m.ed25519 == *who)
-            .map_or_else(|| "someone".to_string(), |m| clean(&m.nickname))
+            .display_name_of(who)
+            .unwrap_or_else(|| "someone".to_string())
+    }
+
+    /// ADR-067: our current profile write in group `g`, for the form:
+    /// (nickname, icon), each `None` for the roster/letter fallback.
+    pub fn group_profile(&self, g: usize) -> (Option<String>, Option<u8>) {
+        let own = self.identity_key();
+        match self.data.groups.get(g).and_then(|x| x.profile_of(&own)) {
+            Some(w) => (w.nickname.clone(), w.icon),
+            None => (None, None),
+        }
+    }
+
+    /// ADR-067: writes our name and icon in group `g`. An empty nickname is
+    /// no group nickname; the write is applied when queued and goes out in
+    /// the group like a vote. Saving what already stands writes nothing.
+    pub fn set_group_profile(
+        &mut self,
+        g: usize,
+        nickname: Option<String>,
+        icon: Option<u8>,
+    ) -> Result<(), String> {
+        if !self.group_locally_joined(g) {
+            return Err("you are not in this group".into());
+        }
+        let own = self.identity_key();
+        let group = &self.data.groups[g];
+        if Self::member_muted(group, &own, now()) {
+            return Err("you are timed out in this group".into());
+        }
+        let nickname = nickname
+            .map(|n| n.trim().to_string())
+            .filter(|n| !n.is_empty());
+        if let Some(n) = &nickname {
+            proto::check_nickname(n).map_err(|_| "nickname: 1-64 bytes, no control characters")?;
+        }
+        if icon.is_some_and(|i| i >= proto::GROUP_ICON_COUNT) {
+            return Err("no such icon".into());
+        }
+        let group = &self.data.groups[g];
+        let best = group.profile_of(&own).map_or(0, |w| w.seq);
+        if group
+            .profile_of(&own)
+            .is_some_and(|w| w.nickname == nickname && w.icon == icon)
+            || (best == 0 && nickname.is_none() && icon.is_none())
+        {
+            // Saving what already stands is no write at all; in particular
+            // the all-default state sends the reset only over a non-default
+            // profile (ADR-067, section 10).
+            return Ok(());
+        }
+        // ADR-067, section 3: the Lamport-style next sequence, so a backup
+        // restore cannot strand later writes under the group's newer register.
+        let seq = best.saturating_add(1).max(now());
+        let device = self.me();
+        let write = crate::data::ProfileWrite {
+            seq,
+            device,
+            nickname: nickname.clone(),
+            icon,
+            broadcast: true,
+        };
+        let body = Body::GroupProfile {
+            group: self.data.groups[g].id,
+            seq,
+            device,
+            nickname,
+            icon,
+        };
+        let previous = self.data.groups[g].profile_of(&own).cloned();
+        let group = &mut self.data.groups[g];
+        group.apply_profile(own, write);
+        group.outbox.push(body);
+        if !self.persist() {
+            let group = &mut self.data.groups[g];
+            group.profiles.retain(|(k, _)| *k != own);
+            if let Some(old) = previous {
+                group.profiles.push((own, old));
+            }
+            group.outbox.pop();
+            self.persist();
+            return Err(GROUP_SAVE_FAILED.into());
+        }
+        self.flush_group(g);
+        Ok(())
     }
 
     /// ADR-030, section 6: a relay that withholds group messages is noticed.
@@ -5124,7 +5283,8 @@ impl Engine {
             | Body::GroupModerators { .. }
             | Body::GroupMove { .. }
             | Body::GroupLeave { .. }
-            | Body::GroupAdminKeys { .. }) => self.group_from(from, None, body),
+            | Body::GroupAdminKeys { .. }
+            | Body::GroupProfile { .. }) => self.group_from(from, None, body),
             _ => {}
         }
     }
@@ -5368,6 +5528,39 @@ impl Engine {
                 );
                 self.group_system(g, "the admin removed you from the group".to_string());
                 self.lose_group_access(g);
+            }
+            // ADR-067, section 5: a catch-up copy next to the first key
+            // share. It can create or replace the register only while no
+            // broadcast write stands for that member; what cannot yet be
+            // attributed is dropped and falls back to the roster nickname.
+            Body::GroupProfile {
+                group,
+                seq,
+                device,
+                nickname,
+                icon,
+            } => {
+                let Some(g) = self
+                    .data
+                    .groups
+                    .iter()
+                    .position(|x| x.id == group && !x.left)
+                else {
+                    return;
+                };
+                let Some(member) = self.data.groups[g].owner(&from) else {
+                    return;
+                };
+                let write = crate::data::ProfileWrite {
+                    seq,
+                    device,
+                    nickname,
+                    icon,
+                    broadcast: false,
+                };
+                if self.data.groups[g].apply_profile(member, write) {
+                    self.persist();
+                }
             }
             _ => {}
         }
@@ -5844,6 +6037,54 @@ mod tests {
             expires_in: None,
             signature: [0; 64],
         }
+    }
+
+    /// Audit 2026-12-08: a profile write inside Megolm whose `device` is not
+    /// the sender is ignored, as is one naming another group; the same write
+    /// bound to its sender applies.
+    #[test]
+    fn a_profile_write_bound_to_another_device_is_dropped() {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let _guard = rt.enter();
+        let (mut e, _dir) = offline_engine("profile-bind");
+        let me = e.identity_key();
+        let mut group = Group {
+            id: [7; 16],
+            ..Group::default()
+        };
+        let mut r = roster(1, 9, &[2, 9]);
+        r.members.push(RosterMember {
+            ed25519: me,
+            curve25519: me,
+            nickname: "me".into(),
+            reader: [5; 16],
+        });
+        group.set_roster(r, &me);
+        e.data.groups.push(group);
+        let forged = |device, gid| Body::GroupProfile {
+            group: gid,
+            seq: 5,
+            device,
+            nickname: Some("forged".into()),
+            icon: Some(3),
+        };
+        // Bound to a device that is not the Megolm sender: dropped.
+        e.group_body(0, [2; 32], forged([3; 32], [7; 16]));
+        assert!(e.data.groups[0].profile_of(&[2; 32]).is_none());
+        // Naming another group: dropped.
+        e.group_body(0, [2; 32], forged([2; 32], [8; 16]));
+        assert!(e.data.groups[0].profile_of(&[2; 32]).is_none());
+        // Bound to its sender and this group: applies.
+        e.group_body(0, [2; 32], forged([2; 32], [7; 16]));
+        assert_eq!(
+            e.data.groups[0]
+                .profile_of(&[2; 32])
+                .and_then(|w| w.nickname.as_deref()),
+            Some("forged")
+        );
     }
 
     /// ADR-065, section 4: over a catch-up gap the net membership change is

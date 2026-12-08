@@ -71,6 +71,16 @@ enum Shape {
 use Shape::*;
 
 impl ContactIcon {
+    /// ADR-067: the wire-stable index in `ALL`; the order never changes.
+    pub fn index(self) -> u8 {
+        ALL.iter().position(|i| *i == self).unwrap_or(0) as u8
+    }
+
+    /// ADR-067: the icon at a wire index; anything unknown is the letter.
+    pub fn at(index: u8) -> Option<Self> {
+        ALL.get(usize::from(index)).copied()
+    }
+
     /// The name kept in the state; never change one.
     pub fn name(self) -> &'static str {
         match self {

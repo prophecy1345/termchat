@@ -838,7 +838,7 @@ pub fn set_pt_program(path: PathBuf) {
 /// Latin, Cyrillic and Greek letters together: "Аlice" with a Cyrillic А
 /// looks like "Alice" (ADR-007, section 5). Such a name always shows its
 /// fingerprint digits.
-fn mixed_scripts(name: &str) -> bool {
+pub(crate) fn mixed_scripts(name: &str) -> bool {
     let script = |c: char| match c {
         'a'..='z' | 'A'..='Z' | '\u{00C0}'..='\u{024F}' => Some(0),
         '\u{0370}'..='\u{03FF}' => Some(1),
@@ -1907,10 +1907,13 @@ impl Engine {
             let Some(last) = g.messages.last().filter(|m| !m.mine) else {
                 return false;
             };
-            // Our name in the group's roster; before one comes, our nickname.
-            let mut names = g.members().iter().filter(|m| ours.contains(&m.ed25519));
-            match names.next() {
-                Some(m) => mentions(&last.text, &m.nickname),
+            // ADR-067, section 7: the effective group base name is the only
+            // wake-up word; before a roster names us, our identity nickname.
+            let mut keys = g.members().iter().filter(|m| ours.contains(&m.ed25519));
+            match keys.next() {
+                Some(m) => g
+                    .base_name_of(&m.ed25519)
+                    .is_some_and(|name| mentions(&last.text, &name)),
                 None => mentions(&last.text, &data.nickname),
             }
         };
@@ -2869,6 +2872,7 @@ impl Engine {
             | Body::GroupAdmins { .. }
             | Body::GroupModerators { .. }
             | Body::GroupAdminKeys { .. }
+            | Body::GroupProfile { .. }
                 if got.request =>
             {
                 return self.persist();
@@ -2880,7 +2884,8 @@ impl Engine {
             | Body::GroupLeave { .. }
             | Body::GroupAdmins { .. }
             | Body::GroupModerators { .. }
-            | Body::GroupAdminKeys { .. }) => {
+            | Body::GroupAdminKeys { .. }
+            | Body::GroupProfile { .. }) => {
                 self.group_from_contact(i, body);
                 return self.persist();
             }
@@ -2894,9 +2899,6 @@ impl Engine {
             | Body::Event { .. }
             | Body::Rsvp { .. }
             | Body::EventChange { .. } => return self.persist(),
-            // ADR-067: a profile write one to one is only the group catch-up
-            // copy; the engine layer routes it there.
-            Body::GroupProfile { .. } => return self.persist(),
             // ADR-042, amendment 5: these bodies only have meaning inside a group.
             Body::ModDelete { .. } | Body::ModMute { .. } => return self.persist(),
             // Pointing at messages waits for the request to be accepted.
@@ -3921,7 +3923,9 @@ impl Engine {
         let group = self.data.groups.get(g)?;
         let who = |m: &Msg| match (m.mine, m.author) {
             (true, _) => "you".into(),
-            (false, Some(k)) => clean(group.name_of(&k).unwrap_or("someone")),
+            (false, Some(k)) => group
+                .display_name_of(&k)
+                .unwrap_or_else(|| "someone".into()),
             (false, None) => "someone".into(),
         };
         let name = clean(group.name());

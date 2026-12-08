@@ -480,6 +480,36 @@ pub struct Group {
     /// ADR-042, amendment 5: at most one current mute register per member.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub mutes: Vec<MuteWrite>,
+    /// ADR-067: the profile register, at most one write per current member
+    /// identity.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub profiles: Vec<(Ed25519Key, ProfileWrite)>,
+    /// ADR-067: devices our one-to-one catch-up copy already went to; unlike
+    /// `shared`, a Megolm rotation does not clear it, so rotations and moves
+    /// never rebroadcast unchanged profiles.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub profiles_sent: Vec<Ed25519Key>,
+}
+
+/// ADR-067: a member's own name and icon in a group, the last write that
+/// won the `(seq, device)` ordering.
+#[derive(Clone, Serialize, Deserialize)]
+pub struct ProfileWrite {
+    pub seq: u64,
+    /// The device whose write this is; a catch-up copy repeats it unchanged.
+    pub device: Ed25519Key,
+    pub nickname: Option<String>,
+    pub icon: Option<u8>,
+    /// Provenance: written locally or accepted inside Megolm. A one-to-one
+    /// catch-up copy is the only `false` and can never replace a `true`.
+    pub broadcast: bool,
+}
+
+impl ProfileWrite {
+    /// Nothing chosen: no copy is worth sending to a joining device.
+    pub fn is_default(&self) -> bool {
+        self.nickname.is_none() && self.icon.is_none()
+    }
 }
 
 /// The roster ours replaced, to judge a rival of the same number against:
@@ -573,8 +603,27 @@ impl Group {
         if let Some(old) = self.roster.take() {
             for m in old.members {
                 if !roster.members.iter().any(|x| x.ed25519 == m.ed25519) {
+                    // ADR-067: the frozen name is the last effective base
+                    // nickname; the live register and the icon are dropped,
+                    // and rejoining starts from the roster fallback.
+                    let name = self
+                        .profiles
+                        .iter()
+                        .find(|(k, _)| *k == m.ed25519)
+                        .and_then(|(_, w)| w.nickname.clone())
+                        .filter(|n| !crate::engine::clean(n).trim().is_empty())
+                        .unwrap_or(m.nickname);
+                    self.profiles.retain(|(k, _)| *k != m.ed25519);
+                    let devices: Vec<Ed25519Key> = self
+                        .member_devices
+                        .iter()
+                        .filter(|(member, ..)| *member == m.ed25519)
+                        .flat_map(|(_, list, _)| list.devices.iter().map(|d| d.ed25519))
+                        .chain(std::iter::once(m.ed25519))
+                        .collect();
+                    self.profiles_sent.retain(|d| !devices.contains(d));
                     self.former.retain(|(k, _)| *k != m.ed25519);
-                    self.former.push((m.ed25519, m.nickname));
+                    self.former.push((m.ed25519, name));
                 }
             }
         }
@@ -590,6 +639,82 @@ impl Group {
                 .find(|(k, _)| k == who)
                 .map(|(_, n)| n.as_str())
         })
+    }
+
+    /// ADR-067: the profile write of member `who`, if one won so far.
+    pub fn profile_of(&self, who: &Ed25519Key) -> Option<&ProfileWrite> {
+        self.profiles.iter().find(|(k, _)| k == who).map(|(_, w)| w)
+    }
+
+    /// ADR-067: accepts a write in the `(seq, device)` ordering. A catch-up
+    /// copy can never replace a write of broadcast provenance.
+    pub(crate) fn apply_profile(&mut self, who: Ed25519Key, write: ProfileWrite) -> bool {
+        if write.seq == 0 {
+            return false;
+        }
+        match self.profiles.iter_mut().find(|(k, _)| *k == who) {
+            Some((_, old)) => {
+                if !write.broadcast && old.broadcast {
+                    return false;
+                }
+                if (write.seq, write.device) <= (old.seq, old.device) {
+                    return false;
+                }
+                *old = write;
+                true
+            }
+            None => {
+                self.profiles.push((who, write));
+                true
+            }
+        }
+    }
+
+    /// ADR-067: the effective base name, before any fingerprint suffix: the
+    /// profile nickname when one is in force, otherwise the roster nickname
+    /// (or the frozen former name). Cleaned; `None` when nothing usable is
+    /// known, so the surface's own empty-name fallback applies.
+    pub fn base_name_of(&self, who: &Ed25519Key) -> Option<String> {
+        let profile = self.profile_of(who).and_then(|w| w.nickname.clone());
+        let raw = profile
+            .filter(|n| !crate::engine::clean(n).trim().is_empty())
+            .or_else(|| self.name_of(who).map(str::to_string))?;
+        let cleaned = crate::engine::clean(raw.trim());
+        (!cleaned.is_empty()).then_some(cleaned)
+    }
+
+    /// ADR-067: the group icon of member `who`: the profile choice is
+    /// authoritative inside a group, `None` really is the letter fallback.
+    /// Former members keep no icon.
+    pub fn icon_of(&self, who: &Ed25519Key) -> Option<u8> {
+        if !self.members().iter().any(|m| m.ed25519 == *who) {
+            return None;
+        }
+        self.profile_of(who).and_then(|w| w.icon)
+    }
+
+    /// ADR-067: the display name every group surface uses: the base name,
+    /// plus the first five fingerprint characters when it collides with
+    /// another current member's base name, equals a role label, or mixes
+    /// Latin, Cyrillic and Greek letters. Both sides of a collision are
+    /// decorated; the suffix is computed here, never stored.
+    pub fn display_name_of(&self, who: &Ed25519Key) -> Option<String> {
+        let base = self.base_name_of(who)?;
+        let fold = |s: &str| crate::engine::clean(s).trim().to_lowercase();
+        let mine = fold(&base);
+        let collision = self.members().iter().any(|m| {
+            m.ed25519 != *who
+                && self
+                    .base_name_of(&m.ed25519)
+                    .is_some_and(|n| fold(&n) == mine)
+        });
+        let role_word = matches!(mine.as_str(), "main admin" | "admin" | "moderator");
+        if collision || role_word || crate::engine::mixed_scripts(&base) {
+            let short: String = termchat_core::fingerprint(who).chars().take(5).collect();
+            Some(format!("{base}·{short}"))
+        } else {
+            Some(base)
+        }
     }
 
     pub(crate) fn poll_row(
@@ -767,8 +892,8 @@ impl Group {
         let mut text = String::from("The others are told. The chat stays here, read-only.");
         let admins = self.admin_keys();
         if admins.first() == Some(&me) {
-            text.push_str(&match admins.get(1).and_then(|k| self.name_of(k)) {
-                Some(n) => format!(" {} becomes the main admin.", crate::engine::clean(n)),
+            text.push_str(&match admins.get(1).and_then(|k| self.display_name_of(k)) {
+                Some(n) => format!(" {n} becomes the main admin."),
                 None => " Nobody can change the group after you: make someone an admin \
                           first, or hand it over."
                     .into(),
@@ -2732,6 +2857,182 @@ fn is_zero(n: &u64) -> bool {
 
 #[cfg(test)]
 mod tests {
+    /// ADR-067 test helpers: a roster with members `[1]`, `[2]`, ... and a
+    /// group that holds it.
+    fn roster_of(keys: &[u8], names: &[&str]) -> Roster {
+        Roster {
+            group: [9; 16],
+            no: 1,
+            admin: [99; 32],
+            name: "group".into(),
+            members: keys
+                .iter()
+                .zip(names)
+                .map(|(k, n)| RosterMember {
+                    ed25519: [*k; 32],
+                    curve25519: [*k; 32],
+                    nickname: n.to_string(),
+                    reader: [0; 16],
+                })
+                .collect(),
+            expires_in: None,
+            signature: [0; 64],
+        }
+    }
+
+    fn write(
+        seq: u64,
+        device: u8,
+        nickname: Option<&str>,
+        icon: Option<u8>,
+        broadcast: bool,
+    ) -> ProfileWrite {
+        ProfileWrite {
+            seq,
+            device: [device; 32],
+            nickname: nickname.map(str::to_string),
+            icon,
+            broadcast,
+        }
+    }
+
+    /// ADR-067, section 3: strictly-greater `(seq, device)` replacement,
+    /// exact repeats are no-ops, zero is no write, and a catch-up copy never
+    /// replaces a broadcast write while a later copy may replace an earlier.
+    #[test]
+    fn profile_writes_order_like_the_other_registers() {
+        let mut group = Group::default();
+        let member = [1; 32];
+        assert!(!group.apply_profile(member, write(0, 1, Some("x"), None, true)));
+        assert!(group.apply_profile(member, write(5, 1, Some("a"), None, true)));
+        // A repeat and anything older change nothing.
+        assert!(!group.apply_profile(member, write(5, 1, Some("b"), None, true)));
+        assert!(!group.apply_profile(member, write(4, 9, Some("b"), None, true)));
+        // The device key breaks an equal-sequence tie.
+        assert!(!group.apply_profile(member, write(5, 0, Some("b"), None, true)));
+        assert!(group.apply_profile(member, write(5, 2, Some("b"), None, true)));
+        assert_eq!(
+            group.profile_of(&member).unwrap().nickname.as_deref(),
+            Some("b")
+        );
+        // A catch-up copy cannot replace the broadcast write, even newer.
+        assert!(!group.apply_profile(member, write(9, 9, Some("c"), None, false)));
+        assert_eq!(
+            group.profile_of(&member).unwrap().nickname.as_deref(),
+            Some("b")
+        );
+        // A broadcast write replaces an earlier catch-up copy.
+        let mut other = Group::default();
+        assert!(other.apply_profile(member, write(5, 1, Some("a"), None, false)));
+        assert!(other.apply_profile(member, write(6, 1, Some("d"), None, true)));
+        // A competing catch-up copy follows (seq, device) while no broadcast stands.
+        let mut third = Group::default();
+        assert!(third.apply_profile(member, write(5, 1, Some("a"), None, false)));
+        assert!(!third.apply_profile(member, write(5, 1, Some("z"), None, false)));
+        assert!(third.apply_profile(member, write(7, 1, Some("z"), None, false)));
+        assert_eq!(
+            third.profile_of(&member).unwrap().nickname.as_deref(),
+            Some("z")
+        );
+    }
+
+    /// ADR-067, section 4: the base name is the profile nickname, else the
+    /// roster nickname; what cleans to nothing is absent.
+    #[test]
+    fn the_base_name_prefers_the_profile_and_skips_empty() {
+        let mut group = Group {
+            roster: Some(roster_of(&[1, 2], &["Ann", "Bob"])),
+            ..Group::default()
+        };
+        assert_eq!(group.base_name_of(&[1; 32]).as_deref(), Some("Ann"));
+        group.apply_profile([1; 32], write(5, 1, Some("Annie"), None, true));
+        assert_eq!(group.base_name_of(&[1; 32]).as_deref(), Some("Annie"));
+        // A nickname of bidi marks only is absent for display: roster fallback.
+        group.apply_profile([1; 32], write(6, 1, Some("\u{202e}"), None, true));
+        assert_eq!(group.base_name_of(&[1; 32]).as_deref(), Some("Ann"));
+        // Resetting to None restores the roster nickname, the icon the letter.
+        group.apply_profile([1; 32], write(7, 1, None, Some(3), true));
+        assert_eq!(group.base_name_of(&[1; 32]).as_deref(), Some("Ann"));
+        assert_eq!(group.icon_of(&[1; 32]), Some(3));
+        group.apply_profile([1; 32], write(8, 1, None, None, true));
+        assert_eq!(group.icon_of(&[1; 32]), None);
+        assert_eq!(group.base_name_of(&[9; 32]), None);
+    }
+
+    /// ADR-067, section 4: collisions, role words and mixed scripts earn the
+    /// five-digit suffix on both sides; it disappears with the collision.
+    #[test]
+    fn the_suffix_marks_collisions_roles_and_mixed_scripts() {
+        let mut group = Group {
+            roster: Some(roster_of(&[1, 2, 3], &["Ann", "Bob", "Cid"])),
+            ..Group::default()
+        };
+        assert_eq!(group.display_name_of(&[1; 32]).as_deref(), Some("Ann"));
+        // Bob takes Ann's name: both sides show the suffix.
+        group.apply_profile([2; 32], write(5, 2, Some("Ann"), None, true));
+        let one = group.display_name_of(&[1; 32]).unwrap();
+        let two = group.display_name_of(&[2; 32]).unwrap();
+        assert!(one.starts_with("Ann\u{b7}"), "{one}");
+        assert!(two.starts_with("Ann\u{b7}"), "{two}");
+        assert_ne!(one, two);
+        // Case-only differences still collide.
+        group.apply_profile([2; 32], write(6, 2, Some("ANN"), None, true));
+        assert!(group.display_name_of(&[1; 32]).unwrap().contains('\u{b7}'));
+        // The collision gone, the suffix is gone.
+        group.apply_profile([2; 32], write(7, 2, Some("Bobby"), None, true));
+        assert_eq!(group.display_name_of(&[1; 32]).as_deref(), Some("Ann"));
+        assert_eq!(group.display_name_of(&[2; 32]).as_deref(), Some("Bobby"));
+        // Role words are decorated, whatever member uses them.
+        group.apply_profile([3; 32], write(5, 3, Some("Admin"), None, true));
+        assert!(group.display_name_of(&[3; 32]).unwrap().contains('\u{b7}'));
+        group.apply_profile([3; 32], write(6, 3, Some("moderator"), None, true));
+        assert!(group.display_name_of(&[3; 32]).unwrap().contains('\u{b7}'));
+        // Mixed Latin and Cyrillic, as for contact names.
+        group.apply_profile([3; 32], write(7, 3, Some("A\u{0410}"), None, true));
+        assert!(group.display_name_of(&[3; 32]).unwrap().contains('\u{b7}'));
+    }
+
+    /// ADR-067, section 6: leaving freezes the last effective base nickname,
+    /// drops the register and the icon, and a rejoin starts from the fallback.
+    #[test]
+    fn leaving_freezes_the_effective_name_without_the_icon() {
+        let mut group = Group {
+            roster: Some(roster_of(&[1, 2], &["Ann", "Bob"])),
+            ..Group::default()
+        };
+        group.apply_profile([2; 32], write(5, 2, Some("Bobby"), Some(4), true));
+        let me = [1; 32];
+        group.set_roster(roster_of(&[1], &["Ann"]), &me);
+        assert_eq!(group.former.first().map(|(_, n)| n.as_str()), Some("Bobby"));
+        assert!(group.profile_of(&[2; 32]).is_none());
+        assert_eq!(group.icon_of(&[2; 32]), None);
+        assert_eq!(group.display_name_of(&[2; 32]).as_deref(), Some("Bobby"));
+        // Rejoining starts from the roster fallback until a new write.
+        group.set_roster(roster_of(&[1, 2], &["Ann", "Bob"]), &me);
+        assert_eq!(group.base_name_of(&[2; 32]).as_deref(), Some("Bob"));
+        assert!(group.profile_of(&[2; 32]).is_none());
+    }
+
+    /// ADR-067, section 2: the wire constant matches the renderer's set.
+    #[test]
+    fn the_wire_icon_count_matches_the_drawings() {
+        assert_eq!(
+            usize::from(termchat_proto::GROUP_ICON_COUNT),
+            crate::contact_icons::ALL.len()
+        );
+    }
+
+    /// ADR-067, section 9: state written before profiles existed opens
+    /// unchanged, and nothing written writes no keys back.
+    #[test]
+    fn state_without_profiles_loads_and_stays_silent() {
+        let json = serde_json::to_string(&Group::default()).unwrap();
+        assert!(!json.contains("profiles"));
+        let old: Group = serde_json::from_str(&json).unwrap();
+        assert!(old.profiles.is_empty());
+        assert!(old.profiles_sent.is_empty());
+    }
+
     fn pin(at: u64, by_key: u8, target: Option<(u64, u8)>) -> Pin {
         let author = |k: u8| match k {
             0 => QuoteAuthor::Mine,
