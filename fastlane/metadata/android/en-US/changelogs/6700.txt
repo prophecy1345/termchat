@@ -1,0 +1,1 @@
+Statuses, off by default: turn on Status in Settings to show contacts a short line and a do-not-disturb mark, end-to-end encrypted, one-to-one only, ending at a time you pick. Do not disturb silences every chat and group for you, except contacts you mark to still reach you.

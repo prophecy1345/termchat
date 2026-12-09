@@ -3,7 +3,7 @@
 Shown inside termchat.app: Ctrl+P, n in the terminal, Settings → What's new in
 the desktop app.
 
-## Unreleased
+## 0.67.0
 
 - Statuses: with **Status** on in Settings (off by default), **Set status**
   shows your contacts a short line and, if you want, a do-not-disturb mark,
