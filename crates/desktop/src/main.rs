@@ -203,6 +203,7 @@ impl eframe::App for App {
         chat.sound_file = self.settings.sound_file.clone();
         chat.engine.receipts = self.settings.receipts;
         chat.engine.read_receipts = self.settings.read_receipts;
+        chat.engine.set_status_enabled(self.settings.status);
         if chat.notify {
             badge::allow();
         }

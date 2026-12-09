@@ -167,6 +167,13 @@ pub enum Dialog {
         icon: Option<u8>,
         error: String,
     },
+    /// ADR-068: our own status; `end` indexes the choices of `status_ends`.
+    SetStatus {
+        text: String,
+        dnd: bool,
+        end: usize,
+        error: String,
+    },
     /// ADR-065: the open group's local moderation log.
     ModLog,
     /// Contacts the admin can invite to the open group; why the last failed.
@@ -223,6 +230,27 @@ impl Dialog {
             base_url: String::new(),
             model: String::new(),
             key: Zeroizing::default(),
+            error: String::new(),
+        }
+    }
+
+    /// ADR-068: the form filled with what is set now.
+    pub fn set_status(engine: &termchat_engine::Engine) -> Self {
+        let now = engine.my_status();
+        let ends = status_ends(engine);
+        let end = now
+            .and_then(|w| w.until)
+            .map(|until| {
+                let t = termchat_engine::engine::now();
+                ends.iter()
+                    .position(|(_, d)| d.is_some_and(|d| t + d == until))
+                    .unwrap_or(0)
+            })
+            .unwrap_or(0);
+        Self::SetStatus {
+            text: now.and_then(|w| w.text.clone()).unwrap_or_default(),
+            dnd: now.is_some_and(|w| w.dnd),
+            end,
             error: String::new(),
         }
     }
@@ -1252,6 +1280,65 @@ impl Chat {
                 }
                 stay
             }
+            Dialog::SetStatus {
+                text,
+                dnd,
+                end,
+                error,
+            } => {
+                ui.set_width(560.0);
+                ui.heading("Set status");
+                ui.add_space(6.0);
+                ui.label(
+                    "Shown to your contacts inside the encryption; it is not sent to incognito contacts or groups. It reaches each contact with the next message or within about ten minutes.",
+                );
+                ui.add_space(8.0);
+                ui.checkbox(dnd, "Do not disturb: no sound or notification for anything");
+                ui.add_space(4.0);
+                let ends = status_ends(&self.engine);
+                ui.horizontal(|ui| {
+                    ui.label("End");
+                    let shown = ends.get(*end).map_or("No end", |(l, _)| l.as_str());
+                    egui::ComboBox::from_id_salt("status-end")
+                        .selected_text(shown)
+                        .show_ui(ui, |ui| {
+                            for (n, (label, _)) in ends.iter().enumerate() {
+                                ui.selectable_value(end, n, label);
+                            }
+                        });
+                });
+                ui.add_space(4.0);
+                ui.label("Text");
+                ui.add(
+                    egui::TextEdit::singleline(text)
+                        .char_limit(termchat_core::proto::MAX_STATUS_CHARS)
+                        .font(egui::TextStyle::Monospace),
+                );
+                if !error.is_empty() {
+                    ui.add_space(4.0);
+                    ui.label(RichText::new(error.as_str()).color(p.danger));
+                }
+                ui.add_space(8.0);
+                let (save, keep) = buttons(ui, p, "Save");
+                if save {
+                    let until = ends
+                        .get(*end)
+                        .and_then(|(_, d)| d.map(|d| termchat_engine::engine::now() + d));
+                    let line = text.trim();
+                    let line = (!line.is_empty()).then_some(line);
+                    match self.engine.set_my_status(*dnd, line, until) {
+                        Ok(()) => return false,
+                        Err(e) => *error = e,
+                    }
+                }
+                if ui.button("Clear the status").clicked() {
+                    match self.engine.clear_my_status() {
+                        Ok(()) => return false,
+                        Err(e) => *error = e,
+                    }
+                }
+                keep
+            }
             Dialog::GroupProfile {
                 nickname,
                 icon,
@@ -2160,6 +2247,12 @@ impl Chat {
                                     "Read receipts: send yours and see theirs (off: neither)",
                                 );
                                 ui.end_row();
+                                ui.label("Status");
+                                ui.checkbox(
+                                    &mut s.status,
+                                    "Show yours to the contacts and see theirs",
+                                );
+                                ui.end_row();
                             });
                     }
                     2 => {
@@ -2966,6 +3059,26 @@ fn wide(ui: &mut egui::Ui, p: &Pal, text: &str) -> bool {
         .stroke(egui::Stroke::new(1.0, p.line))
         .corner_radius(4);
     ui.add_sized([ui.available_width(), 36.0], button).clicked()
+}
+
+/// ADR-068: the ends the form offers: the shared list, plus the current end
+/// when it is none of them.
+fn status_ends(engine: &termchat_engine::Engine) -> Vec<(String, Option<u64>)> {
+    let mut ends: Vec<(String, Option<u64>)> = termchat_engine::engine::STATUS_DURATIONS
+        .iter()
+        .map(|(label, seconds)| ((*label).into(), *seconds))
+        .collect();
+    if let Some(until) = engine.my_status().and_then(|w| w.until) {
+        let now = termchat_engine::engine::now();
+        let standard = ends
+            .iter()
+            .any(|(_, d)| d.is_some_and(|d| now + d == until));
+        if !standard {
+            let left = termchat_engine::engine::span(until.saturating_sub(now));
+            ends.push((format!("ends in {left}"), Some(until.saturating_sub(now))));
+        }
+    }
+    ends
 }
 
 /// The main button and Cancel. Returns (main clicked, keep open).

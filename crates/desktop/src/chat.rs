@@ -916,12 +916,28 @@ impl Chat {
                             if termchat_engine::engine::muted(c.muted_until) {
                                 sprites::icon(ui, Icon::Muted, 1.0, p.dim).on_hover_text("muted");
                             }
+                            if self.engine.status_of(c).is_some_and(|w| w.dnd) {
+                                sprites::icon(ui, Icon::Moon, 1.0, p.dim)
+                                    .on_hover_text("do not disturb");
+                            }
                         });
                         let (state, ok) = match self.engine.needs_invite(c) {
-                            true => ("NEEDS A NEW INVITE", false),
-                            false => list_state(c, self.engine.is_request(&c.key)),
+                            true => ("NEEDS A NEW INVITE".into(), false),
+                            false => {
+                                let (state, ok) = list_state(c, self.engine.is_request(&c.key));
+                                match self.engine.status_of(c) {
+                                    Some(w) => (
+                                        format!(
+                                            "{state} · {}",
+                                            termchat_engine::engine::status_label(w).to_uppercase()
+                                        ),
+                                        ok,
+                                    ),
+                                    _ => (state.into(), ok),
+                                }
+                            }
                         };
-                        ui.label(caps(state, if ok { p.accent } else { p.warn }));
+                        ui.label(caps(&state, if ok { p.accent } else { p.warn }));
                     });
                     if c.unread > 0 {
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -1792,8 +1808,23 @@ impl Chat {
                     ui.vertical(|ui| {
                         ui.label(RichText::new(&name).strong().size(16.0));
                         let (state, ok) = match self.engine.needs_invite(c) {
-                            true => ("NEEDS A NEW INVITE: ASK THEM FOR ONE, OR SEND YOURS", false),
-                            false => chat_state(c),
+                            true => (
+                                "NEEDS A NEW INVITE: ASK THEM FOR ONE, OR SEND YOURS".into(),
+                                false,
+                            ),
+                            false => {
+                                let (state, ok) = chat_state(c);
+                                match self.engine.status_of(c) {
+                                    Some(w) if !c.ai => (
+                                        format!(
+                                            "{state} · {}",
+                                            termchat_engine::engine::status_label(w).to_uppercase()
+                                        ),
+                                        ok,
+                                    ),
+                                    _ => (state.into(), ok),
+                                }
+                            }
                         };
                         if c.ai {
                             // ADR-059: one line, all three facts: an AI, no
@@ -1810,7 +1841,7 @@ impl Chat {
                             ui.label(caps(&format!("{state} · {host}"), p.warn))
                                 .on_hover_text(tip);
                         } else {
-                            ui.label(caps(state, if ok { p.accent } else { p.warn }));
+                            ui.label(caps(&state, if ok { p.accent } else { p.warn }));
                         }
                         // ADR-038: say why its messages are not here yet.
                         if self.engine.chat_connecting(&c.key) {
@@ -1823,7 +1854,9 @@ impl Chat {
                     });
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         let more = sprites::button(ui, p, Icon::Menu, "Chat menu");
-                        egui::Popup::menu(&more).show(|ui| next = chat_menu(ui, p, c, request));
+                        egui::Popup::menu(&more).show(|ui| {
+                            next = chat_menu(ui, p, c, request, self.engine.status_enabled())
+                        });
                         if request {
                             accept = ui.button("Accept").clicked();
                             ui.label(RichText::new("contact request").color(p.warn));
@@ -1948,6 +1981,10 @@ impl Chat {
                 self.engine.block(i, on);
             }
             Some(Menu::NoHistory) => self.engine.edit(i, |c| c.set_no_history(!c.no_history)),
+            Some(Menu::DndNotify) => {
+                let on = !self.engine.data.contacts[i].dnd_notify;
+                self.engine.set_dnd_notify(i, on);
+            }
             Some(Menu::Report) => {
                 if let Some(text) = self.engine.report_text(i) {
                     self.dialog = Some(Dialog::Report(text));
@@ -2380,6 +2417,7 @@ impl Chat {
 
     fn status_bar(&mut self, ui: &mut egui::Ui, p: &Pal) {
         let (mut backup, mut news) = (false, false);
+        let mut status_dialog = false;
         let unread_news = self.engine.news_unread();
         let e = &self.engine;
         ui.horizontal(|ui| {
@@ -2396,6 +2434,15 @@ impl Chat {
                 if ok { p.accent } else { p.warn },
             );
             ui.label(RichText::new(termchat_engine::clean(&e.data.nickname)).color(p.dim));
+            if e.status_enabled() {
+                let label = e
+                    .my_status()
+                    .map(termchat_engine::engine::status_label)
+                    .unwrap_or_else(|| "set status".into());
+                if ui.link(RichText::new(label).color(p.mauve)).clicked() {
+                    status_dialog = true;
+                }
+            }
             if e.needs_backup() {
                 sprites::icon(ui, Icon::Warning, 1.0, p.warn);
                 backup = ui
@@ -2416,6 +2463,9 @@ impl Chat {
         }
         if news {
             self.dialog = Some(Dialog::News);
+        }
+        if status_dialog {
+            self.dialog = Some(Dialog::set_status(&self.engine));
         }
     }
 
@@ -2463,6 +2513,8 @@ enum Menu {
     Block,
     NoHistory,
     Report,
+    /// ADR-068: their messages ring even while we ask not to be disturbed.
+    DndNotify,
 }
 
 /// A heading over a group of menu items.
@@ -2474,7 +2526,13 @@ fn menu_heading(ui: &mut egui::Ui, p: &Pal, title: &str, first: bool) {
 }
 
 /// The menu of the open chat, in sections; what would lose something last, in red.
-fn chat_menu(ui: &mut egui::Ui, p: &Pal, c: &Contact, request: bool) -> Option<Menu> {
+fn chat_menu(
+    ui: &mut egui::Ui,
+    p: &Pal,
+    c: &Contact,
+    request: bool,
+    status_on: bool,
+) -> Option<Menu> {
     let verified = if c.verified {
         "verified"
     } else {
@@ -2527,6 +2585,14 @@ fn chat_menu(ui: &mut egui::Ui, p: &Pal, c: &Contact, request: bool) -> Option<M
         );
         let archive = if c.archived { "Unarchive" } else { "Archive" };
         pick(ui, RichText::new(archive), Menu::Archive);
+        if status_on {
+            let notify = if c.dnd_notify {
+                "Notify during do not disturb: on"
+            } else {
+                "Notify during do not disturb: off"
+            };
+            pick(ui, RichText::new(notify), Menu::DndNotify);
+        }
         let rename = Dialog::Rename(c.petname.clone().unwrap_or_default());
         pick(ui, RichText::new("Rename"), Menu::Open(rename));
         pick(ui, RichText::new("Icon"), Menu::Open(Dialog::Icon));
@@ -3863,6 +3929,85 @@ mod tests {
             frame(&mut chat, &mut settings);
             let shown = texts(&frame(&mut chat, &mut settings));
             assert!(shown.contains(want), "{want} missing in:\n{shown}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// ADR-068: hidden without the setting; theirs after the security mark,
+    /// ours in the status bar, the form drawn.
+    #[test]
+    fn the_window_shows_statuses_only_with_the_setting() {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let _rt = rt.enter();
+        let dir = std::env::temp_dir().join(format!("termchat-gui-status-{}", std::process::id()));
+        let setup = termchat_engine::Setup {
+            relay_url: "ws://127.0.0.1:9/",
+            onion_url: None,
+            tor: false,
+            nickname: "me",
+            password: "correct horse battery staple violin",
+        };
+        let mut engine = Engine::setup(&dir.join("state"), &setup).unwrap();
+        engine.data.push_person(Contact {
+            key: [1; 32],
+            petname: Some("Alice".into()),
+            verified: true,
+            // A contact with a queue: one without would need a new invite.
+            theirs: Some(termchat_engine::data::Addr {
+                relay_url: "ws://127.0.0.1:9/".into(),
+                onion_url: None,
+                send_id: [3; 16],
+            }),
+            status: Some(termchat_engine::data::StatusWrite {
+                seq: 1,
+                device: [9; 32],
+                dnd: true,
+                text: Some("away".into()),
+                until: None,
+            }),
+            ..Contact::default()
+        });
+        let mut chat = Chat::new(engine);
+        let mut settings = Settings::default();
+        let (ctx, pal) = (egui::Context::default(), Pal::named("termchat"));
+        Pal::fonts(&ctx);
+        pal.apply(&ctx);
+        let frame = |chat: &mut Chat, settings: &mut Settings| {
+            let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+                chat.ui(ui, &pal, settings);
+            });
+            out.textures_delta.clear();
+            out
+        };
+
+        // Off: nothing of it anywhere, though a write is stored.
+        frame(&mut chat, &mut settings);
+        let shown = texts(&frame(&mut chat, &mut settings));
+        assert!(shown.contains("Alice"), "the list itself is drawn: {shown}");
+        assert!(
+            !shown.contains("set status") && !shown.contains("AWAY"),
+            "{shown}"
+        );
+
+        chat.engine.set_status_enabled(true);
+        chat.engine.set_my_status(true, Some("busy"), None).unwrap();
+        chat.select([1; 32]);
+        frame(&mut chat, &mut settings);
+        let shown = texts(&frame(&mut chat, &mut settings));
+        assert!(
+            shown.contains("ENCRYPTED · VERIFIED · DO NOT DISTURB · AWAY"),
+            "{shown}"
+        );
+        assert!(shown.contains("do not disturb · busy"), "{shown}");
+        chat.dialog = Some(Dialog::set_status(&chat.engine));
+        frame(&mut chat, &mut settings);
+        let shown = texts(&frame(&mut chat, &mut settings));
+        for want in ["Set status", "Do not disturb", "No end", "busy"] {
+            assert!(
+                shown.contains(want),
+                "{want} missing in:
+{shown}"
+            );
         }
         let _ = std::fs::remove_dir_all(&dir);
     }
