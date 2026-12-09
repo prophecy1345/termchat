@@ -28,9 +28,9 @@ pub struct Picture {
 }
 
 impl Picture {
-    /// Gives the pixel vector to the FFI boundary without a second copy. The
-    /// vector leaving the engine is the one copy UniFFI would otherwise force
-    /// us to make; the empty buffer left behind is still wiped.
+    /// Gives the pixel vector to the FFI boundary without a second copy.
+    /// UniFFI takes it as a plain `Vec`, so it is freed but not wiped, as the
+    /// `to_vec()` copy it replaces was.
     pub fn take_rgba(&mut self) -> Vec<u8> {
         std::mem::take(&mut *self.rgba)
     }
@@ -89,16 +89,26 @@ fn decode_image(
     }
     let orientation = decoder.orientation().ok();
     let mut img = DynamicImage::from_decoder(decoder).map_err(|_| CANNOT)?;
+    // Premultiply before shrinking, so a transparent pixel's colour does not
+    // bleed into the average, but only in place: any other layout would need
+    // a second full-size buffer, so it is premultiplied after shrinking.
+    let mut late = false;
     if premultiply_alpha && img.color().has_alpha() {
-        let mut rgba = img.into_rgba8();
-        premultiply(rgba.as_mut());
-        img = DynamicImage::ImageRgba8(rgba);
+        match img.as_mut_rgba8() {
+            Some(rgba) => premultiply(rgba),
+            None => late = true,
+        }
     }
     // Shrink first, then turn: `thumbnail` averages in integers, where
     // `resize` kept a float copy (~200 MB at the limits), and turning the
     // small image copies it, not the full one.
     if img.width() > side || img.height() > side {
         img = img.thumbnail(side, side);
+    }
+    if late {
+        let mut rgba = img.into_rgba8();
+        premultiply(&mut rgba);
+        img = DynamicImage::ImageRgba8(rgba);
     }
     if let Some(o) = orientation {
         img.apply_orientation(o);
@@ -309,6 +319,16 @@ mod tests {
             &android.rgba[..],
             &[100, 50, 25, 128, 0, 0, 0, 0, 9, 250, 255, 255]
         );
+    }
+
+    #[test]
+    fn grey_with_alpha_is_premultiplied_too() {
+        let mut out = Vec::new();
+        PngEncoder::new(&mut out)
+            .write_image(&[200, 128], 1, 1, image::ExtendedColorType::La8)
+            .unwrap();
+        let android = decode_android(&out, MAX_PIXELS).unwrap();
+        assert_eq!(&android.rgba[..], &[100, 100, 100, 128]);
     }
 
     #[test]
