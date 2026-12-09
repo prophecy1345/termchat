@@ -1,4 +1,13 @@
-<p align="center"><img src="docs/logo/termchat-mark-dark.svg" alt="логотип termchat.app" width="128"></p>
+<p align="center"><img src="docs/logo/termchat-mark-dark.svg" alt="логотип termchat.app" width="160"></p>
+
+<p align="center">
+<a href="https://github.com/prophecy1345/termchat/releases/latest"><img src="https://img.shields.io/github/v/release/prophecy1345/termchat?style=for-the-badge&labelColor=181825&color=cba6f7&label=release&logo=github&logoColor=cdd6f4" alt="release"></a>
+<a href="https://github.com/prophecy1345/termchat/commits/main"><img src="https://img.shields.io/github/last-commit/prophecy1345/termchat?style=for-the-badge&labelColor=181825&color=94e2d5&label=commit&logo=git&logoColor=cdd6f4" alt="last commit"></a>
+<a href="https://termchat.app/ru/docs/"><img src="https://img.shields.io/badge/docs-read-89b4fa?style=for-the-badge&labelColor=181825&logo=readthedocs&logoColor=cdd6f4" alt="docs"></a>
+<a href="https://play.google.com/store/apps/details?id=app.termchat"><img src="https://img.shields.io/badge/google%20play-get-a6e3a1?style=for-the-badge&labelColor=181825&logo=googleplay&logoColor=cdd6f4" alt="google play"></a>
+<a href="https://www.reddit.com/r/termchat_app/"><img src="https://img.shields.io/badge/r%2Ftermchat__app-join-fab387?style=for-the-badge&labelColor=181825&logo=reddit&logoColor=cdd6f4" alt="reddit"></a>
+<a href="https://github.com/sponsors/prophecy1345"><img src="https://img.shields.io/badge/sponsor-%E2%99%A5-f38ba8?style=for-the-badge&labelColor=181825&logo=githubsponsors&logoColor=f38ba8" alt="sponsor"></a>
+</p>
 
 # termchat.app
 
@@ -9,6 +18,18 @@ English: [README.md](README.md).
 Double Ratchet, та же схема, что в Signal и Matrix). Tor по желанию. Никаких аккаунтов,
 телефонов, email и имён: вы — это пара ключей и ник, который выбираете сами.
 Сайт: [termchat.app](https://termchat.app/ru/).
+
+<table>
+<tr>
+<td width="50%" valign="top"><img src="site/public/preview.png" alt="termchat.app в терминале"></td>
+<td width="50%" valign="top"><img src="site/public/desktop.png" alt="приложение для компьютера"></td>
+</tr>
+</table>
+
+<p align="center">
+<img src="site/public/phone-list.jpg" alt="Android: список чатов" width="220">
+<img src="site/public/phone-chat.jpg" alt="Android: чат" width="220">
+</p>
 
 **Статус: готов к работе и растёт новыми функциями.** Регулярно проверяется моделями
 ИИ (ниже); независимого аудита людьми пока не было. Криптография взята из vodozemac,

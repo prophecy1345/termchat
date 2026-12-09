@@ -1,4 +1,13 @@
-<p align="center"><img src="docs/logo/termchat-mark-dark.svg" alt="termchat.app logo" width="128"></p>
+<p align="center"><img src="docs/logo/termchat-mark-dark.svg" alt="termchat.app logo" width="160"></p>
+
+<p align="center">
+<a href="https://github.com/prophecy1345/termchat/releases/latest"><img src="https://img.shields.io/github/v/release/prophecy1345/termchat?style=for-the-badge&labelColor=181825&color=cba6f7&label=release&logo=github&logoColor=cdd6f4" alt="release"></a>
+<a href="https://github.com/prophecy1345/termchat/commits/main"><img src="https://img.shields.io/github/last-commit/prophecy1345/termchat?style=for-the-badge&labelColor=181825&color=94e2d5&label=commit&logo=git&logoColor=cdd6f4" alt="last commit"></a>
+<a href="https://termchat.app/docs/"><img src="https://img.shields.io/badge/docs-read-89b4fa?style=for-the-badge&labelColor=181825&logo=readthedocs&logoColor=cdd6f4" alt="docs"></a>
+<a href="https://play.google.com/store/apps/details?id=app.termchat"><img src="https://img.shields.io/badge/google%20play-get-a6e3a1?style=for-the-badge&labelColor=181825&logo=googleplay&logoColor=cdd6f4" alt="google play"></a>
+<a href="https://www.reddit.com/r/termchat_app/"><img src="https://img.shields.io/badge/r%2Ftermchat__app-join-fab387?style=for-the-badge&labelColor=181825&logo=reddit&logoColor=cdd6f4" alt="reddit"></a>
+<a href="https://github.com/sponsors/prophecy1345"><img src="https://img.shields.io/badge/sponsor-%E2%99%A5-f38ba8?style=for-the-badge&labelColor=181825&logo=githubsponsors&logoColor=f38ba8" alt="sponsor"></a>
+</p>
 
 # termchat.app
 
@@ -9,6 +18,18 @@ A private messenger for the desktop, Android and the terminal: text, documents u
 Double Ratchet, the design behind Signal and Matrix). Optional Tor. No accounts,
 phone numbers, emails or names: you are a key pair and a nickname you choose.
 Website: [termchat.app](https://termchat.app).
+
+<table>
+<tr>
+<td width="50%" valign="top"><img src="site/public/preview.png" alt="termchat.app in the terminal"></td>
+<td width="50%" valign="top"><img src="site/public/desktop.png" alt="the desktop app"></td>
+</tr>
+</table>
+
+<p align="center">
+<img src="site/public/phone-list.jpg" alt="Android: the chat list" width="220">
+<img src="site/public/phone-chat.jpg" alt="Android: a chat" width="220">
+</p>
 
 **Status: ready to use, growing with new features.** Audited regularly by AI models
 (below); no independent human audit yet. The cryptography comes from vodozemac, which
