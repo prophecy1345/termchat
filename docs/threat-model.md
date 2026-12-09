@@ -292,7 +292,8 @@ that shows when someone was active, for as long as Prometheus keeps it.
   storage you control.
 - **Viewing an image** (ADR-044). On the desktop and Android a received image
   is decoded when you click View, by the engine's Rust decoder with limits
-  (25 MiB in, 8192 pixels a side, 40 megapixels, 256 MiB of memory), never
+  (25 MiB in, 8192 pixels a side, 40 megapixels, or 16/24 on Android phones
+  with less memory, 256 MiB of memory), never
   by a system decoder and never without that click. A hostile image still
   reaches the decoder if you view it: memory-safe Rust rules out the buffer
   overflows behind known attacks, but a bug in it cannot be excluded. On
