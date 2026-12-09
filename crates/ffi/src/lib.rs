@@ -240,6 +240,38 @@ pub struct ContactView {
     pub archived: bool,
     /// Its link has not reached the relay yet: its messages wait (ADR-038).
     pub connecting: bool,
+    /// ADR-068: their status, only with the Status setting on.
+    pub status: Option<StatusView>,
+    /// ADR-068: "Notify during do not disturb", ours alone.
+    pub dnd_notify: bool,
+}
+
+/// ADR-068: a status as the apps show it; the text is plain and cleaned.
+#[derive(uniffi::Record)]
+pub struct StatusView {
+    pub dnd: bool,
+    pub text: Option<String>,
+    /// Unix seconds; `None`: no end.
+    pub until: Option<u64>,
+    /// "do not disturb · text", either alone.
+    pub label: String,
+}
+
+/// ADR-068: an end the form offers.
+#[derive(uniffi::Record)]
+pub struct StatusDuration {
+    pub label: String,
+    /// Seconds from now; `None`: no end.
+    pub seconds: Option<u64>,
+}
+
+fn status_view(w: &termchat_engine::data::StatusWrite) -> StatusView {
+    StatusView {
+        dnd: w.dnd,
+        text: engine::status_text(w),
+        until: w.until,
+        label: engine::status_label(w),
+    }
 }
 
 /// A chat as a plain text file: its suggested name and the text.
@@ -1486,6 +1518,8 @@ fn view(e: &Engine, i: usize, c: &Contact) -> ContactView {
         icon: known_icon(c.icon.as_deref()),
         archived: c.archived,
         connecting: e.chat_connecting(&c.key),
+        status: e.status_of(c).map(status_view),
+        dnd_notify: c.dnd_notify && e.status_enabled(),
     }
 }
 
@@ -1680,6 +1714,53 @@ impl Account {
     pub fn set_receipts(&self, delivered: bool, read: bool) {
         let mut e = self.lock();
         (e.receipts, e.read_receipts) = (delivered, read);
+    }
+
+    /// ADR-068: statuses, off by default. Off clears ours for everyone it
+    /// went to and forgets the contacts'. The app keeps it with its settings.
+    pub fn status_enabled(&self) -> bool {
+        self.lock().status_enabled()
+    }
+
+    pub fn set_status_enabled(&self, on: bool) {
+        let _rt = runtime().enter();
+        self.lock().set_status_enabled(on);
+    }
+
+    /// ADR-068: ours as shown; `None` with none set, ended, or off.
+    pub fn my_status(&self) -> Option<StatusView> {
+        self.lock().my_status().map(status_view)
+    }
+
+    /// ADR-068: our notifications are quiet now.
+    pub fn do_not_disturb(&self) -> bool {
+        self.lock().dnd()
+    }
+
+    /// ADR-068: an empty text is none; `until` in Unix seconds.
+    pub fn set_my_status(&self, dnd: bool, text: Option<String>, until: Option<u64>) -> Result<()> {
+        let _rt = runtime().enter();
+        Ok(self.lock().set_my_status(dnd, text.as_deref(), until)?)
+    }
+
+    pub fn clear_my_status(&self) -> Result<()> {
+        let _rt = runtime().enter();
+        Ok(self.lock().clear_my_status()?)
+    }
+
+    pub fn status_durations(&self) -> Vec<StatusDuration> {
+        engine::STATUS_DURATIONS
+            .iter()
+            .map(|(label, seconds)| StatusDuration {
+                label: (*label).into(),
+                seconds: *seconds,
+            })
+            .collect()
+    }
+
+    /// ADR-068: this contact notifies through "do not disturb".
+    pub fn set_dnd_notify(&self, index: u32, on: bool) -> Result<()> {
+        self.with(index, |e, i| e.set_dnd_notify(i, on))
     }
 
     /// In a stable order: an index stays valid until a contact is deleted.
@@ -3154,6 +3235,21 @@ mod tests {
         // Our message 2 quoted as theirs: not this one.
         assert_eq!(view(4).as_deref(), Some("message no longer here"));
         assert_eq!(view(5).as_deref(), Some("message no longer here"));
+    }
+
+    #[test]
+    fn a_status_view_is_the_engine_label_with_clean_text() {
+        let w = termchat_engine::data::StatusWrite {
+            seq: 1,
+            device: [1; 32],
+            dnd: true,
+            text: Some("away\u{202e}".into()),
+            until: Some(9),
+        };
+        let v = status_view(&w);
+        assert!(v.dnd && v.until == Some(9));
+        assert_eq!(v.text.as_deref(), Some("away"));
+        assert_eq!(v.label, "do not disturb · away");
     }
 
     /// A message for later that went out moves the rest up: a cancel by row
