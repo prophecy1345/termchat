@@ -827,8 +827,9 @@ const KNOWN_KINDS: u32 = 55;
 /// group admins (ADR-042), 7 = documents on request (ADR-043), 8 =
 /// introductions (ADR-045), 9 = notes to self (ADR-046), 10 = polls (ADR-057),
 /// 11 = pinned messages (ADR-064), 12 = group moderators (ADR-042,
-/// amendment 5), 13 = group events (ADR-066), 14 = group profiles (ADR-067).
-pub const UNDERSTANDS: u16 = GROUP_PROFILE_LEVEL;
+/// amendment 5), 13 = group events (ADR-066), 14 = group profiles (ADR-067),
+/// 15 = own status (ADR-068).
+pub const UNDERSTANDS: u16 = STATUS_LEVEL;
 
 /// The level from which a contact and our own devices take a status (ADR-068).
 pub const STATUS_LEVEL: u16 = 15;

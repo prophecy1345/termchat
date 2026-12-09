@@ -90,10 +90,11 @@ async fn befriend(e: &mut [Box<Engine>], a: usize, b: usize) {
     settle(e, 1000).await;
 }
 
-/// Until `UNDERSTANDS` is raised, a peer's level is said here.
-fn reads_status(e: &mut Engine, who: [u8; 32]) {
+/// A peer's level said by hand, where no real exchange would say it:
+/// before acceptance, or for an app older or newer than ours.
+fn reads_status_at(e: &mut Engine, who: [u8; 32], level: u16) {
     let i = e.index(&who).unwrap();
-    e.data.contacts[i].understands = STATUS_LEVEL;
+    e.data.contacts[i].understands = level;
 }
 
 /// The random wait for `who` is over now.
@@ -131,8 +132,9 @@ async fn a_status_travels_waits_its_turn_and_resets() {
     let (alice, bob) = (e[0].me(), e[1].me());
     let i = e[1].index(&alice).unwrap();
     e[1].set_my_status(true, Some("stranger"), None).unwrap();
-    // Bob's side would not send to someone below the level; say it does.
-    reads_status(&mut e[0], bob);
+    // Alice has heard no level yet: acceptance is what starts the exchange.
+    // Say it here so her side would send at all.
+    reads_status_at(&mut e[0], bob, STATUS_LEVEL);
     e[0].set_my_status(true, Some("knock"), None).unwrap();
     hurry(&mut e[0], bob);
     pump(&mut e, |e| {
@@ -153,8 +155,6 @@ async fn a_status_travels_waits_its_turn_and_resets() {
     })
     .await;
     settle(&mut e, 1000).await;
-    reads_status(&mut e[0], bob);
-    reads_status(&mut e[1], alice);
 
     // Five changes in a minute: one send with the last value.
     for text in ["one", "two", "three", "four", "five"] {
@@ -223,38 +223,54 @@ async fn turning_it_off_clears_ours_and_a_new_contact_gets_it_late_older_none() 
         engine(&dir, "alice", &url),
         engine(&dir, "bob", &url),
         engine(&dir, "carol", &url),
+        engine(&dir, "dan", &url),
     ];
     pump(&mut e, |e| e.iter().all(|x| x.data.invite_queue.is_some())).await;
     befriend(&mut e, 1, 0).await;
-    let (alice, bob, carol) = (e[0].me(), e[1].me(), e[2].me());
-    reads_status(&mut e[0], bob);
+    befriend(&mut e, 2, 0).await;
+    let (alice, bob, carol, dan) = (e[0].me(), e[1].me(), e[2].me(), e[3].me());
+    // Carol's app as if it were older: the level here is what alice would
+    // know of one. Hers was said in full during the befriending, so nothing
+    // arriving later undoes this.
+    reads_status_at(&mut e[0], carol, STATUS_LEVEL - 1);
     e[0].set_my_status(true, Some("away"), None).unwrap();
     hurry(&mut e[0], bob);
     pump(&mut e, |e| text_at(&e[1], alice).is_some()).await;
 
-    // Carol comes later and below the level: nothing goes to her.
-    befriend(&mut e, 2, 0).await;
+    // Carol is below the level: nothing goes to her.
     settle(&mut e, 300).await;
     let c = e[0].index(&carol).unwrap();
     assert!(e[0].data.contacts[c].status_due.is_none());
     assert!(e[0].data.contacts[c].status_sent.is_none());
-    // Once she reads statuses, she gets the current one.
-    reads_status(&mut e[0], carol);
+    // Her app updates and says the new level: she gets the current one.
+    reads_status_at(&mut e[0], carol, STATUS_LEVEL);
     settle(&mut e, 100).await;
     assert!(e[0].data.contacts[c].status_due.is_some());
     hurry(&mut e[0], carol);
     pump(&mut e, |e| text_at(&e[2], alice).as_deref() == Some("away")).await;
 
-    // Off: the reset goes to both, and ours is gone here.
+    // Dan is new, and his app reads statuses from the start: once the
+    // request is accepted he is owed the current one, in its own time.
+    befriend(&mut e, 3, 0).await;
+    settle(&mut e, 100).await;
+    let d = e[0].index(&dan).unwrap();
+    assert!(e[0].data.contacts[d].status_due.is_some());
+    assert!(e[0].data.contacts[d].status_sent.is_none());
+    hurry(&mut e[0], dan);
+    pump(&mut e, |e| text_at(&e[3], alice).as_deref() == Some("away")).await;
+
+    // Off: the reset goes to all three, and ours is gone here.
     e[0].set_status_enabled(false);
     assert!(e[0].my_status().is_none());
-    for who in [bob, carol] {
+    for who in [bob, carol, dan] {
         let i = e[0].index(&who).unwrap();
         e[0].data.contacts[i].status_sent_at = 0;
         hurry(&mut e[0], who);
     }
     pump(&mut e, |e| {
-        text_at(&e[1], alice).is_none() && text_at(&e[2], alice).is_none()
+        text_at(&e[1], alice).is_none()
+            && text_at(&e[2], alice).is_none()
+            && text_at(&e[3], alice).is_none()
     })
     .await;
     let _ = std::fs::remove_dir_all(&dir);
@@ -291,11 +307,6 @@ async fn our_devices_share_one_status_and_the_later_write_wins() {
                 .is_some_and(|i| e[1].data.contacts[i].theirs.is_some())
     })
     .await;
-    reads_status(&mut e[0], laptop);
-    reads_status(&mut e[1], phone);
-    reads_status(&mut e[0], bob);
-    reads_status(&mut e[1], bob);
-
     // The phone writes: the laptop shows it and is quiet too; bob hears the phone.
     e[0].set_my_status(true, Some("phone"), None).unwrap();
     hurry(&mut e[0], bob);
