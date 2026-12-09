@@ -13,6 +13,30 @@ const WAIT_MAX: u64 = 600;
 /// At most one status per contact in this many seconds.
 const GAP: u64 = 60;
 
+/// ADR-068, section 7: the ends the forms offer, in seconds from now.
+pub const STATUS_DURATIONS: [(&str, Option<u64>); 5] = [
+    ("No end", None),
+    ("1 hour", Some(3600)),
+    ("8 hours", Some(8 * 3600)),
+    ("1 day", Some(86_400)),
+    ("1 week", Some(7 * 86_400)),
+];
+
+/// The text as the apps show it: cleaned, `None` when nothing is left.
+pub fn status_text(w: &StatusWrite) -> Option<String> {
+    let text = clean(w.text.as_deref()?);
+    (!text.trim().is_empty()).then_some(text)
+}
+
+/// One line for a header or a list: "do not disturb · text", either alone.
+pub fn status_label(w: &StatusWrite) -> String {
+    match (w.dnd, status_text(w)) {
+        (true, Some(t)) => format!("do not disturb · {t}"),
+        (true, None) => "do not disturb".into(),
+        (false, t) => t.unwrap_or_default(),
+    }
+}
+
 fn wait() -> u64 {
     WAIT_MIN + getrandom::u64().unwrap_or(0) % (WAIT_MAX - WAIT_MIN + 1)
 }
@@ -284,6 +308,23 @@ mod tests {
         );
         assert!(!apply_status(&mut r, write(5, 1, true, None)));
         assert_eq!(r.unwrap().text.as_deref(), Some("tie"));
+    }
+
+    #[test]
+    fn the_label_is_plain_clean_text() {
+        assert_eq!(status_label(&write(1, 1, true, None)), "do not disturb");
+        assert_eq!(
+            status_label(&write(1, 1, true, Some("away"))),
+            "do not disturb · away"
+        );
+        let label = status_label(&write(1, 1, false, Some("a\u{202e}b\u{1b}[2J")));
+        assert!(
+            !label.contains('\u{202e}') && !label.contains('\u{1b}'),
+            "{label:?}"
+        );
+        // Nothing left after cleaning is no text.
+        assert_eq!(status_text(&write(1, 1, false, Some("\u{202e}"))), None);
+        assert_eq!(STATUS_DURATIONS[0], ("No end", None));
     }
 
     #[test]

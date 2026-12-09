@@ -44,6 +44,7 @@ pub use notes::{NOTES_KEY, NoteFilter, note_shown, tags_of};
 mod receipts;
 #[path = "status.rs"]
 mod status;
+pub use status::{STATUS_DURATIONS, status_label, status_text};
 #[path = "threads.rs"]
 mod threads;
 use crate::relay::jitter;
