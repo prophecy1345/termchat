@@ -85,7 +85,17 @@ Adopt **A together with C**.
 
 The implementation-notes sentence “the full-size buffer the decoder makes before scaling … [is] freed but not overwritten” **remains in force** for every admitted image: A lowers the size of that buffer on Android but does not eliminate it, and C only removes some later copies. UniFFI and Kotlin copies are ordinary managed/native memory and are not guaranteed to be overwritten before reuse. This amendment does not weaken the existing rule that only the final engine pixel buffer is deliberately zeroized.
 
-After implementation the same five-image measurement is repeated, on a correctly limited emulator or a real low-memory phone, and the before/after table is added here.
+After implementation the same five-image measurement was repeated on an Android 35 emulator whose kernel honestly reported **2.41 GiB RAM** (`MemTotal` 2 531 992 KiB), so the viewer chose the 16 MP tier. RSS was sampled the same way. The four 39.931 MP images were refused before decode with “this image cannot be shown” and remained savable; the 12 MP JPEG still decoded and displayed.
+
+| image | before: RSS increase | after: RSS increase | after: peak RSS |
+|---|---:|---:|---:|
+| PNG with alpha, 39.931 MP | +172.2 MiB | +1.0 MiB | 242.1 MiB |
+| JPEG, 39.931 MP | +130.5 MiB | +0.1 MiB | 221.5 MiB |
+| WebP, 39.931 MP | +173.2 MiB | +0.9 MiB | 218.4 MiB |
+| GIF first frame, 39.931 MP | +189.9 MiB | +0.9 MiB | 219.6 MiB |
+| JPEG, 12 MP | +59.6 MiB | +49.3 MiB | 265.8 MiB |
+
+The 12 MP comparison isolates copy removal on an admitted image: about 10 MiB lower peak growth, while the full-source decode remains dominant. A 1 MP transparent test PNG with semi-transparent red and green shapes showed correct premultiplied compositing on the black viewer background, without light or dark edges; its Save action wrote the unchanged file to Downloads.
 
 ## Consequences and honest limits
 

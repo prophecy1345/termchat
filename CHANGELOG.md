@@ -5,6 +5,9 @@ the desktop app.
 
 ## 0.66.0
 
+- Android: very large images are refused before decoding on phones with less
+  memory (16 or 24 megapixels instead of 40), and admitted images need less
+  memory because two pixel copies are gone. The file can still be saved.
 - Groups: choose your own nickname and one of the fifteen icons in each
   private group with **Your group profile** in the group menu. Everyone in
   the group sees them in the feed, the members list, polls and events; an
