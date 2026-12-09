@@ -22,6 +22,10 @@ The terminal client and the desktop app open the same account (`~/.termchat`), b
 
 Double-click a message to answer it; in a group that opens its thread. Right-click it to answer, react, and edit or delete your own; see [Messages](messages.md). Where the conversation takes pins, the menu also holds **Pin**; the pinned message's own menu holds **Unpin** instead. The pinned message shows as a bar over the history; a click on it scrolls to the message, opening its thread for a thread reply, and a right click opens the message's menu.
 
+## Statuses
+
+With **Status** on in Settings, the bar at the bottom shows your own status or **set status**; a click opens the form. A contact's status shows in the list and the chat header after the security marks, with a moon by the name when they ask quiet. See [Messages](messages.md#your-status).
+
 ## System tray
 
 The termchat icon appears in the macOS menu bar, the Windows notification area, and Linux panels with a StatusNotifier tray. A dot marks unread messages in unmuted chats and groups. Click the icon to open the window, or right-click for **Open** and **Quit**. On native Wayland, the compositor controls which window comes forward.

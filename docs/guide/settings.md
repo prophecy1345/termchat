@@ -39,6 +39,10 @@ termchat.app never puts a name or a text where the operating system keeps them.
 
 A receipt is encrypted like a message, but its timing is visible: a small message goes back soon after one arrives, so over time the relay can tell which two queues talk and when the device is online ([threat model](../threat-model.md)). Turn delivery receipts off if that matters more than the checks.
 
+## Status
+
+**Status** (off by default) lets you set a short line and a do-not-disturb mark your contacts see, and shows theirs to you. It is mutual: off, nothing is shown to anyone. What it is, where it shows and how it reaches the contacts: [Messages](messages.md#your-status).
+
 ## Mouse (terminal)
 
 The **interface** tab turns the mouse on or off. While it is on, the terminal's own text selection needs **Shift** held while dragging.

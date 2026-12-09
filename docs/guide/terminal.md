@@ -41,6 +41,7 @@ description: "The termchat.app terminal client: what is on the screen, what the 
 | `-` | the contact deleted their account |
 | `↻` | needs a new invite (from before anonymous queues) |
 | `#` | a group; the number on the right counts its members |
+| `z` | the contact asks not to be disturbed (their [status](messages.md#your-status)); `~` is a chat you muted |
 | `AI` | the local AI pseudo-contact, never end-to-end encrypted |
 | `alice·36335` | name plus the start of the fingerprint: for unverified contacts, and whenever two names look the same |
 | `…` `✓` `✗` | your message: sending, on the relay, failed |

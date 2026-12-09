@@ -3,6 +3,16 @@
 Shown inside termchat.app: Ctrl+P, n in the terminal, Settings → What's new in
 the desktop app.
 
+## Unreleased
+
+- Statuses: with **Status** on in Settings (off by default), **Set status**
+  shows your contacts a short line and, if you want, a do-not-disturb mark,
+  end-to-end encrypted and one-to-one only; you see theirs the same way,
+  after the security marks in the list and the chat. Do not disturb
+  silences every chat and group for you, mentions too, while a contact
+  marked **Notify during do not disturb** still reaches you. It ends by
+  itself after the time you pick, or never.
+
 ## 0.66.1
 
 - Android: very large images are refused before decoding on phones with less

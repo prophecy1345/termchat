@@ -114,6 +114,17 @@ that shows when someone was active, for as long as Prometheus keeps it.
   contact's device is online. Read receipts, off by default, also show
   roughly when they opened the chat. Turning delivery receipts off takes
   this away for the messages you receive. No receipts in groups.
+- **Own status** (ADR-068). The line and the do-not-disturb mark are
+  end-to-end encrypted content, sent one-to-one only to the contacts who
+  know your main identity and read level 15: never to groups, Notes, AI
+  contacts or incognito contacts, and the relay cannot read them. Your
+  other devices get the write at once. But a change has a shape: within
+  about ten minutes of it one small message goes into each contact's
+  queue, or rides just before whatever you send them next, so an operator
+  watching many queues over time can guess they share a sender and when a
+  change happened, as with receipts. Off by default; with the setting off
+  nothing is sent or kept. The "Notify during do not disturb" mark never
+  leaves the device.
 - **Script approvals** (ADR-032). A response must come from the verified
   contact's primary device on its direct queue and match the current
   request's code. Anyone who can send as that device can approve a pending

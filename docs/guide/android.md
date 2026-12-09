@@ -17,6 +17,7 @@ The Android app needs Android 8.0 or newer and no Google services. [Install](ins
 - **Long press** a chat or group in the list for its menu without opening it: **Rename**, **Mute**, **Icon**, **Pin**, **Archive**, **Block** and **Delete** for a contact, **Mute**, **Icon** and **Leave** for a group.
 - **Long press** a message to answer, react, copy it, and edit or delete your own; see [Messages](messages.md). Where the conversation takes pins, the menu also holds **Pin**; the pinned message's own menu holds **Unpin** instead. The pinned message shows as a bar over the messages; a tap scrolls to it, opening its thread for a thread reply, and a long press opens the message's menu.
 - **Your invite** shows a QR code for another phone or the desktop app to scan; **Add contact** has **Scan QR code**. See [Contacts](contacts.md).
+- **Statuses:** with **Status** on in Settings, ⋮ holds **Set status**; yours shows under your nickname, a contact's in the list and the chat header, with a moon when they ask quiet. See [Messages](messages.md#your-status).
 
 ## Groups
 

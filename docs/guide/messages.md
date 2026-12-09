@@ -151,6 +151,18 @@ Apart from that, termchat.app never opens, previews or renders a file, and never
 
 Archived chats sit above the others, under their own heading; pin a chat to keep it at the top of your contacts. In the desktop app and on Android the Archived, Contacts and Groups headings fold: click or tap one to hide or show its chats. An archived chat still receives messages and counts them as unread; mute it as well to keep it quiet. In the terminal: **Ctrl+P**, then **i** pin or **z** archive, or right-click the contact; in the desktop app and on Android, the chat menu → **Pin** or **Archive**. Groups keep their own place below the chats.
 
+## Your status
+
+A status is a short line of text (up to 80 characters) and, if you want, **do not disturb**. It shows next to your name in your contacts' apps, after the security marks, never instead of them, and you see theirs the same way. It is off by default: turn **Status** on in Settings (next to the receipts, see [Settings](settings.md#receipts)). The setting is mutual: with it off nothing of yours is shown, you keep nothing of theirs, and turning it off while a status is set sends the contacts a reset.
+
+- **Terminal:** **Ctrl+P**, **h**. Type the text, **Ctrl+D** switches do not disturb, **Tab** picks the end, **Enter** saves, **Ctrl+X** clears. In the list a contact asking quiet has a dim **z** before their count; your own status shows in the status bar.
+- **Desktop:** the status bar at the bottom shows yours or **set status**; click it for the form. Theirs is in the list and in the chat header; a moon by the name means do not disturb.
+- **Android:** ⋮ → **Set status** in the chat list. Yours shows under your nickname; theirs in the list and the chat header, with the moon for do not disturb.
+
+Pick an end of 1 hour, 8 hours, 1 day or 1 week, or no end; after the end the status clears by itself on both sides. It goes only to contacts who know your main identity, one-to-one inside the end-to-end encryption: never to groups, Notes, AI contacts or incognito contacts. It is not instant: it rides just before the next thing you send a contact, or goes by itself within about ten minutes.
+
+Your own **do not disturb** silences everything: no sound, notification or toast from any chat or group, mentions too. Unread counts still grow, a new contact request still alerts, and your own mark stays visible to you. For the few people who may always reach you, the contact's menu has **Notify during do not disturb**: a mark only your own device keeps, never sent anywhere, covering their direct messages.
+
 ## Mute a chat or group
 
 **Ctrl+V** in the terminal, ⋮ → **Mute** in a chat or **Mute** in a group in the desktop app, ⋮ → **Mute** on Android: off → 1 hour → 1 day → always; each tap takes the next step, and the menu stays open until you pick. In the list a muted chat or group has a struck bell beside its name, in the terminal a dim **~** before its count. A muted chat makes no sound and no notification; its unread count still grows, and a new contact request always alerts. On Android, a wake-up that arrives while the app is locked cannot tell which chat it is for, so it still says "New message".
