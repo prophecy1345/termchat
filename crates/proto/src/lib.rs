@@ -793,6 +793,16 @@ pub enum Body {
         nickname: Option<String>,
         icon: Option<u8>,
     },
+    /// ADR-068: the sender's own status, one to one only. `device` is the
+    /// writer in the `(seq, device)` order, never whose status it is; all
+    /// empty with `dnd == false` is the reset.
+    Status {
+        seq: u64,
+        device: Ed25519Key,
+        dnd: bool,
+        text: Option<String>,
+        until: Option<u64>,
+    },
     /// A kind this version does not know, from a newer client (ADR-025): its
     /// `seq` counts, nothing is shown. Never on the wire; keep it last, and
     /// put new kinds above it.
@@ -809,7 +819,7 @@ pub const MAX_GROUP_MEMBERS: usize = 32;
 pub const GROUP_ICON_COUNT: u8 = 15;
 
 /// Kinds of `Body` on the wire: every variant but `Unknown`.
-const KNOWN_KINDS: u32 = 54;
+const KNOWN_KINDS: u32 = 55;
 
 /// What `Understands` says this version reads: 1 = ADR-025, 2 = groups
 /// (ADR-027), 3 = devices (ADR-028), 4 = devices that prove themselves and
@@ -819,6 +829,13 @@ const KNOWN_KINDS: u32 = 54;
 /// 11 = pinned messages (ADR-064), 12 = group moderators (ADR-042,
 /// amendment 5), 13 = group events (ADR-066), 14 = group profiles (ADR-067).
 pub const UNDERSTANDS: u16 = GROUP_PROFILE_LEVEL;
+
+/// The level from which a contact and our own devices take a status (ADR-068).
+pub const STATUS_LEVEL: u16 = 15;
+
+/// ADR-068: a status text is one short line.
+pub const MAX_STATUS_CHARS: usize = 80;
+pub const MAX_STATUS_BYTES: usize = 320;
 
 /// The level from which a member takes group profile writes (ADR-067).
 pub const GROUP_PROFILE_LEVEL: u16 = 14;
@@ -1449,6 +1466,7 @@ fn direct_only(body: &Body) -> bool {
             | Body::IntroDecline { .. }
             | Body::IntroOffer { .. }
             | Body::Note { .. }
+            | Body::Status { .. }
     )
 }
 
@@ -1598,6 +1616,13 @@ fn check_body(body: &Body) -> Result<(), Error> {
             }
             Ok(())
         }
+        Body::Status {
+            seq,
+            dnd,
+            text,
+            until,
+            ..
+        } => check_status(*seq, *dnd, text.as_deref(), *until),
         Body::GroupKey { key, .. } if key.0.len() > MAX_GROUP_KEY_BYTES => Err(Error::TooLarge),
         Body::LinkedContact { contact } => {
             check_nickname(&contact.nickname)?;
@@ -1759,6 +1784,35 @@ pub fn check_nickname(nickname: &str) -> Result<(), Error> {
         return Err(Error::TooLarge);
     }
     if nickname.trim().is_empty() || nickname.chars().any(char::is_control) {
+        return Err(Error::Malformed);
+    }
+    Ok(())
+}
+
+/// ADR-068: a status text, one line of at most 80 characters.
+pub fn check_status_text(text: &str) -> Result<(), Error> {
+    if text.len() > MAX_STATUS_BYTES || text.chars().count() > MAX_STATUS_CHARS {
+        return Err(Error::TooLarge);
+    }
+    if text.trim().is_empty() || text.chars().any(char::is_control) {
+        return Err(Error::Malformed);
+    }
+    Ok(())
+}
+
+/// ADR-068: one meaning per body. An end without anything to end, a zero
+/// end or a zero `seq` (the register's "never written") are nonsense.
+pub fn check_status(
+    seq: u64,
+    dnd: bool,
+    text: Option<&str>,
+    until: Option<u64>,
+) -> Result<(), Error> {
+    if let Some(text) = text {
+        check_status_text(text)?;
+    }
+    let reset = !dnd && text.is_none();
+    if seq == 0 || until == Some(0) || (reset && until.is_some()) {
         return Err(Error::Malformed);
     }
     Ok(())
@@ -1935,8 +1989,124 @@ mod tests {
             icon: None,
         }))
         .unwrap();
-        assert_eq!(u32::from(raw[head.len()]), KNOWN_KINDS - 1);
         assert_eq!(raw[head.len()], 53);
+        let raw = postcard::to_allocvec(&with(Body::Status {
+            seq: 1,
+            device: [3; 32],
+            dnd: true,
+            text: None,
+            until: None,
+        }))
+        .unwrap();
+        assert_eq!(u32::from(raw[head.len()]), KNOWN_KINDS - 1);
+        assert_eq!(raw[head.len()], 54);
+    }
+
+    fn status(dnd: bool, text: Option<String>, until: Option<u64>) -> Body {
+        Body::Status {
+            seq: 7,
+            device: [3; 32],
+            dnd,
+            text,
+            until,
+        }
+    }
+
+    #[test]
+    fn statuses_round_trip_one_to_one() {
+        for body in [
+            status(true, None, None),
+            status(
+                false,
+                Some("on holiday until Monday".into()),
+                Some(u64::MAX),
+            ),
+            status(true, Some("a".repeat(MAX_STATUS_CHARS)), Some(1)),
+            status(false, Some("я".repeat(MAX_STATUS_CHARS)), None),
+            status(false, Some("😀".repeat(MAX_STATUS_CHARS)), None),
+            // The reset.
+            status(false, None, None),
+        ] {
+            let inner = with(body);
+            let padded = inner.to_padded().unwrap();
+            assert_eq!(padded.len(), 512);
+            assert_eq!(Inner::from_padded(&padded), Ok(inner));
+        }
+    }
+
+    #[test]
+    fn malformed_statuses_are_rejected_when_built_and_decoded() {
+        let mut zero_seq = status(true, None, None);
+        if let Body::Status { seq, .. } = &mut zero_seq {
+            *seq = 0;
+        }
+        for body in [
+            status(false, Some("a".repeat(MAX_STATUS_CHARS + 1)), None),
+            status(false, Some("é".repeat(MAX_STATUS_CHARS + 1)), None),
+            // 80 characters, but over the byte bound.
+            status(
+                false,
+                Some(format!("{}a", "😀".repeat(MAX_STATUS_BYTES / 4))),
+                None,
+            ),
+            status(false, Some(String::new()), None),
+            status(false, Some("   ".into()), None),
+            status(false, Some("two\nlines".into()), None),
+            status(false, Some("cr\r".into()), None),
+            status(false, Some("\u{1b}[31m".into()), None),
+            status(true, None, Some(0)),
+            // An end with nothing to end.
+            status(false, None, Some(5)),
+            zero_seq,
+        ] {
+            let inner = with(body);
+            assert!(matches!(
+                inner.to_padded(),
+                Err(Error::Malformed | Error::TooLarge)
+            ));
+            let raw = postcard::to_allocvec(&inner).unwrap();
+            assert!(matches!(
+                Inner::from_padded(&pad(raw)),
+                Err(Error::Malformed | Error::TooLarge)
+            ));
+        }
+        assert_eq!(
+            check_status_text(&"a".repeat(MAX_STATUS_CHARS + 1)),
+            Err(Error::TooLarge)
+        );
+        // Trailing bytes and a cut input stay malformed.
+        let raw = postcard::to_allocvec(&with(status(true, Some("away".into()), None))).unwrap();
+        let mut trailed = raw.clone();
+        trailed.extend(b"x");
+        assert_eq!(Inner::from_padded(&pad(trailed)), Err(Error::Malformed));
+        assert!(Inner::from_padded(&pad(raw[..raw.len() - 1].to_vec())).is_err());
+    }
+
+    #[test]
+    fn a_status_never_goes_in_a_group_a_copy_or_a_note() {
+        let body = status(true, Some("away".into()), None);
+        let group = GroupInner {
+            sender: [1; 32],
+            group: [2; 16],
+            body: body.clone(),
+        };
+        assert!(group.to_padded().is_err());
+        assert_eq!(
+            GroupInner::from_padded(&pad(postcard::to_allocvec(&group).unwrap())),
+            Err(Error::Malformed)
+        );
+        for wrapped in [
+            Body::Copy {
+                contact: [2; 32],
+                body: Box::new(body.clone()),
+            },
+            Body::Note {
+                body: Box::new(body),
+            },
+        ] {
+            let raw = postcard::to_allocvec(&with(wrapped)).unwrap();
+            assert_eq!(Inner::from_padded(&pad(raw)), Err(Error::Malformed));
+        }
     }
 
     #[test]

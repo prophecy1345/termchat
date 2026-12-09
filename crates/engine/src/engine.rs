@@ -2927,6 +2927,8 @@ impl Engine {
             | Body::EventChange { .. } => return self.persist(),
             // ADR-042, amendment 5: these bodies only have meaning inside a group.
             Body::ModDelete { .. } | Body::ModMute { .. } => return self.persist(),
+            // ADR-068: taken in the engine commit.
+            Body::Status { .. } => return self.persist(),
             // Pointing at messages waits for the request to be accepted.
             Body::Edit { .. } | Body::Delete { .. } | Body::React { .. } | Body::Pin { .. }
                 if got.request =>
