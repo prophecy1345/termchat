@@ -25,6 +25,8 @@ pub enum Icon {
     Unfolded,
     /// A muted chat or group: a bell, struck through.
     Muted,
+    /// ADR-068: do not disturb — a crescent moon.
+    Moon,
     Bold,
     Italic,
     Strike,
@@ -36,7 +38,7 @@ pub enum Icon {
 }
 
 /// All of them, in the order `ICONS` lists their names.
-pub const ALL: [Icon; 24] = [
+pub const ALL: [Icon; 25] = [
     Icon::Pin,
     Icon::Document,
     Icon::Warning,
@@ -53,6 +55,7 @@ pub const ALL: [Icon; 24] = [
     Icon::Folded,
     Icon::Unfolded,
     Icon::Muted,
+    Icon::Moon,
     Icon::Bold,
     Icon::Italic,
     Icon::Strike,
@@ -85,6 +88,7 @@ impl Icon {
             Icon::Folded => "folded",
             Icon::Unfolded => "unfolded",
             Icon::Muted => "muted",
+            Icon::Moon => "moon",
             Icon::Bold => "bold",
             Icon::Italic => "italic",
             Icon::Strike => "strike",
@@ -330,6 +334,17 @@ impl Icon {
                 "....111.1..", //
                 ".........1.", //
                 "..........1", //
+            ],
+            Icon::Moon => &[
+                "...1111....", //
+                "..1...1....", //
+                ".1...1.....", //
+                ".1..1......", //
+                "1...1......", //
+                ".1..1......", //
+                ".1...1.....", //
+                "..1...1....", //
+                "...1111....", //
             ],
         }
     }
