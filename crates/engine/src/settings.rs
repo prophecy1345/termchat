@@ -37,6 +37,8 @@ pub struct Settings {
     pub receipts: bool,
     /// Tell contacts we read theirs, and see when they read ours (ADR-041).
     pub read_receipts: bool,
+    /// ADR-068: set a status and see the contacts'; off by default.
+    pub status: bool,
 }
 
 /// The lock times a user can pick, in minutes; no "never" (ADR-021).
@@ -57,6 +59,7 @@ impl Default for Settings {
             lock_minutes: 5,
             receipts: true,
             read_receipts: false,
+            status: false,
         }
     }
 }

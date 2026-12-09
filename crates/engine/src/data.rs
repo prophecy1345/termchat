@@ -148,6 +148,9 @@ pub struct Data {
     /// re-checks or re-hashes packs. Rebuilt by `refresh_packs`.
     #[serde(skip)]
     pub drawable_packs: Vec<crate::emoji::Pack>,
+    /// ADR-068: our own status, the winning write of all our devices.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status: Option<StatusWrite>,
 }
 
 /// ADR-059: an API key in the encrypted state. `Debug` never shows it.
@@ -520,6 +523,67 @@ impl ProfileWrite {
     pub fn is_default(&self) -> bool {
         self.nickname.is_none() && self.icon.is_none()
     }
+}
+
+/// ADR-068: one person's own status, the last write that won the
+/// `(seq, device)` ordering. All empty with `dnd == false` is the reset.
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StatusWrite {
+    pub seq: u64,
+    /// The device whose write this is; a copy repeats it unchanged.
+    pub device: Ed25519Key,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub dnd: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+    /// Unix seconds UTC; after it, nothing is shown.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub until: Option<u64>,
+}
+
+impl StatusWrite {
+    pub fn key(&self) -> (u64, Ed25519Key) {
+        (self.seq, self.device)
+    }
+
+    pub fn is_reset(&self) -> bool {
+        !self.dnd && self.text.is_none()
+    }
+
+    /// Something to show at `now`.
+    pub fn shown(&self, now: u64) -> bool {
+        !self.is_reset() && self.until.is_none_or(|t| t > now)
+    }
+
+    /// Ended at `now`: the content goes, the ordering key stays, so a late
+    /// older write cannot bring it back. Whether anything changed.
+    pub fn expire(&mut self, now: u64) -> bool {
+        if self.is_reset() || self.until.is_none_or(|t| t > now) {
+            return false;
+        }
+        (self.dnd, self.text, self.until) = (false, None, None);
+        true
+    }
+
+    pub fn body(&self) -> Body {
+        Body::Status {
+            seq: self.seq,
+            device: self.device,
+            dnd: self.dnd,
+            text: self.text.clone(),
+            until: self.until,
+        }
+    }
+}
+
+/// ADR-068: `new` replaces the register only when its `(seq, device)` is
+/// strictly greater; a repeat or an older write changes nothing.
+pub fn apply_status(register: &mut Option<StatusWrite>, new: StatusWrite) -> bool {
+    if register.as_ref().is_some_and(|w| w.key() >= new.key()) {
+        return false;
+    }
+    *register = Some(new);
+    true
 }
 
 /// The roster ours replaced, to judge a rival of the same number against:
@@ -1174,6 +1238,20 @@ pub struct Contact {
     /// unpin (its `target` is `None` then); nothing was ever pinned without.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pin: Option<Pin>,
+    /// ADR-068: their status, the winning write; never kept with ours off.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status: Option<StatusWrite>,
+    /// ADR-068: the key of our status they were last sent, and when.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status_sent: Option<(u64, Ed25519Key)>,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub status_sent_at: u64,
+    /// ADR-068: when our changed status goes to them if nothing else does.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status_due: Option<u64>,
+    /// ADR-068: "Notify during do not disturb", ours alone, never sent.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub dnd_notify: bool,
 }
 
 #[derive(Clone, Default, Serialize, Deserialize)]

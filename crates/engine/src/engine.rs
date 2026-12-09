@@ -42,6 +42,8 @@ pub use ai_impl::{AiFilePreview, AiSettings};
 pub use notes::{NOTES_KEY, NoteFilter, note_shown, tags_of};
 #[path = "receipts.rs"]
 mod receipts;
+#[path = "status.rs"]
+mod status;
 #[path = "threads.rs"]
 mod threads;
 use crate::relay::jitter;
@@ -331,6 +333,9 @@ pub struct Engine {
     pub receipts: bool,
     /// ADR-041: send read receipts, and show the contacts'; off by default.
     pub read_receipts: bool,
+    /// ADR-068: statuses, ours and the contacts'; off by default. Changed
+    /// through `set_status_enabled`, which clears what it must.
+    status_on: bool,
     pub happened: Vec<Happened>,
     path: PathBuf,
     spooling: Weak<PathBuf>,
@@ -963,6 +968,7 @@ impl Engine {
             open_group: None,
             receipts: settings.receipts,
             read_receipts: settings.read_receipts,
+            status_on: settings.status,
             happened,
             path,
             leaving: None,
@@ -1024,6 +1030,7 @@ impl Engine {
         }
         engine.drop_unproven_devices();
         engine.ensure_notes();
+        engine.redraw_status_waits();
         // ADR-051 amendment 1, addition: late answers kept before it.
         if engine.data.redact_secrets() | ai_outbox {
             engine.persist();
@@ -1822,6 +1829,13 @@ impl Engine {
                 Err(e) => return self.note(e),
             }
         }
+        // ADR-068: a changed status rides with whatever else goes now.
+        let c = &self.data.contacts[i];
+        let busy = !c.receipts.delivered.is_empty()
+            || !c.receipts.read.is_empty()
+            || !c.outbox.is_empty()
+            || c.messages.iter().any(|m| m.status == Status::Queued);
+        self.send_status(i, busy);
         // ADR-041: what we gathered goes first, so the relay sees one burst.
         self.send_receipts(i);
         let rich = self.data.contacts[i].understands >= RICH_LEVEL;
@@ -1908,9 +1922,12 @@ impl Engine {
 
     /// A muted chat or group still counts unread, without a sound or a
     /// notification; a stranger's request is never muted, nor a group
-    /// message that mentions us by `@nickname` (PLAN Q3). From `before` on.
+    /// message that mentions us by `@nickname` (PLAN Q3). Our "do not
+    /// disturb" (ADR-068) mutes every chat but those marked to notify, and
+    /// every group. From `before` on.
     fn quiet_muted(&mut self, before: usize) {
         let ours: Vec<Ed25519Key> = (0..self.cores.len()).map(|s| self.key_of(s)).collect();
+        let dnd = self.dnd();
         let data = &self.data;
         let mentioned = |g: &data::Group| {
             let Some(last) = g.messages.last().filter(|m| !m.mine) else {
@@ -1931,17 +1948,21 @@ impl Engine {
             n += 1;
             n <= before
                 || match h {
+                    // ADR-068: "do not disturb" mutes every chat but the
+                    // ones marked to notify, and every group, mentions too.
                     Happened::Alert {
                         key,
                         request: false,
                     } => !data
                         .contacts
                         .iter()
-                        .any(|c| c.key == *key && muted(c.muted_until)),
-                    Happened::GroupAlert { group } => !data
-                        .groups
-                        .iter()
-                        .any(|g| g.id == *group && muted(g.muted_until) && !mentioned(g)),
+                        .any(|c| c.key == *key && (muted(c.muted_until) || (dnd && !c.dnd_notify))),
+                    Happened::GroupAlert { group } => {
+                        !dnd && !data
+                            .groups
+                            .iter()
+                            .any(|g| g.id == *group && muted(g.muted_until) && !mentioned(g))
+                    }
                     _ => true,
                 }
         });
@@ -2927,8 +2948,25 @@ impl Engine {
             | Body::EventChange { .. } => return self.persist(),
             // ADR-042, amendment 5: these bodies only have meaning inside a group.
             Body::ModDelete { .. } | Body::ModMute { .. } => return self.persist(),
-            // ADR-068: taken in the engine commit.
-            Body::Status { .. } => return self.persist(),
+            Body::Status {
+                seq,
+                device,
+                dnd,
+                text,
+                until,
+            } => {
+                if !got.request {
+                    let w = data::StatusWrite {
+                        seq,
+                        device,
+                        dnd,
+                        text,
+                        until,
+                    };
+                    self.take_status(i, w);
+                }
+                return self.persist();
+            }
             // Pointing at messages waits for the request to be accepted.
             Body::Edit { .. } | Body::Delete { .. } | Body::React { .. } | Body::Pin { .. }
                 if got.request =>
@@ -3148,12 +3186,15 @@ impl Engine {
             }
         }
         self.receipts_due();
+        self.status_due();
         self.rotate_aged_fallbacks();
         self.send_chunks();
         self.leave_timeout();
         let t = Instant::now();
         self.retiring.retain(|(_, _, until, _)| *until > t);
+        let before = self.happened.len();
         self.finish_ai();
+        self.quiet_muted(before);
     }
 
     /// Drops messages whose disappearing timer ran out, and the rotated-out
@@ -5276,7 +5317,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    fn offline(name: &str) -> (Box<Engine>, std::path::PathBuf) {
+    pub(super) fn offline(name: &str) -> (Box<Engine>, std::path::PathBuf) {
         let dir = std::env::temp_dir().join(format!("termchat-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let setup = Setup {
@@ -5289,7 +5330,7 @@ mod tests {
         (Engine::setup(&dir.join("state"), &setup).unwrap(), dir)
     }
 
-    fn contact(key: u8, petname: &str) -> Contact {
+    pub(super) fn contact(key: u8, petname: &str) -> Contact {
         Contact {
             key: [key; 32],
             petname: Some(petname.into()),
