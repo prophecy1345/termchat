@@ -277,7 +277,11 @@ async fn large_documents_go_only_when_asked_and_leave_nothing_behind() {
             .image_bytes(0, named(&alice, "note.txt").unwrap())
             .is_err()
     );
-    let p = termchat_engine::picture::decode(&alice.image_bytes(0, m).unwrap()).unwrap();
+    let p = termchat_engine::picture::decode(
+        &alice.image_bytes(0, m).unwrap(),
+        termchat_engine::picture::MAX_PIXELS,
+    )
+    .unwrap();
     assert_eq!((p.width, p.height, p.rgba.len()), (5, 4, 80));
     let first = alice.data.contacts[0]
         .messages

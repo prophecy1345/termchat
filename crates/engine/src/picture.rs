@@ -10,7 +10,7 @@ use zeroize::Zeroizing;
 /// Input: the document limit (ADR-043).
 const MAX_INPUT: usize = termchat_proto::MAX_LARGE_FILE_BYTES as usize;
 const MAX_SIDE: u32 = 8_192;
-const MAX_PIXELS: u64 = 40_000_000;
+pub const MAX_PIXELS: u64 = 40_000_000;
 const MAX_ALLOC: u64 = 256 << 20;
 /// The longest side the apps get: enough for any screen.
 pub const MAX_SHOWN: u32 = 2_560;
@@ -18,12 +18,22 @@ pub const AI_INPUT: usize = 10 << 20;
 pub const AI_SIDE: u32 = 2_048;
 pub const AI_OUTPUT: usize = 2 << 20;
 
-/// What the viewer draws: RGBA, 4 bytes a pixel, not premultiplied. Wiped
-/// when dropped; no `Debug`, so it never lands in a log.
+/// What a viewer draws: RGBA, 4 bytes a pixel. `decode` leaves the alpha
+/// unmultiplied for the desktop; `decode_android` premultiplies it for an
+/// Android bitmap. Wiped when dropped; no `Debug`, so it never lands in a log.
 pub struct Picture {
     pub width: u32,
     pub height: u32,
     pub rgba: Zeroizing<Vec<u8>>,
+}
+
+impl Picture {
+    /// Gives the pixel vector to the FFI boundary without a second copy. The
+    /// vector leaving the engine is the one copy UniFFI would otherwise force
+    /// us to make; the empty buffer left behind is still wiped.
+    pub fn take_rgba(&mut self) -> Vec<u8> {
+        std::mem::take(&mut *self.rgba)
+    }
 }
 
 /// A PNG, JPEG, GIF or WebP signature at the start: the only formats
@@ -46,7 +56,22 @@ fn format(bytes: &[u8]) -> Option<ImageFormat> {
     }
 }
 
-fn decode_image(bytes: &[u8], input: usize, side: u32) -> Result<DynamicImage, String> {
+fn premultiply(raw: &mut [u8]) {
+    for px in raw.as_chunks_mut::<4>().0 {
+        let a = u32::from(px[3]);
+        for channel in &mut px[..3] {
+            *channel = ((u32::from(*channel) * a + 127) / 255) as u8;
+        }
+    }
+}
+
+fn decode_image(
+    bytes: &[u8],
+    input: usize,
+    side: u32,
+    max_pixels: u64,
+    premultiply_alpha: bool,
+) -> Result<DynamicImage, String> {
     const CANNOT: &str = "this image cannot be used";
     if bytes.len() > input || !is_image(bytes) {
         return Err(CANNOT.into());
@@ -59,11 +84,16 @@ fn decode_image(bytes: &[u8], input: usize, side: u32) -> Result<DynamicImage, S
     reader.limits(limits);
     let mut decoder = reader.into_decoder().map_err(|_| CANNOT)?;
     let (w, h) = decoder.dimensions();
-    if w == 0 || h == 0 || u64::from(w) * u64::from(h) > MAX_PIXELS {
+    if w == 0 || h == 0 || u64::from(w) * u64::from(h) > max_pixels {
         return Err(CANNOT.into());
     }
     let orientation = decoder.orientation().ok();
     let mut img = DynamicImage::from_decoder(decoder).map_err(|_| CANNOT)?;
+    if premultiply_alpha && img.color().has_alpha() {
+        let mut rgba = img.into_rgba8();
+        premultiply(rgba.as_mut());
+        img = DynamicImage::ImageRgba8(rgba);
+    }
     // Shrink first, then turn: `thumbnail` averages in integers, where
     // `resize` kept a float copy (~200 MB at the limits), and turning the
     // small image copies it, not the full one.
@@ -76,17 +106,29 @@ fn decode_image(bytes: &[u8], input: usize, side: u32) -> Result<DynamicImage, S
     Ok(img)
 }
 
-/// Decodes a received image within the limits, upright, its first frame,
-/// at most `MAX_SHOWN` on the longest side.
-pub fn decode(bytes: &[u8]) -> Result<Picture, String> {
-    let img =
-        decode_image(bytes, MAX_INPUT, MAX_SHOWN).map_err(|_| "this image cannot be shown")?;
+fn decode_impl(bytes: &[u8], max_pixels: u64, premultiply: bool) -> Result<Picture, String> {
+    let max_pixels = max_pixels.min(MAX_PIXELS);
+    let img = decode_image(bytes, MAX_INPUT, MAX_SHOWN, max_pixels, premultiply)
+        .map_err(|_| "this image cannot be shown")?;
     let rgba = img.into_rgba8();
+    let (width, height) = (rgba.width(), rgba.height());
+    let raw = rgba.into_raw();
     Ok(Picture {
-        width: rgba.width(),
-        height: rgba.height(),
-        rgba: Zeroizing::new(rgba.into_raw()),
+        width,
+        height,
+        rgba: Zeroizing::new(raw),
     })
+}
+
+/// Decodes a received image within the limits, upright, its first frame, at
+/// most `MAX_SHOWN` on the longest side, with alpha unmultiplied (desktop).
+pub fn decode(bytes: &[u8], max_pixels: u64) -> Result<Picture, String> {
+    decode_impl(bytes, max_pixels, false)
+}
+
+/// The same for Android's bitmap, which takes premultiplied RGBA bytes.
+pub fn decode_android(bytes: &[u8], max_pixels: u64) -> Result<Picture, String> {
+    decode_impl(bytes, max_pixels, true)
 }
 
 pub struct AiImage {
@@ -96,7 +138,7 @@ pub struct AiImage {
 
 /// An AI image is newly encoded pixels only: no metadata container survives.
 pub fn prepare_ai(bytes: &[u8]) -> Result<AiImage, String> {
-    let img = decode_image(bytes, AI_INPUT, AI_SIDE)?;
+    let img = decode_image(bytes, AI_INPUT, AI_SIDE, MAX_PIXELS, false)?;
     let rgba = img.into_rgba8();
     let opaque = rgba.pixels().all(|p| p.0[3] == u8::MAX);
     let mut out = Vec::new();
@@ -136,9 +178,13 @@ mod tests {
 
     fn png(w: u32, h: u32) -> Vec<u8> {
         let pixels: Vec<u8> = (0..w * h * 4).map(|n| (n % 251) as u8).collect();
+        png_rgba(w, h, &pixels)
+    }
+
+    fn png_rgba(w: u32, h: u32, pixels: &[u8]) -> Vec<u8> {
         let mut out = Vec::new();
         PngEncoder::new(&mut out)
-            .write_image(&pixels, w, h, image::ExtendedColorType::Rgba8)
+            .write_image(pixels, w, h, image::ExtendedColorType::Rgba8)
             .unwrap();
         out
     }
@@ -155,7 +201,7 @@ mod tests {
         jpeg.set_exif_metadata(exif).unwrap();
         jpeg.write_image(&rgb, w, h, image::ExtendedColorType::Rgb8)
             .unwrap();
-        let shown = decode(&out).unwrap();
+        let shown = decode(&out, MAX_PIXELS).unwrap();
         assert_eq!((shown.width, shown.height), (853, MAX_SHOWN));
         assert_eq!(shown.rgba.len(), 853 * MAX_SHOWN as usize * 4);
     }
@@ -233,26 +279,62 @@ mod tests {
 
     #[test]
     fn decodes_and_fits_the_screen() {
-        let p = decode(&png(3, 2)).unwrap();
+        let p = decode(&png(3, 2), MAX_PIXELS).unwrap();
         assert_eq!((p.width, p.height, p.rgba.len()), (3, 2, 24));
         assert_eq!(&p.rgba[..4], &[0, 1, 2, 3]);
-        let big = decode(&png(MAX_SHOWN + 440, 300)).unwrap();
+        let big = decode(&png(MAX_SHOWN + 440, 300), MAX_PIXELS).unwrap();
         assert_eq!(big.width, MAX_SHOWN);
         assert!(big.height < 300);
+    }
+
+    #[test]
+    fn an_explicit_pixel_limit_bounds_the_decode() {
+        assert!(decode(&png(3, 2), 6).is_ok());
+        assert!(decode(&png(4, 2), 6).is_err());
+        assert!(decode(&png(4, 2), 8).is_ok());
+    }
+
+    #[test]
+    fn android_pixels_are_premultiplied_and_desktop_pixels_are_not() {
+        let source = [
+            200, 100, 50, 128, // half-transparent colour
+            250, 1, 7, 0, // fully transparent colour goes to zero
+            9, 250, 255, 255, // opaque does not change
+        ];
+        let bytes = png_rgba(3, 1, &source);
+        let plain = decode(&bytes, MAX_PIXELS).unwrap();
+        assert_eq!(&plain.rgba[..], &source);
+        let android = decode_android(&bytes, MAX_PIXELS).unwrap();
+        assert_eq!(
+            &android.rgba[..],
+            &[100, 50, 25, 128, 0, 0, 0, 0, 9, 250, 255, 255]
+        );
     }
 
     #[test]
     fn refuses_what_is_not_an_image_or_too_big() {
         let cannot = Err("this image cannot be shown".to_string());
         let as_err = |r: Result<Picture, String>| r.map(|_| ());
-        assert_eq!(as_err(decode(b"%PDF-1.7")), cannot.clone());
+        assert_eq!(as_err(decode(b"%PDF-1.7", MAX_PIXELS)), cannot.clone());
         // A signature, then garbage, or cut short.
-        assert_eq!(as_err(decode(b"\x89PNG\r\n\x1a\ngarbage")), cannot.clone());
+        assert_eq!(
+            as_err(decode(b"\x89PNG\r\n\x1a\ngarbage", MAX_PIXELS)),
+            cannot.clone()
+        );
         let whole = png(4, 4);
-        assert_eq!(as_err(decode(&whole[..whole.len() - 20])), cannot.clone());
+        assert_eq!(
+            as_err(decode(&whole[..whole.len() - 20], MAX_PIXELS)),
+            cannot.clone()
+        );
         // Headers that ask for too much never get their pixels allocated.
-        assert_eq!(as_err(decode(&png_header(MAX_SIDE + 1, 1))), cannot.clone());
-        assert_eq!(as_err(decode(&png_header(8_000, 8_000))), cannot.clone());
-        assert_eq!(as_err(decode(&png_header(0, 5))), cannot);
+        assert_eq!(
+            as_err(decode(&png_header(MAX_SIDE + 1, 1), MAX_PIXELS)),
+            cannot.clone()
+        );
+        assert_eq!(
+            as_err(decode(&png_header(8_000, 8_000), MAX_PIXELS)),
+            cannot.clone()
+        );
+        assert_eq!(as_err(decode(&png_header(0, 5), MAX_PIXELS)), cannot);
     }
 }

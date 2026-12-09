@@ -6,7 +6,7 @@
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 
 use eframe::egui::{self, Color32, ColorImage, Pos2, Rect, RichText, Sense, TextureOptions, Vec2};
-use termchat_engine::picture::{Picture, decode};
+use termchat_engine::picture::{MAX_PIXELS, Picture, decode};
 
 use crate::chat::{Chat, Pal};
 use crate::dialog::Dialog;
@@ -27,7 +27,7 @@ impl Viewer {
     pub fn open(id: u32, name: String, bytes: Vec<u8>) -> Self {
         let (tx, rx) = channel();
         std::thread::spawn(move || {
-            let _ = tx.send(decode(&bytes));
+            let _ = tx.send(decode(&bytes, MAX_PIXELS));
         });
         Self {
             id,
