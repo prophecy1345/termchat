@@ -100,7 +100,7 @@ fun Group(m: Model, index: UInt) {
         val name = messages.firstOrNull { !it.mine && it.fileId == at }?.fileName ?: "image"
         ImageViewer(
             name,
-            load = { a.viewGroupImage(index, at) },
+            load = { a.viewGroupImage(index, at, m.imagePixels) },
             onSave = { viewing = null; saving = at; save.launch(name) },
             onClose = { viewing = null },
         )

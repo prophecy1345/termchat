@@ -21,6 +21,7 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.SecureFlagPolicy
 import app.termchat.engine.Picture
+import java.nio.ByteBuffer
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -79,17 +80,13 @@ fun ImageViewer(name: String, load: () -> Picture, onSave: () -> Unit, onClose: 
     }
 }
 
-/** RGBA, not premultiplied, into an ARGB bitmap: no decoder involved. */
+/** Premultiplied RGBA into an ARGB bitmap: no decoder and no IntArray copy. */
 private fun toBitmap(p: Picture): Bitmap {
     val w = p.width.toInt()
     val h = p.height.toInt()
     val rgba = p.rgba
-    val argb = IntArray(w * h) { n ->
-        val i = n * 4
-        ((rgba[i + 3].toInt() and 0xFF) shl 24) or
-            ((rgba[i].toInt() and 0xFF) shl 16) or
-            ((rgba[i + 1].toInt() and 0xFF) shl 8) or
-            (rgba[i + 2].toInt() and 0xFF)
+    return Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888).also {
+        it.copyPixelsFromBuffer(ByteBuffer.wrap(rgba))
+        rgba.fill(0)
     }
-    return Bitmap.createBitmap(argb, w, h, Bitmap.Config.ARGB_8888).also { argb.fill(0); rgba.fill(0) }
 }

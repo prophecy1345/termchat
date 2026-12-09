@@ -2,6 +2,7 @@ package app.termchat
 
 import org.unifiedpush.android.connector.INSTANCE_DEFAULT
 import org.unifiedpush.android.connector.UnifiedPush
+import android.app.ActivityManager
 import android.content.Context
 import android.net.Uri
 import android.os.Handler
@@ -16,6 +17,7 @@ import app.termchat.engine.Account
 import app.termchat.engine.Event
 import app.termchat.engine.Listener
 import app.termchat.engine.backupId
+import app.termchat.engine.imagePixelLimit
 import java.io.File
 import kotlin.concurrent.thread
 
@@ -77,6 +79,14 @@ class Model(private val context: Context) : Listener {
     var lastInput = System.currentTimeMillis()
     /** The app is on screen (between onStart and onStop). */
     var visible = false
+
+    /** ADR-044 amendment 1: this phone's pixel limit for the image viewer. */
+    val imagePixels: ULong by lazy {
+        val activity = context.getSystemService(ActivityManager::class.java)
+        val memory = ActivityManager.MemoryInfo()
+        activity.getMemoryInfo(memory)
+        imagePixelLimit(activity.isLowRamDevice, memory.totalMem.toULong())
+    }
 
     // Plain settings, like the terminal's settings.json (ADR-008); wiped with the state.
     private val prefs = context.getSharedPreferences("settings", Context.MODE_PRIVATE)
