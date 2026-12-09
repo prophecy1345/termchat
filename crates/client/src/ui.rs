@@ -551,10 +551,15 @@ fn sidebar(f: &mut Frame, t: &Palette, h: &mut Hits, m: &Main, area: Rect) {
                 _ => "99+".into(),
             };
             // Muted: a dim ~ before the count; the terminal keeps text for icons.
-            let quiet = if crate::engine::muted(c.muted_until) {
-                "~"
-            } else {
-                ""
+            // ADR-068: z when they ask not to be disturbed.
+            let quiet = match (
+                crate::engine::muted(c.muted_until),
+                m.engine.status_of(c).is_some_and(|w| w.dnd),
+            ) {
+                (true, true) => "~z".to_string(),
+                (true, false) => "~".into(),
+                (false, true) => "z".into(),
+                (false, false) => String::new(),
             };
             let icon = ascii_icon(c.icon.as_deref());
             let label = fit(
@@ -815,6 +820,9 @@ fn chat_pane(
                 format!("muted {}", crate::engine::mute_label(c.muted_until)),
                 t.overlay0,
             );
+        }
+        if let Some(w) = m.engine.status_of(c) {
+            flag(termchat_engine::engine::status_label(w), t.teal);
         }
         let waiting = c.hidden.len() + c.held_back as usize;
         if waiting > 0 {
@@ -1495,6 +1503,12 @@ fn status_bar(f: &mut Frame, t: &Palette, h: &mut Hits, m: &Main, area: Rect) {
             Style::new().fg(t.subtext0),
         ),
     ];
+    if let Some(w) = m.engine.my_status() {
+        left.push(Span::styled(
+            format!("  {}", termchat_engine::engine::status_label(w)),
+            Style::new().fg(t.teal),
+        ));
+    }
     if m.engine.needs_backup() {
         left.push(Span::styled(
             "  ! no backup: Ctrl+P",
@@ -2686,6 +2700,42 @@ fn popup_pane(
                 56,
                 false,
             );
+        }
+        Popup::SetStatus { text, dnd, end } => {
+            let ends = m.status_ends();
+            let end_label = ends.get(*end).map_or("No end", |(l, _)| l.as_str());
+            let mut lines = plain(
+                "Shown to your contacts inside the encryption; it is not sent to incognito contacts or groups.\nIt reaches each contact with the next message or within about ten minutes.",
+            );
+            lines.push(Line::from(""));
+            lines.push(Line::from(format!(
+                "do not disturb: {}",
+                if *dnd { "on" } else { "off" }
+            )));
+            lines.push(Line::from(format!("end: {end_label}")));
+            lines.push(Line::from(""));
+            let count = text.chars().count();
+            let max = termchat_core::proto::MAX_STATUS_CHARS;
+            lines.push(Line::from(format!("text ({count}/{max}):")));
+            lines.push(field(t, text, Some(text.cursor_chars()), 52));
+            let rows: [(&str, &[Button]); 2] = [
+                (
+                    "",
+                    &[
+                        ("↵ save", true, key(KeyCode::Enter)),
+                        ("^x clear", false, ctrl('x')),
+                        ("esc cancel", false, esc),
+                    ],
+                ),
+                (
+                    "",
+                    &[
+                        ("^d do not disturb", false, ctrl('d')),
+                        ("tab end", false, key(KeyCode::Tab)),
+                    ],
+                ),
+            ];
+            window_rows(f, t, h, "set status", lines, &rows, 56, false);
         }
         Popup::GroupProfile { nick, icon } => {
             let mut lines = plain(

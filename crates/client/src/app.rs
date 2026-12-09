@@ -180,6 +180,13 @@ pub enum Popup {
         show_voters: bool,
         scroll: usize,
     },
+    /// ADR-068: our own status. An empty text is none; `end` indexes
+    /// `Main::status_ends()`.
+    SetStatus {
+        text: Input,
+        dnd: bool,
+        end: usize,
+    },
     /// The open group's members, with the highlighted row.
     Members(usize),
     /// ADR-067: our own nickname and icon in the open group. An empty
@@ -720,6 +727,7 @@ impl App {
                         | Popup::NewGroup(s),
                     ) => s.insert(&plain),
                     Some(Popup::GroupProfile { nick, .. }) => nick.insert(&plain),
+                    Some(Popup::SetStatus { text, .. }) => text.insert(&plain),
                     Some(Popup::NewPoll(form)) => form.fields[form.at].insert(&plain),
                     Some(Popup::NewEvent(form)) => form.fields[form.at].insert(&plain),
                     Some(Popup::ChangeEvent { form, .. }) => form.fields[form.at].insert(&plain),
@@ -1711,6 +1719,9 @@ impl Main {
             ('b', format!("back up your identity{nag}")),
             ('g', "new group".into()),
         ];
+        if self.engine.status_enabled() {
+            rows.push(('h', "set status".into()));
+        }
         if self.current_group().is_some_and(|g| !g.left) {
             rows.push(('p', "new poll".into()));
             rows.push(('t', "new event".into()));
@@ -1792,6 +1803,50 @@ impl Main {
             rows.push((k, format!("{what}: {}: {first}", engine::later_label(l))));
         }
         rows
+    }
+
+    /// ADR-068: the ends the form cycles: the shared list, plus the current
+    /// end when it is none of them.
+    pub fn status_ends(&self) -> Vec<(String, Option<u64>)> {
+        let mut ends: Vec<(String, Option<u64>)> = termchat_engine::engine::STATUS_DURATIONS
+            .iter()
+            .map(|(label, seconds)| ((*label).into(), *seconds))
+            .collect();
+        if let Some(until) = self.engine.my_status().and_then(|w| w.until) {
+            let standard = ends
+                .iter()
+                .any(|(_, s)| s.is_some_and(|s| termchat_engine::engine::now() + s == until));
+            if !standard {
+                let left = termchat_engine::engine::span(
+                    until.saturating_sub(termchat_engine::engine::now()),
+                );
+                ends.push((
+                    format!("ends in {left}"),
+                    Some(until.saturating_sub(termchat_engine::engine::now())),
+                ));
+            }
+        }
+        ends
+    }
+
+    /// ADR-068: the Set status form filled with what is set now.
+    fn status_form(&self) -> Popup {
+        let now = self.engine.my_status();
+        let ends = self.status_ends();
+        let end = now
+            .and_then(|w| w.until)
+            .map(|until| {
+                let t = termchat_engine::engine::now();
+                ends.iter()
+                    .position(|(_, s)| s.is_some_and(|s| t + s == until))
+                    .unwrap_or(0)
+            })
+            .unwrap_or(0);
+        Popup::SetStatus {
+            text: Input::from(now.and_then(|w| w.text.as_deref()).unwrap_or("")),
+            dnd: now.is_some_and(|w| w.dnd),
+            end,
+        }
     }
 
     /// Pin and archive for the open chat, in both menus.
@@ -1930,6 +1985,7 @@ impl Main {
                     row("system notification: \"termchat: new message\"", s.notify),
                     row("delivery receipts: tell contacts it arrived", s.receipts),
                     row("read receipts: send yours, see theirs", s.read_receipts),
+                    row("Status: show yours, see theirs", s.status),
                 ]
             }
             2 => vec![
@@ -2080,12 +2136,14 @@ impl Main {
             }
             (1, 4) => s.notify = !s.notify,
             (1, 5) => s.receipts = !s.receipts,
-            (1, _) => s.read_receipts = !s.read_receipts,
+            (1, 6) => s.read_receipts = !s.read_receipts,
+            (1, _) => s.status = !s.status,
             (2, 0) => s.mouse = !s.mouse,
             (2, 1) => s.show_formatting = !s.show_formatting,
             _ => {}
         }
         (self.engine.receipts, self.engine.read_receipts) = (s.receipts, s.read_receipts);
+        self.engine.set_status_enabled(s.status);
         if let Err(e) = s.save(&settings::path(&self.path)) {
             self.status = format!("cannot save settings: {e}");
         }
@@ -2175,6 +2233,17 @@ impl Main {
                 format!("no history: {}", if c.no_history { "on" } else { "off" }),
             ),
             ('v', format!("mute: {}", engine::mute_label(c.muted_until))),
+        ]);
+        if self.engine.status_enabled() {
+            items.push((
+                'w',
+                format!(
+                    "notify during do not disturb: {}",
+                    if c.dnd_notify { "on" } else { "off" }
+                ),
+            ));
+        }
+        items.extend([
             ('b', if c.blocked { "unblock" } else { "block" }.into()),
             ('x', "report to the relay operator".into()),
             ('d', "delete".into()),
@@ -2778,6 +2847,7 @@ impl Main {
                         })
                     }
                 },
+                Ok(Some('h')) => Some(self.status_form()),
                 Ok(Some('p')) => Some(Popup::NewPoll(PollForm::default())),
                 Ok(Some('t')) => Some(Popup::NewEvent(EventForm::default())),
                 Ok(Some('m')) => Some(pager(Doc::Manual)),
@@ -2825,6 +2895,12 @@ impl Main {
                 }
                 Ok(Some(c @ ('f' | 's'))) if self.current().is_some_and(|c| c.notes) => {
                     self.note_key(c);
+                    None
+                }
+                Ok(Some('w')) => {
+                    if let Some(c) = self.current() {
+                        self.engine.set_dnd_notify(self.selected, !c.dnd_notify);
+                    }
                     None
                 }
                 Ok(Some(c @ ('a' | 'c' | 'n' | 'o'))) => self.intro_key(c),
@@ -3425,6 +3501,47 @@ impl Main {
                 }
                 None
             }
+            Popup::SetStatus { mut text, dnd, end } if k.code != KeyCode::Esc => {
+                let ends = self.status_ends();
+                let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
+                // Ctrl+D: the switch (space belongs to the text). Tab: the
+                // end. Ctrl+X: clear.
+                if k.code == KeyCode::Char('d') && ctrl {
+                    Some(Popup::SetStatus {
+                        text,
+                        dnd: !dnd,
+                        end,
+                    })
+                } else if k.code == KeyCode::Tab {
+                    Some(Popup::SetStatus {
+                        text,
+                        dnd,
+                        end: (end + 1) % ends.len(),
+                    })
+                } else if k.code == KeyCode::Char('x') && ctrl {
+                    self.status = match self.engine.clear_my_status() {
+                        Ok(()) => "status cleared".into(),
+                        Err(e) => e,
+                    };
+                    None
+                } else {
+                    match text.on_key(k) {
+                        true => {
+                            let until = ends
+                                .get(end)
+                                .and_then(|(_, s)| s.map(|s| termchat_engine::engine::now() + s));
+                            let line = text.trim();
+                            let line = (!line.is_empty()).then_some(line);
+                            self.status = match self.engine.set_my_status(dnd, line, until) {
+                                Ok(()) => "status saved".into(),
+                                Err(e) => e,
+                            };
+                            None
+                        }
+                        false => Some(Popup::SetStatus { text, dnd, end }),
+                    }
+                }
+            }
             Popup::GroupProfile { mut nick, icon } if k.code != KeyCode::Esc => {
                 // Tab cycles the icon: the letter, then the fifteen drawings.
                 if k.code == KeyCode::Tab {
@@ -3471,6 +3588,7 @@ impl Main {
             | Popup::Incognito(_)
             | Popup::Search(_)
             | Popup::GroupProfile { .. }
+            | Popup::SetStatus { .. }
             | Popup::Bridges { .. } => None,
         };
         self.popup = keep;
@@ -3947,6 +4065,61 @@ mod tests {
             &mut Settings::default(),
         );
         assert_eq!(main.engine.data.groups[0].messages[1].text, "fixed");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// ADR-068: nothing without the setting; the form saves, cycles and clears.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_status_form_needs_the_setting_and_writes_the_status() {
+        use crossterm::event::{KeyEvent, KeyModifiers};
+        let dir = std::env::temp_dir().join(format!("termchat-status-tui-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap_or_default();
+        let setup = termchat_engine::Setup {
+            relay_url: "ws://127.0.0.1:9/",
+            onion_url: None,
+            tor: false,
+            nickname: "alice",
+            password: "correct horse battery staple violin",
+        };
+        let Ok(engine) = Engine::setup(&dir.join("state"), &setup) else {
+            panic!("setup");
+        };
+        let mut main = Main::new(engine, &dir);
+        let key = |code, m| KeyEvent::new(code, m);
+        let plain = |code| key(code, KeyModifiers::NONE);
+        let ctrl = |c| key(KeyCode::Char(c), KeyModifiers::CONTROL);
+        let press = |main: &mut Main, k: KeyEvent| {
+            let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
+            main.on_key(k, ctrl, &mut Settings::default());
+        };
+
+        main.popup = None; // the first-run invite is not what is tested
+        assert!(!main.menu().iter().any(|(c, _)| *c == 'h'), "off: no item");
+        main.engine.set_status_enabled(true);
+        assert!(main.menu().iter().any(|(c, _)| *c == 'h'));
+        press(&mut main, ctrl('p'));
+        press(&mut main, plain(KeyCode::Char('h')));
+        let Some(Popup::SetStatus { .. }) = main.popup else {
+            panic!("no form");
+        };
+        for c in "away".chars() {
+            press(&mut main, plain(KeyCode::Char(c)));
+        }
+        press(&mut main, ctrl('d'));
+        press(&mut main, plain(KeyCode::Tab));
+        press(&mut main, plain(KeyCode::Enter));
+        let w = main.engine.my_status().expect("saved");
+        assert!(w.dnd && w.text.as_deref() == Some("away"));
+        assert_eq!(w.until, Some(termchat_engine::engine::now() + 3600));
+        assert!(main.popup.is_none(), "saved closes");
+
+        // Reopened: the current values, Ctrl+X clears.
+        press(&mut main, ctrl('p'));
+        press(&mut main, plain(KeyCode::Char('h')));
+        press(&mut main, ctrl('x'));
+        assert!(main.engine.my_status().is_none());
+        assert!(main.popup.is_none());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
