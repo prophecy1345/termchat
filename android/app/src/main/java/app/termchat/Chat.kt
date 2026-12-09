@@ -649,6 +649,11 @@ internal fun ContactToggles(m: Model, c: ContactView, item: @Composable (String,
     item(if (c.pinned) "Unpin" else "Pin") { runCatching { a.setPinned(c.index, !c.pinned) }; m.changed() }
     item(if (c.archived) "Unarchive" else "Archive") { runCatching { a.setArchived(c.index, !c.archived) }; m.changed() }
     item(if (c.blocked) "Unblock" else "Block") { runCatching { a.setBlocked(c.index, !c.blocked) }; m.changed() }
+    if (m.statusEnabled) {
+        item("Notify during do not disturb: ${if (c.dndNotify) "on" else "off"}") {
+            runCatching { a.setDndNotify(c.index, !c.dndNotify) }; m.changed()
+        }
+    }
 }
 
 /** ADR-046: all Notes needs, in its menu and on a long press in the list. */
@@ -700,7 +705,8 @@ private fun Header(m: Model, c: ContactView, ask: (String) -> Unit) {
                 c.verified -> "ENCRYPTED · VERIFIED" to true
                 else -> "ENCRYPTED · NOT VERIFIED" to false
             }
-            Text(state, style = Tc.caps.copy(color = if (ok) Tc.lime else Tc.warn))
+            val withStatus = c.status?.let { "$state · ${it.label.uppercase()}" } ?: state
+            Text(withStatus, style = Tc.caps.copy(color = if (ok) Tc.lime else Tc.warn))
             // ADR-038: why its messages are not here yet.
             if (c.connecting) Text("CONNECTING…", style = Tc.caps.copy(color = Tc.warn))
             c.incognito?.let { Text("INCOGNITO AS ${it.uppercase()}", style = Tc.caps.copy(color = Tc.dim)) }

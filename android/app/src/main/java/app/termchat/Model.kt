@@ -109,6 +109,17 @@ class Model(private val context: Context) : Listener {
     var readReceipts by mutableStateOf(prefs.getBoolean("read_receipts", false))
         private set
 
+    /** ADR-068: set a status and see the contacts'; off by default. */
+    var statusEnabled by mutableStateOf(prefs.getBoolean("status", false))
+        private set
+
+    fun statusOn(on: Boolean) {
+        statusEnabled = on
+        prefs.edit().putBoolean("status", on).apply()
+        account?.setStatusEnabled(on)
+        changed()
+    }
+
     fun receiptsOn(delivered: Boolean, read: Boolean) {
         receipts = delivered
         readReceipts = read
@@ -267,6 +278,7 @@ class Model(private val context: Context) : Listener {
     fun opened(a: Account) {
         account = a
         a.setReceipts(receipts, readReceipts)
+        a.setStatusEnabled(statusEnabled)
         if (a.push() != push) a.setPush(INSTANCE_DEFAULT, push)
         syncPush()
         lastInput = System.currentTimeMillis()

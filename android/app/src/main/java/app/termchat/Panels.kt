@@ -399,6 +399,11 @@ fun Settings(m: Model, firstTab: Int = 0) = Panel(m, "Settings") {
             "Off: neither.",
     ) { m.receiptsOn(m.receipts, !m.readReceipts) }
     MenuRow(
+        "Status: ${if (m.statusEnabled) "on" else "off"}",
+        "Set yours with the menu in the chat list; the contacts see it inside the encryption, " +
+            "and you see theirs. Off: nothing is shown to anyone.",
+    ) { m.statusOn(!m.statusEnabled) }
+    MenuRow(
         "Stay connected in the background: ${if (m.stay) "on" else "off"}",
         "Messages arrive while the app is closed. Costs battery, shows a permanent " +
             "\"termchat.app is connected\" notice, and keeps your keys in memory: " +

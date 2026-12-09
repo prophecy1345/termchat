@@ -1,6 +1,7 @@
 package app.termchat
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.rememberScrollState
@@ -8,6 +9,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
@@ -18,6 +20,7 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import app.termchat.engine.ContactView
 import app.termchat.engine.age
@@ -38,6 +41,7 @@ fun Chats(m: Model) {
     val groups = a.groups().sortedByDescending { it.lastAt }
     val invitedBy = a.groupInvites().map { it.from }.toSet()
     var newGroup by remember { mutableStateOf(false) }
+    var setStatus by remember { mutableStateOf(false) }
     val update = a.update()
     var menu by remember { mutableStateOf(false) }
     var foldArchived by rememberSaveable { mutableStateOf(false) }
@@ -56,6 +60,9 @@ fun Chats(m: Model) {
                 Text("termchat.app", style = Tc.name)
                 val link = if (a.connected()) "ONLINE" else "CONNECTING"
                 Text("$link · ${a.nickname()} · ${a.fingerprint().take(5)}", style = Tc.caps.copy(color = if (a.connected()) Tc.lime else Tc.warn))
+                a.myStatus()?.let { w ->
+                    Text(w.label.uppercase(), style = Tc.caps.copy(color = Tc.lime), modifier = Modifier.clickable { setStatus = true })
+                }
             }
             IconTap("plus", "Add contact", Tc.lime) { m.screen = Screen.Add }
             Box {
@@ -64,6 +71,7 @@ fun Chats(m: Model) {
                     val item = @Composable { label: String, go: () -> Unit ->
                         DropdownMenuItem({ Text(label, style = Tc.mono) }, { menu = false; go() })
                     }
+                    if (m.statusEnabled) item("Set status") { setStatus = true }
                     item("Your invite") { m.screen = Screen.Invite }
                     item("Add contact") { m.screen = Screen.Add }
                     if (a.isPrimary()) item("New group") { newGroup = true }
@@ -113,6 +121,7 @@ fun Chats(m: Model) {
                                 if (c.pinned) PixelIcon("pin", Tc.lime)
                                 Text(c.name, style = Tc.mono.copy(color = if (c.blocked || c.archived) Tc.dim else Tc.text))
                                 if (c.mute != "off") PixelIcon("muted", Tc.dim)
+                                if (c.status?.dnd == true) PixelIcon("moon", Tc.dim)
                             }
                             val state = when {
                                 c.notes -> "ONLY ON YOUR DEVICES"
@@ -125,7 +134,7 @@ fun Chats(m: Model) {
                                 c.index in invitedBy -> "GROUP INVITE"
                                 !c.verified -> "NOT VERIFIED"
                                 else -> "ENCRYPTED"
-                            }
+                            } + (c.status?.let { " · " + it.label.uppercase() } ?: "")
                             Text(state, style = Tc.caps.copy(color = if (c.notes || (c.verified && !c.left && c.index !in invitedBy)) Tc.lime else Tc.warn))
                         }
                         Column(horizontalAlignment = Alignment.End) {
@@ -204,6 +213,7 @@ fun Chats(m: Model) {
         }
     }
     if (newGroup) NewGroup(m) { newGroup = false }
+    if (setStatus) SetStatus(m) { setStatus = false }
     dialog?.let { (c, which) -> ContactDialog(m, c, which) { dialog = null } }
     leaving?.let { g ->
         val view = a.groups().firstOrNull { it.index == g }
@@ -211,6 +221,86 @@ fun Chats(m: Model) {
             runCatching { a.leaveGroup(g) }.onFailure { m.note = it.message ?: "$it" }
         }
     }
+}
+
+/** ADR-068: our own status: the text, do not disturb and the end. */
+@Composable
+private fun SetStatus(m: Model, close: () -> Unit) {
+    val a = m.account ?: return
+    val now = a.myStatus()
+    var text by remember { mutableStateOf(now?.text ?: "") }
+    var dnd by remember { mutableStateOf(now?.dnd ?: false) }
+    var error by remember { mutableStateOf("") }
+    val clock = (System.currentTimeMillis() / 1000).toULong()
+    // The shared choices, plus the current end when it is none of them.
+    val ends = remember {
+        val standard = a.statusDurations().map { it.label to it.seconds }
+        val until = now?.until
+        when {
+            until == null || until <= clock -> standard
+            standard.any { (_, s) -> s != null && clock + s == until } -> standard
+            else -> standard + ("ends in ${span((until - clock).toUInt())}" to (until - clock))
+        }
+    }
+    var end by remember {
+        mutableStateOf(
+            now?.until?.let { until ->
+                ends.indexOfFirst { (_, s) -> s != null && clock + s == until }.coerceAtLeast(0)
+            } ?: 0,
+        )
+    }
+    var endsOpen by remember { mutableStateOf(false) }
+    AlertDialog(
+        onDismissRequest = close,
+        containerColor = Tc.surface,
+        shape = corner,
+        title = { Text("Set status", style = Tc.name) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text("Shown to your contacts inside the encryption; not to incognito contacts or groups. It reaches each contact with the next message or within about ten minutes.", style = Tc.small)
+                Field(text, { text = it.filterNot(Char::isISOControl).take(80) }, "How is it going", Modifier.fillMaxWidth())
+                Row(
+                    Modifier.fillMaxWidth().heightIn(min = 48.dp).toggleable(dnd, role = Role.Checkbox) { dnd = it },
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Box(Modifier.size(20.dp).border(1.dp, Tc.lime, corner), contentAlignment = Alignment.Center) {
+                        if (dnd) PixelIcon("check", Tc.lime, 14.dp)
+                    }
+                    Text("Do not disturb: nothing rings or lights up", style = Tc.mono)
+                }
+                Box {
+                    Row(Modifier.clickable { endsOpen = true }, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text("End:", style = Tc.mono)
+                        Text(ends[end].first, style = Tc.mono.copy(color = Tc.lime))
+                    }
+                    DropdownMenu(endsOpen, { endsOpen = false }) {
+                        ends.forEachIndexed { n, (label, _) ->
+                            DropdownMenuItem({ Text(label, style = Tc.mono) }, { endsOpen = false; end = n })
+                        }
+                    }
+                }
+                if (error.isNotEmpty()) Text(error, style = Tc.small.copy(color = Tc.danger))
+            }
+        },
+        confirmButton = {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Flat("Clear", color = Tc.dim) {
+                    runCatching { a.clearMyStatus() }
+                        .onSuccess { close(); m.changed() }
+                        .onFailure { error = it.message ?: "$it" }
+                }
+                Flat("Save") {
+                    val until = ends[end].second?.let { clock + it }
+                    val line = text.trim().ifEmpty { null }
+                    runCatching { a.setMyStatus(dnd, line, until) }
+                        .onSuccess { close(); m.changed() }
+                        .onFailure { error = it.message ?: "$it" }
+                }
+            }
+        },
+        dismissButton = { Flat("Cancel", color = Tc.dim, onClick = close) },
+    )
 }
 
 @Composable
