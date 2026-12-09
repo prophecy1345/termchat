@@ -7,6 +7,7 @@
 <a href="https://play.google.com/store/apps/details?id=app.termchat"><img src="https://img.shields.io/badge/google%20play-get-a6e3a1?style=for-the-badge&labelColor=181825&logo=googleplay&logoColor=cdd6f4" alt="google play"></a>
 <a href="https://www.reddit.com/r/termchat_app/"><img src="https://img.shields.io/badge/r%2Ftermchat__app-join-fab387?style=for-the-badge&labelColor=181825&logo=reddit&logoColor=cdd6f4" alt="reddit"></a>
 <a href="https://github.com/sponsors/prophecy1345"><img src="https://img.shields.io/badge/sponsor-%E2%99%A5-f38ba8?style=for-the-badge&labelColor=181825&logo=githubsponsors&logoColor=f38ba8" alt="sponsor"></a>
+<a href="https://www.patreon.com/termchat_app"><img src="https://img.shields.io/badge/patreon-support-f38ba8?style=for-the-badge&labelColor=181825&logo=patreon&logoColor=f38ba8" alt="patreon"></a>
 </p>
 
 # termchat.app
@@ -207,7 +208,7 @@ termchat.app — для приватного общения. Он **не** пр�
 
 ## Поддержать проект
 
-termchat.app бесплатный, без рекламы и платных функций. Если хотите помочь, [поддержите его на GitHub](https://github.com/sponsors/prophecy1345):
+termchat.app бесплатный, без рекламы и платных функций. Если хотите помочь, [поддержите его на GitHub](https://github.com/sponsors/prophecy1345) или [на Patreon](https://www.patreon.com/termchat_app):
 его делает один человек, и пожертвования позволяют мне продолжать над ним работать и оплачивают публичный relay,
 сертификаты для подписи приложений, а когда-нибудь и независимый аудит безопасности. Спонсоры не получают в приложении ничего сверх остальных.
 

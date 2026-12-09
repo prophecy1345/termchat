@@ -22,7 +22,7 @@ const en = {
     ["Are there groups or calls?", "Groups, yes: small private groups of up to 32 devices, by invitation only, with threads, polls and events. Calls, no: termchat.app is for text and documents, up to 25 MiB in a chat and 1 MiB in a group. No inline images and no link previews, and Markdown that never opens a link: less to leak and less to exploit. A received picture opens only when you click View, on the desktop and Android."],
     ["What if I lose my phone or forget my password?", "Nobody can reset your password or recover your identity for you: there is no account to recover. Make a backup of your identity (keys and contacts, not messages) and keep it off the device; restore it on the new one."],
     ["Can I run my own server?", "Yes. The relay is one binary in every release, with SQLite, rate limits and an optional onion address. Your friends point their apps at it, and nobody else needs to know."],
-    ["What does it cost?", "Nothing. termchat.app is free and open source (AGPL-3.0), with no ads, paid features or data to sell. Donations through GitHub Sponsors pay for the public relay and, some day, an independent audit."],
+    ["What does it cost?", "Nothing. termchat.app is free and open source (AGPL-3.0), with no ads, paid features or data to sell. Donations through GitHub Sponsors or Patreon pay for the public relay and, some day, an independent audit."],
   ],
 };
 const ru: typeof en = {
@@ -40,7 +40,7 @@ const ru: typeof en = {
     ["Есть ли группы и звонки?", "Группы есть: маленькие приватные группы до 32 устройств, только по приглашению, с ветками, опросами и событиями. Звонков нет: termchat.app — для текста и документов, до 25 МиБ в чате и до 1 МиБ в группе. Без картинок в ленте чата и превью ссылок, а Markdown никогда не открывает ссылку: меньше утечек и меньше поверхности для атак. Полученная картинка открывается, только когда вы нажмёте View, на десктопе и Android."],
     ["Что если я потеряю телефон или забуду пароль?", "Никто не сбросит пароль и не восстановит вашу личность: восстанавливать нечего, аккаунта нет. Сделайте резервную копию личности (ключи и контакты, без сообщений), храните её не на устройстве и восстановите на новом."],
     ["Можно ли держать свой сервер?", "Да. Relay — один бинарник в каждом релизе, с SQLite, лимитами и onion-адресом по желанию. Друзья указывают его в приложении, больше никому знать не нужно."],
-    ["Сколько это стоит?", "Нисколько. termchat.app бесплатный и с открытым кодом (AGPL-3.0), без рекламы, платных функций и данных на продажу. Пожертвования через GitHub Sponsors оплачивают публичный relay и, когда-нибудь, независимый аудит."],
+    ["Сколько это стоит?", "Нисколько. termchat.app бесплатный и с открытым кодом (AGPL-3.0), без рекламы, платных функций и данных на продажу. Пожертвования через GitHub Sponsors или Patreon оплачивают публичный relay и, когда-нибудь, независимый аудит."],
   ],
 };
 const t = Astro.props.lang === "en" ? en : ru;

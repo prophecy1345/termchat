@@ -7,6 +7,7 @@
 <a href="https://play.google.com/store/apps/details?id=app.termchat"><img src="https://img.shields.io/badge/google%20play-get-a6e3a1?style=for-the-badge&labelColor=181825&logo=googleplay&logoColor=cdd6f4" alt="google play"></a>
 <a href="https://www.reddit.com/r/termchat_app/"><img src="https://img.shields.io/badge/r%2Ftermchat__app-join-fab387?style=for-the-badge&labelColor=181825&logo=reddit&logoColor=cdd6f4" alt="reddit"></a>
 <a href="https://github.com/sponsors/prophecy1345"><img src="https://img.shields.io/badge/sponsor-%E2%99%A5-f38ba8?style=for-the-badge&labelColor=181825&logo=githubsponsors&logoColor=f38ba8" alt="sponsor"></a>
+<a href="https://www.patreon.com/termchat_app"><img src="https://img.shields.io/badge/patreon-support-f38ba8?style=for-the-badge&labelColor=181825&logo=patreon&logoColor=f38ba8" alt="patreon"></a>
 </p>
 
 # termchat.app
@@ -206,7 +207,7 @@ send. Not message contents, not nicknames, not who talks to whom, not IP history
 
 ## Support the project
 
-termchat.app is free, with no ads or paid features. If you want to help, [sponsor it on GitHub](https://github.com/sponsors/prophecy1345):
+termchat.app is free, with no ads or paid features. If you want to help, [sponsor it on GitHub](https://github.com/sponsors/prophecy1345) or [on Patreon](https://www.patreon.com/termchat_app):
 it is built by one person, and donations let me keep working on it and pay for the public relay, signing
 certificates for the apps and, one day, an independent security audit. Sponsors get nothing extra in the app.
 

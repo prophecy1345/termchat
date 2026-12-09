@@ -1,6 +1,6 @@
 ---
 import "../styles/site.css";
-import { PLAY, REDDIT, REPO, SPONSOR, commands, texts, type Lang } from "../i18n";
+import { PATREON, PLAY, REDDIT, REPO, SPONSOR, commands, texts, type Lang } from "../i18n";
 import Cmd from "./Cmd.astro";
 import Head from "./Head.astro";
 import Footer from "./Footer.astro";
@@ -63,7 +63,7 @@ const ld = {
           <a class="button primary" href="#install">{t.cta.install}</a>
           <a class="button" href={`${REPO}/releases/latest`}>{t.cta.download}</a>
           <a class="button" href={REPO}>{t.cta.github}</a>
-          <a class="button" href={SPONSOR}>♥ {t.cta.sponsor}</a>
+          <a class="button" href="#sponsor">♥ {t.cta.sponsor}</a>
         </div>
 
         <div class="terminal" role="img" aria-label="termchat.app in a terminal window">
@@ -229,7 +229,7 @@ const ld = {
       <section id="sponsor">
         <h2>{t.sponsorTitle}</h2>
         <p class="sub">{t.sponsor}</p>
-        <p class="more"><a class="button primary" href={SPONSOR}>♥ {t.sponsorLink}</a></p>
+        <p class="more buttons"><a class="button primary" href={SPONSOR}>♥ {t.sponsorLink}</a><a class="button primary" href={PATREON}>♥ {t.patreonLink}</a></p>
       </section>
     </main>
 

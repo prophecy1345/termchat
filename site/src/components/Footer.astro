@@ -1,6 +1,6 @@
 ---
 // The same footer on every page, links grouped by what they are for.
-import { PLAY, REDDIT, REPO, SPONSOR, texts, type Lang } from "../i18n";
+import { PATREON, PLAY, REDDIT, REPO, SPONSOR, texts, type Lang } from "../i18n";
 
 interface Props {
   lang: Lang;
@@ -42,6 +42,7 @@ const groups: [string, [string, string][]][] = [
     [blob("LICENSE"), t.footer.licence],
     [blob(t.docs.use), t.footer.use],
     [SPONSOR, t.footer.sponsor],
+    [PATREON, "Patreon"],
   ]],
 ];
 ---

@@ -3,6 +3,7 @@
 
 export const REPO = "https://github.com/prophecy1345/termchat";
 export const SPONSOR = "https://github.com/sponsors/prophecy1345";
+export const PATREON = "https://www.patreon.com/termchat_app";
 export const REDDIT = "https://www.reddit.com/r/termchat_app/";
 export const PLAY = "https://play.google.com/store/apps/details?id=app.termchat";
 const RAW = "https://raw.githubusercontent.com/prophecy1345/termchat/main";
@@ -166,8 +167,9 @@ const en = {
   relayLink: "Self-hosting guide",
   compareLink: "Compared with Signal, Session, SimpleX and Briar",
   sponsorTitle: "Support the project",
-  sponsor: "termchat.app is free and stays free: no ads, no paid features, no data to sell. It is built by one person. Donations through GitHub Sponsors let me keep working on it, and pay for the public relay server, signing certificates for the apps and, some day, an independent security audit. A sponsor gets nothing extra in the app and no one is treated differently: thank you is all it buys.",
+  sponsor: "termchat.app is free and stays free: no ads, no paid features, no data to sell. It is built by one person. Donations through GitHub Sponsors or Patreon let me keep working on it, and pay for the public relay server, signing certificates for the apps and, some day, an independent security audit. A sponsor gets nothing extra in the app and no one is treated differently: thank you is all it buys.",
   sponsorLink: "Sponsor on GitHub",
+  patreonLink: "Support on Patreon",
   footer: {
     licence: "AGPL-3.0",
     use: "Acceptable use",
@@ -331,8 +333,9 @@ const ru: typeof en = {
   relayLink: "Свой relay: инструкция",
   compareLink: "Сравнение с Signal, Session, SimpleX и Briar",
   sponsorTitle: "Поддержать проект",
-  sponsor: "termchat.app бесплатный и останется бесплатным: без рекламы, платных функций и данных на продажу. Его делает один человек. Пожертвования через GitHub Sponsors позволяют мне продолжать над ним работать и оплачивают публичный relay, сертификаты для подписи приложений, а когда-нибудь и независимый аудит безопасности. Спонсор не получает в приложении ничего сверх остальных и ни к кому не относятся иначе: это просто спасибо.",
+  sponsor: "termchat.app бесплатный и останется бесплатным: без рекламы, платных функций и данных на продажу. Его делает один человек. Пожертвования через GitHub Sponsors или Patreon позволяют мне продолжать над ним работать и оплачивают публичный relay, сертификаты для подписи приложений, а когда-нибудь и независимый аудит безопасности. Спонсор не получает в приложении ничего сверх остальных и ни к кому не относятся иначе: это просто спасибо.",
   sponsorLink: "Поддержать на GitHub",
+  patreonLink: "Поддержать на Patreon",
   footer: {
     licence: "AGPL-3.0",
     use: "Правила использования",
