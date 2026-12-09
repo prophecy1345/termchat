@@ -120,8 +120,8 @@ pub struct IntroView {
     pub fingerprint: String,
 }
 
-/// ADR-044: an image for the viewer, RGBA, not premultiplied, at most
-/// `picture::MAX_SHOWN` on the longest side.
+/// ADR-044 amendment 1: an image for the Android viewer, RGBA with alpha
+/// premultiplied by the engine, at most `picture::MAX_SHOWN` on the longest side.
 #[derive(uniffi::Record)]
 pub struct Picture {
     pub width: u32,
@@ -129,13 +129,29 @@ pub struct Picture {
     pub rgba: Vec<u8>,
 }
 
-fn picture(bytes: &[u8]) -> std::result::Result<Picture, String> {
-    let p = termchat_engine::picture::decode(bytes)?;
+fn picture(bytes: &[u8], max_pixels: u64) -> std::result::Result<Picture, String> {
+    let mut p = termchat_engine::picture::decode_android(bytes, max_pixels)?;
     Ok(Picture {
         width: p.width,
         height: p.height,
-        rgba: p.rgba.to_vec(),
+        rgba: p.take_rgba(),
     })
+}
+
+/// ADR-044 amendment 1: the Android viewer's pixel limit for memory size.
+/// `total_mem` is `ActivityManager.MemoryInfo.totalMem` in bytes. The 6 GiB
+/// step is literal: a phone reporting 5.6 GiB (many nominal 6 GiB phones)
+/// stays at 24 MP, so 40 MP is for memory that Android actually reports as
+/// at least 6 GiB.
+#[uniffi::export]
+pub fn image_pixel_limit(low_ram: bool, total_mem: u64) -> u64 {
+    if low_ram || total_mem < (3 << 30) {
+        16_000_000
+    } else if total_mem < (6 << 30) {
+        24_000_000
+    } else {
+        termchat_engine::picture::MAX_PIXELS
+    }
 }
 
 #[derive(uniffi::Enum)]
@@ -2055,14 +2071,14 @@ impl Account {
 
     /// ADR-044: received group image `file` (its id), decoded within limits.
     /// Call it off the main thread; the engine stays unlocked while it decodes.
-    pub fn view_group_image(&self, group: u32, file: u32) -> Result<Picture> {
+    pub fn view_group_image(&self, group: u32, file: u32, max_pixels: u64) -> Result<Picture> {
         let bytes = self.with_group(group, |e, g| {
             e.group_image_bytes(
                 g,
                 e.group_file_row(g, file).ok_or_else(|| GONE.to_string())?,
             )
         })??;
-        Ok(picture(&bytes)?)
+        Ok(picture(&bytes, max_pixels)?)
     }
 
     /// The bytes of received group document `file` (its id), for "Save as".
@@ -2535,11 +2551,17 @@ impl Account {
 
     /// ADR-044: received image `file` (its id), decoded within limits. Call
     /// it off the main thread; the engine stays unlocked while it decodes.
-    pub fn view_image(&self, index: u32, fingerprint: String, file: u32) -> Result<Picture> {
+    pub fn view_image(
+        &self,
+        index: u32,
+        fingerprint: String,
+        file: u32,
+        max_pixels: u64,
+    ) -> Result<Picture> {
         let bytes = self
             .read_file(index, &fingerprint, file, true)?
             .ok_or_else(|| GONE.to_string())?;
-        Ok(picture(&bytes)?)
+        Ok(picture(&bytes, max_pixels)?)
     }
 
     /// ADR-046 amendment 1: the tags in Notes, most used first.
@@ -2970,6 +2992,20 @@ mod tests {
     impl Listener for Quiet {
         fn on_event(&self, _: Event) {}
         fn on_change(&self) {}
+    }
+
+    #[test]
+    fn android_memory_picks_one_of_three_pixel_limits() {
+        let gib = 1u64 << 30;
+        assert_eq!(image_pixel_limit(true, 8 * gib), 16_000_000);
+        assert_eq!(image_pixel_limit(false, 28 * gib / 10), 16_000_000);
+        assert_eq!(image_pixel_limit(false, 38 * gib / 10), 24_000_000);
+        // A nominal 6 GiB phone reports about this much; the ADR's below-6
+        // step is literal because the decoder peak is still large.
+        assert_eq!(image_pixel_limit(false, 56 * gib / 10), 24_000_000);
+        assert_eq!(image_pixel_limit(false, 75 * gib / 10), 40_000_000);
+        assert_eq!(image_pixel_limit(false, 3 * gib), 24_000_000);
+        assert_eq!(image_pixel_limit(false, 6 * gib), 40_000_000);
     }
 
     #[test]
