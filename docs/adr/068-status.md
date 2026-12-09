@@ -1,6 +1,6 @@
 # ADR-068: your own status
 
-Status: **Proposed**. Русская версия: [068-status.ru.md](068-status.ru.md). PLAN.md W13. Builds on [ADR-014](014-incognito-contacts.md) (incognito profiles), [ADR-023](023-anonymous-queues.md) (queues, connection isolation), [ADR-025](025-replies-edits-reactions.md) (`Understands`, unknown kinds), [ADR-028](028-second-device.md) (devices), [ADR-041](041-delivery-and-read-receipts.md) (a setting that tells contacts something, gathered sends), [ADR-046](046-notes-to-self.md) (bodies between our own devices) and [ADR-067](067-group-nicknames.md) (the `(seq, device)` register).
+Status: **Accepted** (maintainer, 2026-12-09: questions 1 and 3 to 5 as proposed; pages break through "do not disturb", by a per-contact mark, section 6). Русская версия: [068-status.ru.md](068-status.ru.md). PLAN.md W13. Builds on [ADR-014](014-incognito-contacts.md) (incognito profiles), [ADR-023](023-anonymous-queues.md) (queues, connection isolation), [ADR-025](025-replies-edits-reactions.md) (`Understands`, unknown kinds), [ADR-028](028-second-device.md) (devices), [ADR-041](041-delivery-and-read-receipts.md) (a setting that tells contacts something, gathered sends), [ADR-046](046-notes-to-self.md) (bodies between our own devices) and [ADR-067](067-group-nicknames.md) (the `(seq, device)` register).
 
 ## Context
 
@@ -106,7 +106,7 @@ While our own status has `dnd` and has not passed `until`:
 
 - the apps behave as if every chat and every group were muted: no sound, no system notification, no Android push notification, no toast. Unread counts and badges keep counting, and nothing is dropped;
 - **@mentions in groups do not break through** (difference 6). A group mute lets mentions through because the person silenced one noisy group but still wants to hear when addressed; "do not disturb" is a request for quiet everywhere;
-- pages (ADR-040) are ordinary messages to the paged person and are silenced too; the guides will say: do not set "do not disturb" while on call;
+- **pages (ADR-040) break through** (maintainer's decision): missing an incident is worse than a sound during quiet time. A page is an ordinary text, and recognising it by its `ack` line would be scanning message content, which rule 15 and ADR-006 forbid. So the exception is local and per contact: a contact marked **Notify during do not disturb** notifies as if there were no status. The on-call person marks the contact that sends the pages (the server's termchat identity). The mark is stored only on our devices, never sent, shown only while the Status setting is on, and deleted with the contact. A group mute of that contact's groups is not affected: the mark covers direct messages only;
 - the scriptable mode (`recv`, `watch`, webhooks, `page`, ADR-024 to ADR-040) is not changed: it is automation, not notifications.
 
 For contacts the status is only shown. Their sending is not blocked or delayed, and their app does not change their own notifications because of our status.
@@ -167,7 +167,7 @@ A new plaintext variant inside the existing Olm sessions. vodozemac, Olm, Megolm
 5. A contact below level 15 gets nothing; after announcing 15 it gets the current status; a new contact gets it after the request is accepted; the reset is not sent to someone who never got a status.
 6. Setting off: nothing goes out, nothing is stored or shown, stored statuses are deleted; turning it off with a status set sends the reset.
 7. Pacing: five changes within a minute make one send per contact with the last value; the send waits 1 to 10 minutes or goes right before the next message; overdue moments are drawn again at unlock.
-8. "Do not disturb" silences own notifications in chats and groups, mentions included, and expires at `until`; unread counts still grow.
+8. "Do not disturb" silences own notifications in chats and groups, mentions included, and expires at `until`; unread counts still grow. A direct message from a contact marked **Notify during do not disturb** still notifies; the mark is never sent and disappears with the setting off.
 9. An older data file and an older backup open unchanged; a restored older backup still writes a winning `seq`.
 10. FFI exposes the contact's status and our own; the menu item and buttons have no ellipsis; with the setting off no new item appears in any app.
 
@@ -197,7 +197,7 @@ A new plaintext variant inside the existing Olm sessions. vodozemac, Olm, Megolm
 ## Questions for the maintainer
 
 1. Do @mentions break through "do not disturb"? Proposed: no.
-2. Are pages (ADR-040) silenced too? Proposed: yes, they are ordinary messages; the guides warn.
+2. Are pages (ADR-040) silenced too? Proposed: yes. **Decided: no, pages break through, by the per-contact mark in section 6.**
 3. Pacing window 1 to 10 minutes and 60 seconds per contact: acceptable, or another window?
 4. Durations: No end, 1 hour, 8 hours, 1 day, 1 week?
 5. Setting name **Status** and menu item **Set status**?
