@@ -20,8 +20,11 @@ use zeroize::{Zeroize, Zeroizing};
 
 use crate::data::{self, Addr, Contact, Data, FileMsg, Msg, Queue, Status};
 
+#[path = "device_state.rs"]
+mod device_state;
 #[path = "devices.rs"]
 mod devices;
+pub use device_state::DeviceWrapper;
 #[path = "event_time.rs"]
 pub mod event_time;
 #[path = "group.rs"]
@@ -312,6 +315,8 @@ pub struct Engine {
     /// The main identity.
     pub core: Arc<Mutex<Client>>,
     key: FileKey,
+    /// ADR-070: the platform wrapper of the real password slots, on Android.
+    device: Option<Arc<dyn DeviceWrapper>>,
     pub data: Data,
     /// Slot 0 is the main identity, slot `n` is `data.profiles[n - 1]` (ADR-014).
     cores: Vec<Arc<Mutex<Client>>>,
@@ -729,30 +734,50 @@ fn why(code: ErrorCode) -> String {
 /// ADR-003, amendment 1: the password is checked before the state is replaced,
 /// and the copy opens unlocked when it is the main one.
 pub fn restore(state: &Path, backup: &Path, password: &[u8]) -> Result<Unlocked, String> {
+    restore_with_device(state, backup, password, None)
+}
+
+/// Restore on a device with a platform state wrapper (Android, ADR-070).
+pub fn restore_with_device(
+    state: &Path,
+    backup: &Path,
+    password: &[u8],
+    device: Option<Arc<dyn DeviceWrapper>>,
+) -> Result<Unlocked, String> {
     let bytes = std::fs::read(backup).map_err(|e| format!("cannot read backup: {e}"))?;
     // Audit 2026-11-25, finding 8: a wrong file would leave a state that never opens.
-    termchat_core::store::params(&bytes).map_err(|_| "not a termchat.app backup".to_string())?;
+    // ADR-070: version 2 is local device-bound state, never a portable backup.
+    termchat_core::store::backup_params(&bytes)
+        .map_err(|_| "not a termchat.app backup".to_string())?;
     match Client::load(password, &bytes) {
         Err(CoreError::Duress) => {
-            wipe_state(state);
+            wipe_state(state, device.as_ref());
             data::shred_backup(backup, &bytes);
             Ok(Unlocked::Wiped)
         }
         Err(CoreError::WrongPassword) => Err("wrong password".into()),
         Err(e) => Err(e.to_string()),
         Ok((core, key, app)) => {
-            let data = Data::from_json(&app).map_err(|e| e.to_string())?;
+            let mut data = Data::from_json(&app).map_err(|e| e.to_string())?;
+            // Even an older backup file whose flag predates the current
+            // format is, by the fact of this restore, the owner's backup.
+            data.backed_up = true;
             // ADR-003: the copy brought onto this device is erased with it.
             // Registered first: a failure here must leave the state as it was
             // (audit 2026-12-08, finding 1).
             data::remember_backup(state, backup, &bytes).map_err(|e| e.to_string())?;
             data::write_atomic(state, &bytes).map_err(|e| e.to_string())?;
-            Engine::open(core, key, data, state.to_owned()).map(Unlocked::Open)
+            Engine::open(core, key, data, state.to_owned(), device).map(Unlocked::Open)
         }
     }
 }
 
-fn wipe_state(path: &Path) {
+fn wipe_state(path: &Path, device: Option<&Arc<dyn DeviceWrapper>>) {
+    // Delete the platform key too, even if shredding below fails: for
+    // version 2 that is cryptographic erasure of the real password slots.
+    if let Some(device) = device {
+        device.delete();
+    }
     // If shredding fails (read-only, locked file), still cut the state to
     // nothing: the screen must look fresh either way (ADR-003), so the data
     // must not survive behind it.
@@ -887,6 +912,17 @@ fn spread() -> Duration {
 impl Engine {
     /// A new identity, saved to `path`.
     pub fn setup(path: &Path, s: &Setup) -> Result<Box<Self>, String> {
+        Self::setup_with_device(path, s, None)
+    }
+
+    /// A new identity on a device with a platform state wrapper (ADR-070).
+    /// It still starts as portable version 1 until the ADR's backup rule
+    /// allows migration.
+    pub fn setup_with_device(
+        path: &Path,
+        s: &Setup,
+        device: Option<Arc<dyn DeviceWrapper>>,
+    ) -> Result<Box<Self>, String> {
         if !relay_url_ok(s.relay_url) {
             return Err(
                 "relay URL must start with wss:// (ws:// only for localhost or .onion)".into(),
@@ -917,7 +953,7 @@ impl Engine {
             levels_handed: true,
             ..Data::default()
         };
-        let mut engine = Self::open(Client::default(), key, data, path.to_owned())?;
+        let mut engine = Self::open(Client::default(), key, data, path.to_owned(), device)?;
         if !engine.persist() {
             return Err(engine.take_note());
         }
@@ -926,19 +962,29 @@ impl Engine {
 
     /// Opens the state file. The duress password erases it first (ADR-003).
     pub fn unlock(path: &Path, password: &[u8]) -> Result<Unlocked, String> {
+        Self::unlock_with_device(path, password, None)
+    }
+
+    /// Opens local state on a device with a platform wrapper (ADR-070).
+    pub fn unlock_with_device(
+        path: &Path,
+        password: &[u8],
+        device: Option<Arc<dyn DeviceWrapper>>,
+    ) -> Result<Unlocked, String> {
         // Argon2 blocks the caller for ~1 s.
-        let bytes = std::fs::read(path).map_err(|e| format!("cannot read state: {e}"))?;
-        match Client::load(password, &bytes) {
+        match device_state::load_state(path, password, device.as_ref()) {
             // Erase first, say nothing.
-            Err(CoreError::Duress) => {
-                wipe_state(path);
+            Err(device_state::StateOpenError::Core(CoreError::Duress)) => {
+                wipe_state(path, device.as_ref());
                 Ok(Unlocked::Wiped)
             }
-            Err(CoreError::WrongPassword) => Err("wrong password".into()),
-            Err(e) => Err(e.to_string()),
+            Err(device_state::StateOpenError::Core(CoreError::WrongPassword)) => {
+                Err("wrong password".into())
+            }
+            Err(e) => Err(e.text()),
             Ok((core, key, app)) => {
                 let data = Data::from_json(&app).map_err(|e| e.to_string())?;
-                Self::open(core, key, data, path.to_owned()).map(Unlocked::Open)
+                Self::open(core, key, data, path.to_owned(), device).map(Unlocked::Open)
             }
         }
     }
@@ -948,6 +994,7 @@ impl Engine {
         key: FileKey,
         mut data: Data,
         path: PathBuf,
+        device: Option<Arc<dyn DeviceWrapper>>,
     ) -> Result<Box<Self>, String> {
         let core = Arc::new(Mutex::new(core));
         let (events_tx, events) = mpsc::channel(256);
@@ -968,6 +1015,7 @@ impl Engine {
         let mut engine = Box::new(Self {
             core,
             key,
+            device,
             data,
             cores,
             links: BTreeMap::new(),
@@ -1055,6 +1103,9 @@ impl Engine {
             engine.persist();
         }
         engine.start_links(true)?;
+        // ADR-070: a backed-up, restored or linked Android state becomes
+        // device-bound here. Failure leaves portable version 1 for a later retry.
+        engine.migrate_device_if_ready();
         Ok(engine)
     }
 
@@ -1671,7 +1722,13 @@ impl Engine {
                 self.release_acks();
             }
         }
-        saved.is_ok()
+        let ok = saved.is_ok();
+        if ok {
+            // Linking a device or confirming a backup can make the state
+            // eligible on any save; migration itself never blocks that save.
+            self.migrate_device_if_ready();
+        }
+        ok
     }
 
     fn system(&mut self, i: usize, text: impl Into<String>) {
@@ -2425,6 +2482,7 @@ impl Engine {
     /// Erases the device; `note` goes on the first-run screen.
     pub fn finish_wipe(&mut self, note: &str) {
         self.leaving = None;
+        self.delete_device_key();
         let happened = match data::wipe(&self.path) {
             Ok(()) => {
                 self.gone = true;
@@ -4440,6 +4498,28 @@ impl Engine {
         password: &str,
         duress: Option<&str>,
     ) -> Result<(), String> {
+        self.backup_inner(to, password, duress, true)
+    }
+
+    /// Android writes a temporary file first; it becomes the user's backup
+    /// only after the shell copies it to the chosen document. Such a file is
+    /// registered for wipe but must not yet make ADR-070 migration eligible.
+    pub fn backup_staged(
+        &mut self,
+        to: &Path,
+        password: &str,
+        duress: Option<&str>,
+    ) -> Result<(), String> {
+        self.backup_inner(to, password, duress, false)
+    }
+
+    fn backup_inner(
+        &mut self,
+        to: &Path,
+        password: &str,
+        duress: Option<&str>,
+        count_now: bool,
+    ) -> Result<(), String> {
         if !self.is_primary() {
             return Err(
                 "back up on your main device; a lost linked device is simply linked again".into(),
@@ -4483,17 +4563,20 @@ impl Engine {
             .save(&key, &app)
             .map_err(|e| e.to_string())?;
         data::write_atomic(to, &bytes).map_err(|e| e.to_string())?;
-        self.data.backed_up = true;
-        self.persist();
+        if count_now {
+            self.data.backed_up = true;
+            self.persist();
+        }
         data::remember_backup(&self.path, to, &bytes)
             .map_err(|e| format!("backup written, but a wipe will not know it: {e}"))
     }
 
     fn check_current(&self, current: &str) -> Result<(), String> {
-        let file = std::fs::read(&self.path).map_err(|e| e.to_string())?;
-        store::open(current.as_bytes(), &file)
-            .map(|_| ())
-            .map_err(|_| "current password is wrong".into())
+        match device_state::load_state(&self.path, current.as_bytes(), self.device.as_ref()) {
+            Ok(_) => Ok(()),
+            Err(device_state::StateOpenError::Core(_)) => Err("current password is wrong".into()),
+            Err(device_state::StateOpenError::Message(m)) => Err(m),
+        }
     }
 
     /// Sets the duress password, or turns it off with `None`. `Ok` says what happened.
@@ -4539,6 +4622,14 @@ impl Engine {
     /// took it: after an error the next routine save must not switch the
     /// password (audit 2026-12-06, finding 1).
     fn save_under(&mut self, key: FileKey) -> Result<(), String> {
+        // ADR-070: in version 2 the public state header and body do not
+        // change for a password/duress operation. The re-encrypted side file
+        // is the commit point; writing it atomically is enough.
+        if store::key_version(&key) == 2 {
+            self.write_device_file(&key)?;
+            self.key = key;
+            return Ok(());
+        }
         let old = std::mem::replace(&mut self.key, key);
         if self.persist() {
             return Ok(());

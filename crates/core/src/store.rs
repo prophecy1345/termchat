@@ -1,4 +1,4 @@
-//! Encrypted state file (ADR-002, ADR-003).
+//! Encrypted state file (ADR-002, ADR-003, ADR-070).
 //!
 //! Layout, all integers little-endian:
 //! `version u16 | m_kib u32 | t u32 | p u32 | slot | slot | nonce 24 | body`
@@ -7,6 +7,11 @@
 //! One slot wraps the DEK under the password. The other is random bytes, or
 //! wraps `DURESS` under the duress password (ADR-003). Order of slots is random,
 //! and both look the same: an AEAD ciphertext is indistinguishable from noise.
+//!
+//! Version 1 carries the two real slots in the header. Version 2 (Android,
+//! ADR-070) keeps random public placeholders there; the real slots arrive
+//! separately from the device-bound wrapper. The public header is still the
+//! body AAD, so a password change rewrites only the wrapper, not the body.
 
 use argon2::{Algorithm, Argon2, Params, Version};
 use chacha20poly1305::aead::{Aead, KeyInit, Payload};
@@ -15,13 +20,22 @@ use zeroize::Zeroizing;
 
 use crate::Error;
 
-const FORMAT_VERSION: u16 = 1;
+const FORMAT_V1: u16 = 1;
+const FORMAT_V2: u16 = 2;
 const SALT: usize = 16;
 const NONCE: usize = 24;
 const WRAPPED: usize = 32 + 16;
 const SLOT: usize = SALT + NONCE + WRAPPED;
 const HEADER: usize = 2 + 4 * 3 + 2 * SLOT;
 const SLOTS_AT: usize = HEADER - 2 * SLOT;
+/// ADR-070: the plaintext carried by the device-bound wrapper.
+pub const DEVICE_SLOTS: usize = 2 * SLOT;
+/// ADR-070: platform AES-GCM output in the side file: iv, ciphertext and tag.
+pub const DEVICE_PAYLOAD: usize = 12 + DEVICE_SLOTS + 16;
+/// ADR-070: `version u8 = 1` plus the payload. Exact, so trailing bytes are invalid.
+pub const DEVICE_FILE: usize = 1 + DEVICE_PAYLOAD;
+const DEVICE_FILE_VERSION: u8 = 1;
+const DEVICE_AAD: &[u8] = b"termchat-state-device-v1";
 /// What the duress slot wraps instead of a DEK. A real DEK is random, so it never matches.
 const DURESS: [u8; 32] = *b"termchat-duress-marker-v1\0\0\0\0\0\0\0";
 
@@ -46,7 +60,12 @@ impl KdfParams {
 /// app is unlocked so saving does not rerun Argon2. No `Debug`: holds the key.
 #[derive(Clone)]
 pub struct FileKey {
+    /// Public header and body AAD. In version 1 it carries the real slots;
+    /// in version 2 only their random public placeholders.
     header: Vec<u8>,
+    /// The two real password slots. In version 2 they are secret: a copy is
+    /// an offline password oracle, so they must not be written to `state`.
+    slots: Zeroizing<Vec<u8>>,
     dek: Zeroizing<Vec<u8>>,
     /// Slot holding the DEK; the other one is free for a duress password.
     real: usize,
@@ -69,7 +88,7 @@ pub fn create(password: &[u8], params: KdfParams) -> Result<FileKey, Error> {
         );
     }
     let mut header = Vec::with_capacity(HEADER);
-    header.extend_from_slice(&FORMAT_VERSION.to_le_bytes());
+    header.extend_from_slice(&FORMAT_V1.to_le_bytes());
     for v in [params.m_kib, params.t, params.p] {
         header.extend_from_slice(&v.to_le_bytes());
     }
@@ -77,14 +96,30 @@ pub fn create(password: &[u8], params: KdfParams) -> Result<FileKey, Error> {
     header.extend_from_slice(&slots[1]);
     Ok(FileKey {
         header,
+        slots: Zeroizing::new([slots[0].as_slice(), slots[1].as_slice()].concat()),
         dek,
         real,
         params,
     })
 }
 
+/// The state's format version. Internal invariant: `header` is complete.
+pub fn key_version(key: &FileKey) -> u16 {
+    u16::from_le_bytes(arr(&key.header[..2]))
+}
+
+fn put_slot(key: &mut FileKey, index: usize, slot: &[u8; SLOT]) {
+    let at = index * SLOT;
+    key.slots[at..at + SLOT].copy_from_slice(slot);
+    if key_version(key) == FORMAT_V1 {
+        let at = SLOTS_AT + at;
+        key.header[at..at + SLOT].copy_from_slice(slot);
+    }
+}
+
 /// Sets (or with `None` clears) the duress password in the free slot.
-/// The caller must save afterwards: the header is part of the body's AAD.
+/// The caller must save afterwards: in version 1 the header is part of the
+/// body's AAD; in version 2 only the device-bound slots change.
 pub fn set_duress(key: &mut FileKey, duress: Option<&[u8]>) -> Result<(), Error> {
     let mut slot = random::<SLOT>()?;
     if let Some(password) = duress {
@@ -97,8 +132,7 @@ pub fn set_duress(key: &mut FileKey, duress: Option<&[u8]>) -> Result<(), Error>
                 .map_err(|_| Error::CorruptState)?,
         );
     }
-    let at = SLOTS_AT + (1 - key.real) * SLOT;
-    key.header[at..at + SLOT].copy_from_slice(&slot);
+    put_slot(key, 1 - key.real, &slot);
     Ok(())
 }
 
@@ -116,15 +150,14 @@ pub fn rekey(key: &mut FileKey, password: &[u8]) -> Result<(), Error> {
                 .map_err(|_| Error::CorruptState)?,
         );
     }
-    let at = SLOTS_AT + key.real * SLOT;
-    key.header[at..at + SLOT].copy_from_slice(&slot);
+    put_slot(key, key.real, &slot);
     Ok(())
 }
 
 /// Whether `password` is the duress password: a new main password must not be.
 pub fn opens_duress(key: &FileKey, password: &[u8]) -> Result<bool, Error> {
-    let at = SLOTS_AT + (1 - key.real) * SLOT;
-    let slot = &key.header[at..at + SLOT];
+    let at = (1 - key.real) * SLOT;
+    let slot = &key.slots[at..at + SLOT];
     let (salt, rest) = slot.split_at(SALT);
     let (nonce, wrapped) = rest.split_at(NONCE);
     let kek = derive(password, salt, key.params)?;
@@ -133,7 +166,9 @@ pub fn opens_duress(key: &FileKey, password: &[u8]) -> Result<bool, Error> {
 }
 
 /// Whether `file` was sealed under `key`'s header: a new password or duress
-/// slot is on disk. Each change draws a fresh salt, so headers never repeat.
+/// slot is on disk. Each version-1 change draws a fresh salt, so headers never
+/// repeat. Version 2 does not change its public header on those operations;
+/// the caller checks the device-bound file instead.
 pub fn written_with(key: &FileKey, file: &[u8]) -> bool {
     file.starts_with(&key.header)
 }
@@ -199,12 +234,22 @@ pub fn file_id(file: &[u8]) -> Option<[u8; SALT]> {
     file.get(SLOTS_AT..SLOTS_AT + SALT)?.try_into().ok()
 }
 
+/// The local state format version (1 or 2), after the fixed-size checks that
+/// make the header safe to split. No password or KDF work is involved.
+pub fn state_version(file: &[u8]) -> Result<u16, Error> {
+    if file.len() < HEADER + NONCE + 16 {
+        return Err(Error::CorruptState);
+    }
+    match u16::from_le_bytes(arr(&file[..2])) {
+        v @ (FORMAT_V1 | FORMAT_V2) => Ok(v),
+        _ => Err(Error::CorruptState),
+    }
+}
+
 /// The KDF parameters of a state file, if its header is one this version
 /// opens; no password needed, so a picked file can be checked before use.
 pub fn params(file: &[u8]) -> Result<KdfParams, Error> {
-    if file.len() < HEADER + NONCE + 16 || file[..2] != FORMAT_VERSION.to_le_bytes() {
-        return Err(Error::CorruptState);
-    }
+    state_version(file)?;
     let le = |i: usize| u32::from_le_bytes(arr(&file[i..i + 4]));
     let params = KdfParams {
         m_kib: le(2),
@@ -220,7 +265,57 @@ pub fn params(file: &[u8]) -> Result<KdfParams, Error> {
     Ok(params)
 }
 
-pub fn open(password: &[u8], file: &[u8]) -> Result<(FileKey, Zeroizing<Vec<u8>>), Error> {
+/// Parameters of a portable backup. Version 2 is local device-bound state and
+/// is never accepted as a backup (ADR-070).
+pub fn backup_params(file: &[u8]) -> Result<KdfParams, Error> {
+    if state_version(file)? != FORMAT_V1 {
+        return Err(Error::CorruptState);
+    }
+    params(file)
+}
+
+/// ADR-070: validate the fixed-size side file and return its platform payload
+/// (`iv | ciphertext | tag`). The platform AEAD itself lives outside core.
+pub fn parse_device_file(file: &[u8]) -> Result<&[u8], Error> {
+    if file.len() != DEVICE_FILE || file.first() != Some(&DEVICE_FILE_VERSION) {
+        return Err(Error::CorruptState);
+    }
+    Ok(&file[1..])
+}
+
+/// ADR-070: build the fixed-size side file around a platform payload.
+pub fn device_file(payload: &[u8]) -> Result<Vec<u8>, Error> {
+    if payload.len() != DEVICE_PAYLOAD {
+        return Err(Error::CorruptState);
+    }
+    Ok([&[DEVICE_FILE_VERSION], payload].concat())
+}
+
+/// The public AAD of the device-bound wrapper for this state file.
+pub fn device_aad(file: &[u8]) -> Result<Vec<u8>, Error> {
+    let id = file_id(file).ok_or(Error::CorruptState)?;
+    Ok([DEVICE_AAD, &id].concat())
+}
+
+/// The public AAD of the device-bound wrapper for this key's public header.
+pub fn device_aad_for_key(key: &FileKey) -> Result<Vec<u8>, Error> {
+    device_aad(&key.header)
+}
+
+/// The real password slots. They are public inside a version-1 file, but
+/// secret once version 2 has moved them into the device-bound wrapper.
+pub fn slots(key: &FileKey) -> &[u8] {
+    &key.slots
+}
+
+fn open_with_slots(
+    password: &[u8],
+    file: &[u8],
+    slots: &[u8],
+) -> Result<(FileKey, Zeroizing<Vec<u8>>), Error> {
+    if slots.len() != DEVICE_SLOTS {
+        return Err(Error::CorruptState);
+    }
     let params = params(file)?;
     let (header, rest) = file.split_at(HEADER);
     let (nonce, body) = rest.split_at(NONCE);
@@ -229,7 +324,7 @@ pub fn open(password: &[u8], file: &[u8]) -> Result<(FileKey, Zeroizing<Vec<u8>>
     // (with a dummy key if needed): either password, or a wrong one, takes the
     // same time (ADR-003).
     let mut opened = Vec::with_capacity(2);
-    for (i, slot) in header[SLOTS_AT..].as_chunks::<SLOT>().0.iter().enumerate() {
+    for (i, slot) in slots.as_chunks::<SLOT>().0.iter().enumerate() {
         let (salt, rest) = slot.split_at(SALT);
         let (slot_nonce, wrapped) = rest.split_at(NONCE);
         let kek = derive(password, salt, params)?;
@@ -254,6 +349,7 @@ pub fn open(password: &[u8], file: &[u8]) -> Result<(FileKey, Zeroizing<Vec<u8>>
         (Some((real, dek)), Some(plain)) => {
             let key = FileKey {
                 header: header.to_vec(),
+                slots: Zeroizing::new(slots.to_vec()),
                 dek,
                 real,
                 params,
@@ -265,6 +361,75 @@ pub fn open(password: &[u8], file: &[u8]) -> Result<(FileKey, Zeroizing<Vec<u8>>
         (None, _) if duress => Err(Error::Duress),
         (None, _) => Err(Error::WrongPassword),
     }
+}
+
+/// Open a portable version-1 file. Version 2 deliberately has no password
+/// oracle in its public slots and needs [`open_device`].
+pub fn open(password: &[u8], file: &[u8]) -> Result<(FileKey, Zeroizing<Vec<u8>>), Error> {
+    if state_version(file)? != FORMAT_V1 {
+        return Err(Error::CorruptState);
+    }
+    open_with_slots(password, file, &file[SLOTS_AT..HEADER])
+}
+
+/// Open version-2 device-bound state with the real slots returned by the
+/// platform wrapper. `slots` is exactly 176 bytes; malformed input is an error.
+pub fn open_device(
+    password: &[u8],
+    file: &[u8],
+    slots: &[u8],
+) -> Result<(FileKey, Zeroizing<Vec<u8>>), Error> {
+    if state_version(file)? != FORMAT_V2 {
+        return Err(Error::CorruptState);
+    }
+    open_with_slots(password, file, slots)
+}
+
+/// Decrypt a state body with an already unlocked key. Used for migration;
+/// the header must be the one this key seals under.
+pub fn open_body(key: &FileKey, file: &[u8]) -> Result<Zeroizing<Vec<u8>>, Error> {
+    state_version(file)?;
+    let (header, rest) = file.split_at(HEADER);
+    let (nonce, body) = rest.split_at(NONCE);
+    if header != key.header {
+        return Err(Error::CorruptState);
+    }
+    aead(key.dek.as_slice())?
+        .decrypt(
+            &XNonce::from(arr(nonce)),
+            Payload {
+                msg: body,
+                aad: header,
+            },
+        )
+        .map(Zeroizing::new)
+        .map_err(|_| Error::CorruptState)
+}
+
+/// ADR-070: move the real slots out of a version-1 key and re-encrypt the
+/// same plaintext once under a public version-2 header. The DEK and the real
+/// slots do not change; only their storage location does.
+pub fn migrate_to_device(key: &FileKey, plaintext: &[u8]) -> Result<(FileKey, Vec<u8>), Error> {
+    if key_version(key) != FORMAT_V1 {
+        return Err(Error::CorruptState);
+    }
+    let placeholders = [random::<SLOT>()?, random::<SLOT>()?];
+    let mut header = Vec::with_capacity(HEADER);
+    header.extend_from_slice(&FORMAT_V2.to_le_bytes());
+    for v in [key.params.m_kib, key.params.t, key.params.p] {
+        header.extend_from_slice(&v.to_le_bytes());
+    }
+    header.extend_from_slice(&placeholders[0]);
+    header.extend_from_slice(&placeholders[1]);
+    let migrated = FileKey {
+        header,
+        slots: key.slots.clone(),
+        dek: key.dek.clone(),
+        real: key.real,
+        params: key.params,
+    };
+    let file = seal(&migrated, plaintext)?;
+    Ok((migrated, file))
 }
 
 fn derive(password: &[u8], salt: &[u8], p: KdfParams) -> Result<Zeroizing<[u8; 32]>, Error> {
@@ -451,5 +616,83 @@ mod tests {
             assert!(open(b"pw", &bad).is_err(), "byte {i}");
         }
         assert!(open(b"pw", &file[..file.len() - 1]).is_err());
+    }
+
+    #[test]
+    fn version_2_moves_the_password_oracle_out_of_the_public_file() {
+        let mut key = create(b"main password", FAST).unwrap();
+        set_duress(&mut key, Some(b"duress password")).unwrap();
+        let v1 = seal(&key, b"state").unwrap();
+        let real_slots = slots(&key).to_vec();
+        let plain = open(b"main password", &v1).unwrap().1;
+        let (key, v2) = migrate_to_device(&key, &plain).unwrap();
+
+        assert_eq!(state_version(&v2).unwrap(), 2);
+        assert!(backup_params(&v2).is_err(), "v2 is never a portable backup");
+        assert_ne!(&v2[SLOTS_AT..HEADER], real_slots.as_slice());
+        assert!(matches!(
+            open(b"main password", &v2),
+            Err(Error::CorruptState)
+        ));
+        assert!(matches!(
+            open_device(b"wrong", &v2, &real_slots),
+            Err(Error::WrongPassword)
+        ));
+        assert!(matches!(
+            open_device(b"duress password", &v2, &real_slots),
+            Err(Error::Duress)
+        ));
+        assert_eq!(
+            open_device(b"main password", &v2, &real_slots)
+                .unwrap()
+                .1
+                .as_slice(),
+            b"state"
+        );
+        assert_eq!(slots(&key), real_slots.as_slice());
+    }
+
+    #[test]
+    fn version_2_password_slots_change_without_changing_the_public_header() {
+        let key = create(b"old main", FAST).unwrap();
+        let file = seal(&key, b"state").unwrap();
+        let plain = open(b"old main", &file).unwrap().1;
+        let (mut key, v2) = migrate_to_device(&key, &plain).unwrap();
+        let public = v2[..HEADER].to_vec();
+
+        rekey(&mut key, b"new main").unwrap();
+        set_duress(&mut key, Some(b"the duress one")).unwrap();
+        let resealed = seal(&key, b"state 2").unwrap();
+        assert_eq!(&resealed[..HEADER], public.as_slice());
+        assert!(matches!(
+            open_device(b"old main", &resealed, slots(&key)),
+            Err(Error::WrongPassword)
+        ));
+        assert_eq!(
+            open_device(b"new main", &resealed, slots(&key))
+                .unwrap()
+                .1
+                .as_slice(),
+            b"state 2"
+        );
+        assert!(matches!(
+            open_device(b"the duress one", &resealed, slots(&key)),
+            Err(Error::Duress)
+        ));
+    }
+
+    #[test]
+    fn device_file_parser_is_exact_and_never_panics() {
+        let payload = vec![7; DEVICE_PAYLOAD];
+        let file = device_file(&payload).unwrap();
+        assert_eq!(file.len(), DEVICE_FILE);
+        assert_eq!(parse_device_file(&file).unwrap(), payload.as_slice());
+        assert!(device_file(&payload[..DEVICE_PAYLOAD - 1]).is_err());
+        assert!(device_file(&[payload.as_slice(), &[0]].concat()).is_err());
+        assert!(parse_device_file(&file[..DEVICE_FILE - 1]).is_err());
+        assert!(parse_device_file(&[file.as_slice(), &[0]].concat()).is_err());
+        let mut wrong_version = file.clone();
+        wrong_version[0] = 2;
+        assert!(parse_device_file(&wrong_version).is_err());
     }
 }

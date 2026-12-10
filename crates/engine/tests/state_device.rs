@@ -1,0 +1,240 @@
+//! ADR-070: device-bound state migration, wrapper failures, duress and restore.
+//! The test wrapper is deliberately not cryptography: it only models the
+//! platform boundary and accepts/refuses blobs by their device id.
+#![allow(clippy::unwrap_used, clippy::expect_used)] // test-only file
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use termchat_engine::{DeviceWrapper, Engine, Setup, Unlocked};
+
+const PASSWORD: &str = "correct horse battery staple violin";
+const NEW_PASSWORD: &str = "orange notebook river lantern cloud";
+const DURESS: &str = "yellow mountain coffee stone bridge";
+
+struct TestDevice {
+    id: u8,
+    deleted: AtomicBool,
+}
+
+impl TestDevice {
+    fn new(id: u8) -> Arc<Self> {
+        Arc::new(Self {
+            id,
+            deleted: AtomicBool::new(false),
+        })
+    }
+}
+
+impl DeviceWrapper for TestDevice {
+    fn wrap(&self, _: &[u8], plaintext: &[u8]) -> Result<Vec<u8>, String> {
+        if plaintext.len() != termchat_core::store::DEVICE_SLOTS {
+            return Err("bad test plaintext".into());
+        }
+        let mut payload = vec![0; termchat_core::store::DEVICE_PAYLOAD];
+        payload[0] = self.id;
+        payload[1..1 + plaintext.len()].copy_from_slice(plaintext);
+        Ok(payload)
+    }
+
+    fn unwrap(&self, _: &[u8], payload: &[u8]) -> Result<Vec<u8>, String> {
+        if payload.len() != termchat_core::store::DEVICE_PAYLOAD || payload[0] != self.id {
+            return Err("foreign test device".into());
+        }
+        Ok(payload[1..1 + termchat_core::store::DEVICE_SLOTS].to_vec())
+    }
+
+    fn delete(&self) {
+        self.deleted.store(true, Ordering::SeqCst);
+    }
+}
+
+fn state(dir: &Path) -> PathBuf {
+    dir.join("state")
+}
+
+fn device_file(dir: &Path) -> PathBuf {
+    dir.join("state.device")
+}
+
+fn version(dir: &Path) -> u16 {
+    termchat_core::store::state_version(&std::fs::read(state(dir)).unwrap()).unwrap()
+}
+
+fn setup(dir: &Path, device: Arc<TestDevice>) -> Box<Engine> {
+    std::fs::create_dir_all(dir).unwrap();
+    let setup = Setup {
+        relay_url: "ws://127.0.0.1:9/",
+        onion_url: None,
+        tor: false,
+        nickname: "alice",
+        password: PASSWORD,
+    };
+    Engine::setup_with_device(&state(dir), &setup, Some(device)).unwrap()
+}
+
+fn unlock(dir: &Path, password: &str, device: Arc<TestDevice>) -> Result<Unlocked, String> {
+    Engine::unlock_with_device(&state(dir), password.as_bytes(), Some(device))
+}
+
+fn open(unlocked: Unlocked) -> Box<Engine> {
+    match unlocked {
+        Unlocked::Open(e) => e,
+        Unlocked::Wiped => panic!("wiped"),
+    }
+}
+
+fn unlock_error(d: &Path, password: &str, device: Arc<TestDevice>) -> String {
+    match unlock(d, password, device) {
+        Err(e) => e,
+        Ok(_) => panic!("unexpectedly unlocked"),
+    }
+}
+
+fn dir(name: &str) -> PathBuf {
+    std::env::temp_dir().join(format!(
+        "termchat-state-device-{name}-{}",
+        std::process::id()
+    ))
+}
+
+#[tokio::test]
+async fn v1_stays_without_a_backup_and_migrates_after_one() {
+    let d = dir("backup");
+    let device = TestDevice::new(1);
+    let e = setup(&d, device.clone());
+    assert_eq!(version(&d), 1);
+    assert!(!device_file(&d).exists());
+    drop(e);
+
+    // Legacy v1 opens, but unlock alone does not make migration eligible.
+    let mut e = open(unlock(&d, PASSWORD, device.clone()).unwrap());
+    assert_eq!(version(&d), 1);
+    e.backup(&d.join("backup"), PASSWORD, None).unwrap();
+    assert_eq!(version(&d), 2);
+    assert_eq!(
+        std::fs::read(device_file(&d)).unwrap().len(),
+        termchat_core::store::DEVICE_FILE
+    );
+    drop(e);
+
+    // The same device opens v2. A copy without the side file, or with the
+    // side file but another device wrapper, is not a password oracle.
+    open(unlock(&d, PASSWORD, device.clone()).unwrap());
+    let copy = dir("backup-copy");
+    std::fs::create_dir_all(&copy).unwrap();
+    std::fs::copy(state(&d), state(&copy)).unwrap();
+    let missing = unlock_error(&copy, PASSWORD, device.clone());
+    assert_ne!(missing, "wrong password");
+    std::fs::copy(device_file(&d), device_file(&copy)).unwrap();
+    let foreign = unlock_error(&copy, PASSWORD, TestDevice::new(2));
+    assert_ne!(foreign, "wrong password");
+    open(unlock(&copy, PASSWORD, device).unwrap());
+    let _ = std::fs::remove_dir_all(d);
+    let _ = std::fs::remove_dir_all(copy);
+}
+
+#[tokio::test]
+async fn password_and_duress_changes_rewrite_only_the_device_file() {
+    let d = dir("rekey");
+    let device = TestDevice::new(1);
+    let mut e = setup(&d, device.clone());
+    e.backup(&d.join("backup"), PASSWORD, None).unwrap();
+    assert_eq!(version(&d), 2);
+    let before = std::fs::read(state(&d)).unwrap();
+
+    e.change_password(PASSWORD, NEW_PASSWORD).unwrap();
+    assert_eq!(std::fs::read(state(&d)).unwrap(), before);
+    e.set_duress(NEW_PASSWORD, Some(DURESS)).unwrap();
+    assert_eq!(std::fs::read(state(&d)).unwrap(), before);
+    drop(e);
+
+    open(unlock(&d, NEW_PASSWORD, device.clone()).unwrap());
+    assert!(matches!(
+        unlock(&d, DURESS, device.clone()).unwrap(),
+        Unlocked::Wiped
+    ));
+    assert!(!state(&d).exists());
+    assert!(!device_file(&d).exists());
+    assert!(device.deleted.load(Ordering::SeqCst));
+    let _ = std::fs::remove_dir_all(d);
+}
+
+#[tokio::test]
+async fn restore_migrates_immediately_on_the_new_device() {
+    let source = dir("restore-source");
+    let target = dir("restore-target");
+    let first = TestDevice::new(1);
+    let second = TestDevice::new(2);
+    let mut e = setup(&source, first);
+    e.backup(&source.join("backup"), PASSWORD, None).unwrap();
+    drop(e);
+
+    let unlocked = termchat_engine::engine::restore_with_device(
+        &state(&target),
+        &source.join("backup"),
+        PASSWORD.as_bytes(),
+        Some(second.clone()),
+    )
+    .unwrap();
+    open(unlocked);
+    assert_eq!(version(&target), 2);
+    assert_eq!(
+        termchat_core::store::state_version(&std::fs::read(source.join("backup")).unwrap())
+            .unwrap(),
+        1,
+        "the portable backup itself stays v1"
+    );
+    open(unlock(&target, PASSWORD, second).unwrap());
+    let _ = std::fs::remove_dir_all(source);
+    let _ = std::fs::remove_dir_all(target);
+}
+
+#[tokio::test]
+async fn a_malformed_side_file_is_an_error_and_wipes_nothing() {
+    let d = dir("malformed");
+    let device = TestDevice::new(1);
+    let mut e = setup(&d, device.clone());
+    e.backup(&d.join("backup"), PASSWORD, None).unwrap();
+    assert_eq!(version(&d), 2);
+    drop(e);
+
+    let truncated = std::fs::read(device_file(&d)).unwrap()[..20].to_vec();
+    std::fs::write(device_file(&d), truncated).unwrap();
+    let err = unlock_error(&d, PASSWORD, device);
+    assert_ne!(err, "wrong password");
+    assert!(state(&d).exists(), "a corrupt wrapper is never duress");
+    let _ = std::fs::remove_dir_all(d);
+}
+
+#[tokio::test]
+async fn a_linked_device_needs_no_backup_to_migrate() {
+    let d = dir("linked");
+    let device = TestDevice::new(1);
+    let mut e = setup(&d, device);
+    assert_eq!(version(&d), 1);
+    // Migration depends only on the ADR-028 fact `primary.is_some()`. The
+    // cryptographic identity is irrelevant to this storage rule, so the test
+    // does not need a relay round trip.
+    let identity = e.core().identity();
+    e.data.primary = Some(identity);
+    assert!(e.persist());
+    assert_eq!(version(&d), 2);
+    assert!(device_file(&d).exists());
+    let _ = std::fs::remove_dir_all(d);
+}
+
+#[tokio::test]
+async fn a_staged_android_backup_does_not_migrate_until_confirmed() {
+    let d = dir("staged");
+    let device = TestDevice::new(1);
+    let mut e = setup(&d, device);
+    e.backup_staged(&d.join("backup.tmp"), PASSWORD, None)
+        .unwrap();
+    assert_eq!(version(&d), 1);
+    e.data.backed_up = true;
+    assert!(e.persist());
+    assert_eq!(version(&d), 2);
+    let _ = std::fs::remove_dir_all(d);
+}

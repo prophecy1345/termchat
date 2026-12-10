@@ -2948,8 +2948,14 @@ pub fn prune_tor_dirs(state: &Path, generation: u32) {
 /// Backups still at the path they were written to or restored from go as well.
 pub fn wipe(path: &Path) -> io::Result<()> {
     let settings = settings_path(path);
-    // `state.tmp`: the temp name before 0.48.
-    let mut files = vec![path.to_path_buf(), path.with_extension("tmp"), settings];
+    // `state.tmp`: the temp name before 0.48. `state.device` is ADR-070's
+    // device-bound password slots; it is never a backup and always goes too.
+    let mut files = vec![
+        path.to_path_buf(),
+        path.with_extension("tmp"),
+        path.with_extension("device"),
+        settings,
+    ];
     files.extend(tmps_of(path));
     // One file that cannot be shredded must not spare the others; the first
     // error is still reported (audit 2026-12-05, finding 3).

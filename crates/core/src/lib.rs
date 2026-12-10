@@ -576,6 +576,24 @@ impl Client {
     /// Returns the client, the key to save it again, and the app data.
     pub fn load(password: &[u8], file: &[u8]) -> Result<(Self, FileKey, Zeroizing<String>), Error> {
         let (key, plain) = store::open(password, file)?;
+        Self::load_parts(key, plain)
+    }
+
+    /// Version-2 device-bound state, with the real password slots supplied by
+    /// the caller's platform wrapper (ADR-070). Core itself performs no IO.
+    pub fn load_device(
+        password: &[u8],
+        file: &[u8],
+        slots: &[u8],
+    ) -> Result<(Self, FileKey, Zeroizing<String>), Error> {
+        let (key, plain) = store::open_device(password, file, slots)?;
+        Self::load_parts(key, plain)
+    }
+
+    fn load_parts(
+        key: FileKey,
+        plain: Zeroizing<Vec<u8>>,
+    ) -> Result<(Self, FileKey, Zeroizing<String>), Error> {
         let state: State = serde_json::from_slice(&plain).map_err(|_| Error::CorruptState)?;
         let (client, app) = Self::from_state(state);
         Ok((client, key, app))

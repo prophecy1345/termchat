@@ -15,6 +15,8 @@ termchat-proto = { path = "../crates/proto" }
 termchat = { path = "../crates/client", default-features = false }
 # ADR-044: the image decoder with its limits.
 termchat-engine = { path = "../crates/engine", default-features = false }
+# ADR-070: fixed sizes for the device-side state parser.
+termchat-core = { path = "../crates/core" }
 
 # Not part of the main workspace: needs nightly.
 [workspace]
@@ -62,5 +64,11 @@ doc = false
 [[bin]]
 name = "emoji_pack"
 path = "fuzz_targets/emoji_pack.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "device_state"
+path = "fuzz_targets/device_state.rs"
 test = false
 doc = false

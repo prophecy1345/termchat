@@ -2475,6 +2475,7 @@ version = "0.0.0"
 dependencies = [
  "libfuzzer-sys",
  "termchat",
+ "termchat-core",
  "termchat-engine",
  "termchat-proto",
 ]
