@@ -3,6 +3,13 @@
 Shown inside termchat.app: Ctrl+P, n in the terminal, Settings → What's new in
 the desktop app.
 
+## Unreleased
+
+- Android: after the first backup, the encrypted state is additionally bound
+  to the phone through Android Keystore, so a copied state file does not open
+  without that phone. Backups themselves stay portable and protected by their
+  password alone.
+
 ## 0.68.0
 
 - **A group emoji pack.** The main admin of a private group can attach one

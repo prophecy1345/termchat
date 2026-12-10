@@ -48,6 +48,7 @@ sealed interface Screen {
 /** Everything on screen; the engine reports through [Listener] on its own thread. */
 class Model(private val context: Context) : Listener {
     val dir: String = context.filesDir.absolutePath
+    val stateWrapper = StateKeyStore(context.applicationContext)
     private val main = Handler(Looper.getMainLooper())
 
     var account by mutableStateOf<Account?>(null)
@@ -341,6 +342,9 @@ class Model(private val context: Context) : Listener {
 
     /** The state file is gone: SAF backups we know of go too (ADR-003, ADR-011). */
     fun wiped(note: String) {
+        // The engine already asks for this through FFI; repeat it here because
+        // cryptographic erasure must not depend on one callback path (ADR-070).
+        stateWrapper.delete()
         eraseBackups()
         account?.destroy()
         account = null

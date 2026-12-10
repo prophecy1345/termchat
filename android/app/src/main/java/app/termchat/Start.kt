@@ -105,7 +105,7 @@ fun Start(m: Model) {
                 }
                 val pw = password
                 m.slow({
-                    if (exists) unlock(m.dir, pw, m) else setup(m.dir, relay, onion, tor, nick, pw, m)
+                    if (exists) unlock(m.dir, pw, m, m.stateWrapper) else setup(m.dir, relay, onion, tor, nick, pw, m, m.stateWrapper)
                 }) { result ->
                     password = ""
                     repeat = ""
@@ -136,7 +136,7 @@ fun Start(m: Model) {
                         input.use { i -> tmp.outputStream().use { o -> copyCapped(i, o, MAX_BACKUP) } }
                         val opened = m.idAt(Uri.fromFile(tmp))
                         restoredId = opened
-                        val restored = restore(m.dir, tmp.absolutePath, pw, m)
+                        val restored = restore(m.dir, tmp.absolutePath, pw, m, m.stateWrapper)
                         if (restored == null) {
                             val again = m.idAt(uri)
                             if (opened != null && opened.contentEquals(again)) m.eraseBackup(uri)
@@ -169,7 +169,7 @@ fun Start(m: Model) {
                     return@Flat
                 }
                 val pw = password
-                m.slow({ setup(m.dir, relay, onion, tor, newDeviceNickname(), pw, m) }) { result ->
+                m.slow({ setup(m.dir, relay, onion, tor, newDeviceNickname(), pw, m, m.stateWrapper) }) { result ->
                     password = ""
                     repeat = ""
                     generated = ""

@@ -82,6 +82,43 @@ pub trait Listener: Send + Sync {
     fn on_change(&self);
 }
 
+/// ADR-070: the platform's device-bound AEAD wrapper. Kotlin owns Android
+/// Keystore; Rust owns the fixed state-file format. `None` is an undifferentiated
+/// platform failure, so key bytes never travel in exception text.
+#[uniffi::export(with_foreign)]
+pub trait StateWrapper: Send + Sync {
+    /// Encrypts `plaintext` with public `aad`; returns `iv | ciphertext | tag`.
+    fn wrap(&self, aad: Vec<u8>, plaintext: Vec<u8>) -> Option<Vec<u8>>;
+    /// Reverses `wrap`; `None` for a missing, foreign or corrupt wrapper.
+    fn unwrap(&self, aad: Vec<u8>, payload: Vec<u8>) -> Option<Vec<u8>>;
+    /// Deletes the platform key, best effort, on every wipe.
+    fn delete(&self);
+}
+
+struct ForeignDeviceWrapper(Arc<dyn StateWrapper>);
+
+impl termchat_engine::DeviceWrapper for ForeignDeviceWrapper {
+    fn wrap(&self, aad: &[u8], plaintext: &[u8]) -> std::result::Result<Vec<u8>, String> {
+        self.0
+            .wrap(aad.to_vec(), plaintext.to_vec())
+            .ok_or_else(|| "device wrapper failed".into())
+    }
+
+    fn unwrap(&self, aad: &[u8], payload: &[u8]) -> std::result::Result<Vec<u8>, String> {
+        self.0
+            .unwrap(aad.to_vec(), payload.to_vec())
+            .ok_or_else(|| "device wrapper failed".into())
+    }
+
+    fn delete(&self) {
+        self.0.delete();
+    }
+}
+
+fn device_wrapper(wrapper: Arc<dyn StateWrapper>) -> Arc<dyn termchat_engine::DeviceWrapper> {
+    Arc::new(ForeignDeviceWrapper(wrapper))
+}
+
 /// UnifiedPush instance of the main identity's invite queue: the connector's
 /// default (ADR-014). Every other queue has its own instance (ADR-023).
 const MAIN_INSTANCE: &str = "default";
@@ -889,9 +926,15 @@ pub fn restore(
     backup: String,
     password: String,
     listener: Arc<dyn Listener>,
+    wrapper: Arc<dyn StateWrapper>,
 ) -> Result<Option<Arc<Account>>> {
     let _rt = runtime().enter();
-    match engine::restore(&state(&dir), Path::new(&backup), password.as_bytes())? {
+    match engine::restore_with_device(
+        &state(&dir),
+        Path::new(&backup),
+        password.as_bytes(),
+        Some(device_wrapper(wrapper)),
+    )? {
         Unlocked::Open(engine) => Ok(Some(Account::start(engine, listener))),
         Unlocked::Wiped => Ok(None),
     }
@@ -963,9 +1006,14 @@ pub fn unlock(
     dir: String,
     password: String,
     listener: Arc<dyn Listener>,
+    wrapper: Arc<dyn StateWrapper>,
 ) -> Result<Option<Arc<Account>>> {
     let _rt = runtime().enter();
-    match Engine::unlock(&state(&dir), password.as_bytes())? {
+    match Engine::unlock_with_device(
+        &state(&dir),
+        password.as_bytes(),
+        Some(device_wrapper(wrapper)),
+    )? {
         Unlocked::Open(engine) => Ok(Some(Account::start(engine, listener))),
         Unlocked::Wiped => Ok(None),
     }
@@ -992,6 +1040,7 @@ pub fn tor_available() -> bool {
 
 /// A new identity. With `tor`, it connects only through Tor to `onion_url`.
 #[uniffi::export]
+#[allow(clippy::too_many_arguments)]
 pub fn setup(
     dir: String,
     relay_url: String,
@@ -1000,6 +1049,7 @@ pub fn setup(
     nickname: String,
     password: String,
     listener: Arc<dyn Listener>,
+    wrapper: Arc<dyn StateWrapper>,
 ) -> Result<Arc<Account>> {
     let _rt = runtime().enter();
     let onion = onion_url
@@ -1014,7 +1064,7 @@ pub fn setup(
         password: &password,
     };
     Ok(Account::start(
-        Engine::setup(&state(&dir), &setup)?,
+        Engine::setup_with_device(&state(&dir), &setup, Some(device_wrapper(wrapper)))?,
         listener,
     ))
 }
@@ -3035,9 +3085,7 @@ impl Account {
     /// (Codex review 2026-12-05, 8).
     pub fn backup(&self, path: String, password: String, duress: Option<String>) -> Result<()> {
         let mut e = self.lock();
-        let before = e.data.backed_up;
-        let written = e.backup(Path::new(&path), &password, duress.as_deref());
-        e.data.backed_up = before;
+        let written = e.backup_staged(Path::new(&path), &password, duress.as_deref());
         e.persist();
         Ok(written?)
     }
@@ -3162,6 +3210,33 @@ mod tests {
     impl Listener for Quiet {
         fn on_event(&self, _: Event) {}
         fn on_change(&self) {}
+    }
+
+    struct TestWrap;
+
+    impl StateWrapper for TestWrap {
+        fn wrap(&self, _: Vec<u8>, plaintext: Vec<u8>) -> Option<Vec<u8>> {
+            if plaintext.len() != termchat_core::store::DEVICE_SLOTS {
+                return None;
+            }
+            let mut payload = vec![0; termchat_core::store::DEVICE_PAYLOAD];
+            payload[0] = 1;
+            payload[1..1 + plaintext.len()].copy_from_slice(&plaintext);
+            Some(payload)
+        }
+
+        fn unwrap(&self, _: Vec<u8>, payload: Vec<u8>) -> Option<Vec<u8>> {
+            if payload.len() != termchat_core::store::DEVICE_PAYLOAD || payload[0] != 1 {
+                return None;
+            }
+            Some(payload[1..1 + termchat_core::store::DEVICE_SLOTS].to_vec())
+        }
+
+        fn delete(&self) {}
+    }
+
+    fn wrapper() -> Arc<dyn StateWrapper> {
+        Arc::new(TestWrap)
     }
 
     #[test]
@@ -3390,6 +3465,7 @@ mod tests {
             "ffi".into(),
             "correct horse battery staple 42".into(),
             Arc::new(Quiet),
+            wrapper(),
         )
         .unwrap();
         a.poll.abort();
@@ -3476,6 +3552,7 @@ mod tests {
             "ffi".into(),
             pw.clone(),
             Arc::new(Quiet),
+            wrapper(),
         )
         .unwrap();
         // No relay here, so no invite queue yet, so no invite.
@@ -3515,9 +3592,9 @@ mod tests {
         let me = a.fingerprint();
         drop(a);
         assert!(state_exists(dir.clone()));
-        let wrong = unlock(dir.clone(), "nope".into(), Arc::new(Quiet));
+        let wrong = unlock(dir.clone(), "nope".into(), Arc::new(Quiet), wrapper());
         assert!(matches!(wrong, Err(TermchatError::Failed(_))));
-        let a = unlock(dir.clone(), pw.clone(), Arc::new(Quiet))
+        let a = unlock(dir.clone(), pw.clone(), Arc::new(Quiet), wrapper())
             .unwrap()
             .unwrap();
         assert_eq!(a.fingerprint(), me);
@@ -3532,7 +3609,7 @@ mod tests {
             std::env::temp_dir().join(format!("termchat-ffi-restored-{}", std::process::id()));
         std::fs::create_dir_all(&restored_dir).unwrap();
         let restored_dir = restored_dir.display().to_string();
-        let b = restore(restored_dir.clone(), backup, pw, Arc::new(Quiet))
+        let b = restore(restored_dir.clone(), backup, pw, Arc::new(Quiet), wrapper())
             .unwrap()
             .unwrap();
         assert_eq!(b.fingerprint(), me);
@@ -3558,6 +3635,7 @@ mod tests {
             "ffi".into(),
             "correct horse battery staple 42".into(),
             Arc::new(Quiet),
+            wrapper(),
         )
         .unwrap();
         a.poll.abort();
@@ -3590,6 +3668,7 @@ mod tests {
             "ffi".into(),
             "correct horse battery staple 42".into(),
             Arc::new(Quiet),
+            wrapper(),
         )
         .unwrap();
         a.lock().data.contacts.push(termchat_engine::data::Contact {
