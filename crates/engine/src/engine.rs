@@ -374,6 +374,9 @@ pub struct Engine {
     parts_out: BTreeMap<u64, (Ed25519Key, u32, u16)>,
     /// Our final `FileAck`s the relay has not answered yet: contact and document.
     acks_out: BTreeMap<u64, (Ed25519Key, u32)>,
+    /// ADR-068: statuses handed to the relay, counted as sent once accepted
+    /// (audit 2026-12-10 R2).
+    pub(crate) status_out: BTreeMap<u64, (Ed25519Key, (u64, Ed25519Key))>,
     /// ADR-053: an observer (the daemon) waits for direct texts.
     observing: bool,
     /// Saves of the state so far (ADR-053 tests count them).
@@ -995,6 +998,7 @@ impl Engine {
             chunks: BTreeMap::new(),
             parts_out: BTreeMap::new(),
             acks_out: BTreeMap::new(),
+            status_out: BTreeMap::new(),
             observing: false,
             saves: 0,
             saved_at: Instant::now(),
@@ -2202,6 +2206,9 @@ impl Engine {
                 }
                 if let Some((key, id)) = self.acks_out.remove(&client_id) {
                     self.ack_accepted(&key, id);
+                }
+                if let Some((key, sent)) = self.status_out.remove(&client_id) {
+                    self.status_accepted(&key, sent);
                 }
                 self.set_status(client_id, Status::Sent);
                 self.goodbye_done(Some(client_id));

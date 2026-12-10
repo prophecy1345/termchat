@@ -186,11 +186,22 @@ impl Engine {
             // To their devices only: never a copy to ours (proto refuses it).
             false => self.transmit_each(&key, body.clone(), false),
         };
-        if sent.is_ok()
+        // Audit 2026-12-10 R2: sent once the relay has it; until then the
+        // gap paces a retry, so a close before the answer loses nothing.
+        if let Ok(id) = sent
             && let Body::Status { seq, device, .. } = body
         {
+            self.status_out.insert(id, (key, (seq, device)));
             let c = &mut self.data.contacts[i];
-            (c.status_sent, c.status_sent_at, c.status_due) = (Some((seq, device)), t, None);
+            (c.status_sent_at, c.status_due) = (t, None);
+        }
+    }
+
+    /// The relay took status `sent` for contact `key`.
+    pub(super) fn status_accepted(&mut self, key: &Ed25519Key, sent: (u64, Ed25519Key)) {
+        if let Some(i) = self.index(key) {
+            self.data.contacts[i].status_sent = Some(sent);
+            self.persist();
         }
     }
 
@@ -221,9 +232,9 @@ impl Engine {
             }
             let go = c.own || c.status_due.is_some_and(|d| d <= t);
             if go && self.out_addr(i).is_some() && self.has_session(&self.data.contacts[i].key) {
-                let before = self.data.contacts[i].status_sent;
+                let before = self.data.contacts[i].status_sent_at;
                 self.send_status(i, false);
-                dirty |= self.data.contacts[i].status_sent != before;
+                dirty |= self.data.contacts[i].status_sent_at != before;
             }
         }
         if dirty {
