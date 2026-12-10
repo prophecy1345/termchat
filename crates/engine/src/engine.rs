@@ -380,6 +380,8 @@ pub struct Engine {
     pub saves: u64,
     /// The last save, for the pace of `tick` (ADR-053).
     saved_at: Instant,
+    /// The last save failed: the disk may still name files memory dropped.
+    save_failed: bool,
     /// Tests: every save fails, as on a full disk.
     #[cfg(test)]
     broken_disk: bool,
@@ -996,6 +998,7 @@ impl Engine {
             observing: false,
             saves: 0,
             saved_at: Instant::now(),
+            save_failed: false,
             #[cfg(test)]
             broken_disk: false,
             heartbeat: None,
@@ -1641,6 +1644,7 @@ impl Engine {
         #[cfg(test)]
         if self.broken_disk {
             self.note("SAVE FAILED: test disk".to_string());
+            self.save_failed = true;
             return false;
         }
         let saved = self
@@ -1653,6 +1657,7 @@ impl Engine {
             .and_then(|states| self.data.to_json(&states).map_err(|e| e.to_string()))
             .and_then(|app| self.core().save(&self.key, &app).map_err(|e| e.to_string()))
             .and_then(|bytes| data::write_atomic(&self.path, &bytes).map_err(|e| e.to_string()));
+        self.save_failed = saved.is_err();
         match &saved {
             Err(e) => self.note(format!("SAVE FAILED: {e}")),
             Ok(()) => {
@@ -5701,6 +5706,26 @@ mod tests {
         e.send_due();
         assert!(e.data.groups[g].later.is_empty());
         assert!(e.data.groups[g].messages.iter().any(|m| m.text == "later"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Audit 2026-12-10 R1: while the disk still names a spooled file, a
+    /// sweep from memory must not shred it.
+    #[tokio::test]
+    async fn a_failed_save_keeps_spool_files() {
+        let (mut e, dir) = offline("spool-unsaved");
+        let spool = data::spool_dir(&e.path);
+        std::fs::create_dir_all(&spool).unwrap();
+        let file = spool.join("held");
+        std::fs::write(&file, b"bytes").unwrap();
+        e.broken_disk = true;
+        e.persist();
+        e.sweep_spool();
+        assert!(file.exists(), "kept while saves fail");
+        e.broken_disk = false;
+        assert!(e.persist());
+        e.sweep_spool();
+        assert!(!file.exists(), "gone once the disk agrees");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

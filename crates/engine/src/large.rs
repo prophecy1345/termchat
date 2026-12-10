@@ -186,6 +186,10 @@ impl Engine {
 
     /// Spool files no message needs any more go.
     pub(super) fn sweep_spool(&self) {
+        // Audit 2026-12-10 R1: the saved state may still name what memory dropped.
+        if self.save_failed {
+            return;
+        }
         let mut keep = self.data.spool_names();
         if let Some(path) = self.spooling.upgrade().as_deref()
             && let Some(name) = path.file_name().and_then(std::ffi::OsStr::to_str)
