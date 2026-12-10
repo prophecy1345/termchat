@@ -34,6 +34,11 @@
             android:screenOrientation="fullSensor"
             tools:replace="screenOrientation" />
         <service
+            android:name=".DecoderService"
+            android:exported="false"
+            android:isolatedProcess="true"
+            android:process=":decoder" />
+        <service
             android:name=".ConnectionService"
             android:exported="false"
             android:foregroundServiceType="remoteMessaging" />

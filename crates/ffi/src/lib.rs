@@ -175,6 +175,13 @@ fn picture(bytes: &[u8], max_pixels: u64) -> std::result::Result<Picture, String
     })
 }
 
+/// Decode-only entry point for the isolated Android decoder: no account,
+/// engine state, storage or network is touched.
+#[uniffi::export]
+pub fn decode_picture(bytes: Vec<u8>, max_pixels: u64) -> Result<Picture> {
+    Ok(picture(&bytes, max_pixels)?)
+}
+
 /// ADR-044 amendment 1: the Android viewer's pixel limit for memory size.
 /// `total_mem` is `ActivityManager.MemoryInfo.totalMem` in bytes. The 6 GiB
 /// step is literal: a phone reporting 5.6 GiB (many nominal 6 GiB phones)
@@ -2297,16 +2304,15 @@ impl Account {
         })??)
     }
 
-    /// ADR-044: received group image `file` (its id), decoded within limits.
-    /// Call it off the main thread; the engine stays unlocked while it decodes.
-    pub fn view_group_image(&self, group: u32, file: u32, max_pixels: u64) -> Result<Picture> {
-        let bytes = self.with_group(group, |e, g| {
+    /// ADR-044: the bytes of received group image `file` (its id). Android
+    /// decodes them in its isolated decoder process, never in this one.
+    pub fn group_image_bytes(&self, group: u32, file: u32) -> Result<Vec<u8>> {
+        Ok(self.with_group(group, |e, g| {
             e.group_image_bytes(
                 g,
                 e.group_file_row(g, file).ok_or_else(|| GONE.to_string())?,
             )
-        })??;
-        Ok(picture(&bytes, max_pixels)?)
+        })??)
     }
 
     /// The bytes of received group document `file` (its id), for "Save as".
@@ -2777,19 +2783,12 @@ impl Account {
         self.with_contact(index, &fingerprint, |e, i| e.offer_large_file(i, offer))
     }
 
-    /// ADR-044: received image `file` (its id), decoded within limits. Call
-    /// it off the main thread; the engine stays unlocked while it decodes.
-    pub fn view_image(
-        &self,
-        index: u32,
-        fingerprint: String,
-        file: u32,
-        max_pixels: u64,
-    ) -> Result<Picture> {
-        let bytes = self
+    /// ADR-044: the bytes of received image `file` (its id). Android decodes
+    /// them in its isolated decoder process, never in this one.
+    pub fn image_bytes(&self, index: u32, fingerprint: String, file: u32) -> Result<Vec<u8>> {
+        Ok(self
             .read_file(index, &fingerprint, file, true)?
-            .ok_or_else(|| GONE.to_string())?;
-        Ok(picture(&bytes, max_pixels)?)
+            .ok_or_else(|| GONE.to_string())?)
     }
 
     /// ADR-046 amendment 1: the tags in Notes, most used first.
@@ -3259,6 +3258,35 @@ mod tests {
         assert_eq!(image_pixel_limit(false, 75 * gib / 10), 40_000_000);
         assert_eq!(image_pixel_limit(false, 3 * gib), 24_000_000);
         assert_eq!(image_pixel_limit(false, 6 * gib), 40_000_000);
+    }
+
+    fn tiny_png() -> Vec<u8> {
+        vec![
+            137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 2, 0, 0, 0, 2,
+            8, 6, 0, 0, 0, 114, 182, 13, 36, 0, 0, 0, 20, 73, 68, 65, 84, 120, 156, 99, 248, 207,
+            192, 240, 31, 8, 27, 24, 192, 52, 16, 0, 0, 63, 215, 8, 121, 143, 19, 138, 138, 0, 0,
+            0, 0, 73, 69, 78, 68, 174, 66, 96, 130,
+        ]
+    }
+
+    #[test]
+    fn decode_picture_decodes_within_the_pixel_limit() {
+        let shown = decode_picture(tiny_png(), 4).unwrap();
+        assert_eq!((shown.width, shown.height, shown.rgba.len()), (2, 2, 16));
+        assert!(decode_picture(tiny_png(), 3).is_err());
+    }
+
+    #[test]
+    fn decode_picture_rejects_the_picture_negative_cases() {
+        let png = tiny_png();
+        for bad in [
+            b"%PDF-1.7".as_slice(),
+            b"\x89PNG\r\n\x1a\ngarbage".as_slice(),
+            &png[..png.len() - 5],
+        ] {
+            let err = decode_picture(bad.to_vec(), 4).err().unwrap();
+            assert_eq!(err.to_string(), "this image cannot be shown");
+        }
     }
 
     #[test]

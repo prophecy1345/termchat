@@ -267,7 +267,7 @@ fun Chat(m: Model, index: UInt, ask: String? = null) {
         val name = messages.firstOrNull { !it.mine && it.fileId == at }?.fileName ?: "image"
         ImageViewer(
             name,
-            load = { a.viewImage(index, c.fingerprint, at, m.imagePixels) },
+            load = { DecoderSandbox.decode(context, a.imageBytes(index, c.fingerprint, at), m.imagePixels) },
             onSave = { viewing = null; saving = at; save.launch(name) },
             onClose = { viewing = null },
         )

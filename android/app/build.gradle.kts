@@ -24,7 +24,7 @@ android {
     compileSdk = 37
     defaultConfig {
         applicationId = "app.termchat"
-        minSdk = 26
+        minSdk = 27
         targetSdk = 37
         // Written out for F-Droid's update checker, which reads them here;
         // checked against the workspace's Cargo.toml at the end of this file.
@@ -32,7 +32,7 @@ android {
         versionCode = 6900
         if (forPlay) ndk { abiFilters += listOf("arm64-v8a", "x86_64") }
     }
-    buildFeatures { compose = true }
+    buildFeatures { compose = true; aidl = true; buildConfig = true }
     buildTypes {
         release {
             isMinifyEnabled = true
