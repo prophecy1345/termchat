@@ -5,7 +5,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use termchat_engine::{DeviceWrapper, Engine, Setup, Unlocked};
 
@@ -236,5 +236,85 @@ async fn a_staged_android_backup_does_not_migrate_until_confirmed() {
     e.data.backed_up = true;
     assert!(e.persist());
     assert_eq!(version(&d), 2);
+    let _ = std::fs::remove_dir_all(d);
+}
+
+/// A Keystore that refuses everything, counting the attempts.
+struct BrokenDevice(AtomicUsize);
+
+impl DeviceWrapper for BrokenDevice {
+    fn wrap(&self, _: &[u8], _: &[u8]) -> Result<Vec<u8>, String> {
+        self.0.fetch_add(1, Ordering::SeqCst);
+        Err("broken".into())
+    }
+
+    fn unwrap(&self, _: &[u8], _: &[u8]) -> Result<Vec<u8>, String> {
+        Err("broken".into())
+    }
+
+    fn delete(&self) {}
+}
+
+#[tokio::test]
+async fn a_broken_keystore_is_tried_once_per_unlock() {
+    let d = dir("broken");
+    let device = Arc::new(BrokenDevice(AtomicUsize::new(0)));
+    std::fs::create_dir_all(&d).unwrap();
+    let setup = Setup {
+        relay_url: "ws://127.0.0.1:9/",
+        onion_url: None,
+        tor: false,
+        nickname: "alice",
+        password: PASSWORD,
+    };
+    let mut e = Engine::setup_with_device(&state(&d), &setup, Some(device.clone())).unwrap();
+    e.backup(&d.join("backup"), PASSWORD, None).unwrap();
+    for _ in 0..5 {
+        assert!(e.persist());
+    }
+    assert_eq!(device.0.load(Ordering::SeqCst), 1);
+    assert_eq!(version(&d), 1, "failed migration leaves portable v1");
+    let _ = std::fs::remove_dir_all(d);
+}
+
+#[tokio::test]
+async fn a_lost_device_key_offers_restore_but_a_wrong_password_does_not() {
+    let d = dir("lost");
+    let first = TestDevice::new(1);
+    let mut e = setup(&d, first.clone());
+    let first_dyn: Arc<dyn DeviceWrapper> = first.clone();
+    assert!(
+        !termchat_engine::device_state_lost(&state(&d), &first_dyn),
+        "v1 is never lost"
+    );
+    e.backup(&d.join("backup"), PASSWORD, None).unwrap();
+    drop(e);
+    assert_eq!(version(&d), 2);
+    assert_eq!(unlock_error(&d, "wrong", first.clone()), "wrong password");
+    assert!(!termchat_engine::device_state_lost(&state(&d), &first_dyn));
+
+    // The platform key is gone: another device id stands for a fresh Keystore.
+    let fresh = TestDevice::new(2);
+    let fresh_dyn: Arc<dyn DeviceWrapper> = fresh.clone();
+    assert_ne!(unlock_error(&d, PASSWORD, fresh.clone()), "wrong password");
+    assert!(termchat_engine::device_state_lost(&state(&d), &fresh_dyn));
+    assert!(state(&d).exists(), "a lost key erases nothing by itself");
+
+    open(
+        termchat_engine::engine::restore_with_device(
+            &state(&d),
+            &d.join("backup"),
+            PASSWORD.as_bytes(),
+            Some(fresh.clone()),
+        )
+        .unwrap(),
+    );
+    assert!(
+        fresh.deleted.load(Ordering::SeqCst),
+        "restore starts a fresh key"
+    );
+    assert_eq!(version(&d), 2);
+    assert!(!termchat_engine::device_state_lost(&state(&d), &fresh_dyn));
+    open(unlock(&d, PASSWORD, fresh).unwrap());
     let _ = std::fs::remove_dir_all(d);
 }

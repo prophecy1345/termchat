@@ -20,6 +20,7 @@ import app.termchat.engine.torAvailable
 import app.termchat.engine.restore
 import app.termchat.engine.setup
 import app.termchat.engine.stateExists
+import app.termchat.engine.stateLost
 import app.termchat.engine.unlock
 
 import java.io.File
@@ -29,6 +30,8 @@ import java.io.IOException
 @Composable
 fun Start(m: Model) {
     var exists by remember(m.wipes) { mutableStateOf(stateExists(m.dir)) }
+    // ADR-070: the phone lost the key of the saved state; only a restore helps.
+    var lost by remember(m.wipes) { mutableStateOf(false) }
     var error by remember(m.wipes) { mutableStateOf(m.wipedNote) }
     val defaults = remember { defaultRelay() }
     var relay by remember { mutableStateOf(defaults[0]) }
@@ -104,12 +107,23 @@ fun Start(m: Model) {
                     return@Flat
                 }
                 val pw = password
+                var lostNow = false
                 m.slow({
-                    if (exists) unlock(m.dir, pw, m, m.stateWrapper) else setup(m.dir, relay, onion, tor, nick, pw, m, m.stateWrapper)
+                    if (exists) {
+                        try {
+                            unlock(m.dir, pw, m, m.stateWrapper)
+                        } catch (e: Exception) {
+                            lostNow = stateLost(m.dir, m.stateWrapper)
+                            throw e
+                        }
+                    } else {
+                        setup(m.dir, relay, onion, tor, nick, pw, m, m.stateWrapper)
+                    }
                 }) { result ->
                     password = ""
                     repeat = ""
                     generated = ""
+                    lost = lostNow
                     result.onSuccess { a ->
                         m.wipedNote = ""
                         error = ""
@@ -118,9 +132,15 @@ fun Start(m: Model) {
                     }.onFailure { error = it.message ?: "$it" }
                 }
             }
-            if (!exists) Flat("Restore", color = Tc.dim) { pick.launch(arrayOf("*/*")) }
+            if (!exists || lost) Flat("Restore", color = Tc.dim) { pick.launch(arrayOf("*/*")) }
         }
-        restoreUri?.takeIf { !exists }?.let { uri ->
+        if (lost) {
+            Text(
+                "This phone can no longer open its saved state. Try Unlock again first. Restoring a backup replaces the state; messages on this phone are lost.",
+                style = Tc.small,
+            )
+        }
+        restoreUri?.takeIf { !exists || lost }?.let { uri ->
             Text("Backup selected. Enter its password; the backup opens at once.", style = Tc.small)
             Field(restorePassword, { restorePassword = it }, "Backup password", Modifier.fillMaxWidth(), secret = true)
             Flat(if (m.busy) "…" else "Restore backup", enabled = !m.busy && restorePassword.isNotEmpty()) {

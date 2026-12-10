@@ -24,7 +24,7 @@ use crate::data::{self, Addr, Contact, Data, FileMsg, Msg, Queue, Status};
 mod device_state;
 #[path = "devices.rs"]
 mod devices;
-pub use device_state::DeviceWrapper;
+pub use device_state::{DeviceWrapper, device_state_lost};
 #[path = "event_time.rs"]
 pub mod event_time;
 #[path = "group.rs"]
@@ -317,6 +317,8 @@ pub struct Engine {
     key: FileKey,
     /// ADR-070: the platform wrapper of the real password slots, on Android.
     device: Option<Arc<dyn DeviceWrapper>>,
+    /// ADR-070 migration failed once since unlock; retried at the next unlock.
+    device_failed: bool,
     pub data: Data,
     /// Slot 0 is the main identity, slot `n` is `data.profiles[n - 1]` (ADR-014).
     cores: Vec<Arc<Mutex<Client>>>,
@@ -766,6 +768,11 @@ pub fn restore_with_device(
             // Registered first: a failure here must leave the state as it was
             // (audit 2026-12-08, finding 1).
             data::remember_backup(state, backup, &bytes).map_err(|e| e.to_string())?;
+            // ADR-070: a restore over lost device-bound state starts with a
+            // fresh platform key; the old one could not open anything.
+            if let Some(device) = &device {
+                device.delete();
+            }
             data::write_atomic(state, &bytes).map_err(|e| e.to_string())?;
             Engine::open(core, key, data, state.to_owned(), device).map(Unlocked::Open)
         }
@@ -1016,6 +1023,7 @@ impl Engine {
             core,
             key,
             device,
+            device_failed: false,
             data,
             cores,
             links: BTreeMap::new(),

@@ -60,7 +60,9 @@ class StateKeyStore(context: Context) : StateWrapper {
             val cipher = Cipher.getInstance(TRANSFORMATION)
             val iv = payload.copyOfRange(0, IV_BYTES)
             val body = payload.copyOfRange(IV_BYTES, payload.size)
-            cipher.init(Cipher.DECRYPT_MODE, key(), javax.crypto.spec.GCMParameterSpec(TAG_BITS, iv))
+            // Decryption never creates a key: a missing alias is a lost state.
+            val key = existing() ?: return null
+            cipher.init(Cipher.DECRYPT_MODE, key, javax.crypto.spec.GCMParameterSpec(TAG_BITS, iv))
             cipher.updateAAD(aad)
             val plain = cipher.doFinal(body)
             if (plain.size != PLAINTEXT_BYTES) {
@@ -86,10 +88,10 @@ class StateKeyStore(context: Context) : StateWrapper {
 
     private fun store(): KeyStore = KeyStore.getInstance(STORE).apply { load(null) }
 
-    private fun key(): SecretKey = synchronized(lock) {
-        val entry = store().getEntry(ALIAS, null) as? KeyStore.SecretKeyEntry
-        entry?.secretKey ?: generateKey()
-    }
+    private fun existing(): SecretKey? =
+        (store().getEntry(ALIAS, null) as? KeyStore.SecretKeyEntry)?.secretKey
+
+    private fun key(): SecretKey = synchronized(lock) { existing() ?: generateKey() }
 
     private fun generateKey(): SecretKey {
         val generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, STORE)

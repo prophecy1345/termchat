@@ -19,6 +19,7 @@ pub mod themes;
 
 pub use engine::{
     DeviceWrapper, Engine, Happened, NEW_DEVICE_NICKNAME, RelayEvent, Setup, Unlocked, clean,
+    device_state_lost,
 };
 pub use relay::*;
 

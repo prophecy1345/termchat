@@ -60,19 +60,35 @@ pub(crate) fn load_state(
     match store::state_version(&bytes).map_err(StateOpenError::Core)? {
         1 => Client::load(password, &bytes).map_err(StateOpenError::Core),
         2 => {
-            let wrapper = device.ok_or_else(device_error)?;
-            let blob = std::fs::read(device_path(path)).map_err(|_| device_error())?;
-            let payload = store::parse_device_file(&blob).map_err(|_| device_error())?;
-            let aad = store::device_aad(&bytes).map_err(|_| device_error())?;
-            let slots = wrapper.unwrap(&aad, payload).map_err(|_| device_error())?;
-            if slots.len() != store::DEVICE_SLOTS {
-                return Err(device_error());
-            }
-            let slots = Zeroizing::new(slots);
+            let slots = device_slots(path, &bytes, device).ok_or_else(device_error)?;
             Client::load_device(password, &bytes, &slots).map_err(StateOpenError::Core)
         }
         _ => Err(StateOpenError::Core(CoreError::CorruptState)),
     }
+}
+
+/// The real slots of version-2 `bytes`, or `None` when this device cannot
+/// give them back (no wrapper, missing or foreign side file, lost key).
+fn device_slots(
+    path: &Path,
+    bytes: &[u8],
+    device: Option<&Arc<dyn DeviceWrapper>>,
+) -> Option<Zeroizing<Vec<u8>>> {
+    let blob = std::fs::read(device_path(path)).ok()?;
+    let payload = store::parse_device_file(&blob).ok()?;
+    let aad = store::device_aad(bytes).ok()?;
+    let slots = Zeroizing::new(device?.unwrap(&aad, payload).ok()?);
+    (slots.len() == store::DEVICE_SLOTS).then_some(slots)
+}
+
+/// Version-2 state this device can no longer open whatever the password: the
+/// side file or the platform key is gone. Only then may Android offer a
+/// restore over the existing state (ADR-070 §9); a wrong password never does.
+pub fn device_state_lost(path: &Path, device: &Arc<dyn DeviceWrapper>) -> bool {
+    std::fs::read(path).is_ok_and(|bytes| {
+        matches!(store::state_version(&bytes), Ok(2))
+            && device_slots(path, &bytes, Some(device)).is_none()
+    })
 }
 
 /// Writes exactly these bytes, treating a rename that landed before a later
@@ -112,7 +128,11 @@ impl Engine {
     /// account: the file remains portable version 1 and a later save/unlock
     /// tries again, as ADR-070 requires.
     pub(crate) fn migrate_device_if_ready(&mut self) {
-        let _ = self.try_migrate_device();
+        // One failed try per unlock: a broken Keystore must not cost a full
+        // state read and a platform call on every save.
+        if !self.device_failed && self.try_migrate_device().is_err() {
+            self.device_failed = true;
+        }
     }
 
     fn try_migrate_device(&mut self) -> Result<(), String> {

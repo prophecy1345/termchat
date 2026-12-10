@@ -1019,6 +1019,14 @@ pub fn unlock(
     }
 }
 
+/// The saved state cannot be opened on this phone with any password: its
+/// Keystore key or side file is gone (ADR-070). Only then may the lock screen
+/// offer a restore over it.
+#[uniffi::export]
+pub fn state_lost(dir: String, wrapper: Arc<dyn StateWrapper>) -> bool {
+    termchat_engine::device_state_lost(&state(&dir), &device_wrapper(wrapper))
+}
+
 /// The project's public relay and its onion address, prefilled on first run.
 #[uniffi::export]
 pub fn default_relay() -> Vec<String> {
