@@ -5,6 +5,8 @@ import android.content.Intent
 import android.os.IBinder
 import android.os.Process
 import android.os.SharedMemory
+import android.system.Os
+import android.system.OsConstants
 import app.termchat.engine.decodePicture
 import java.nio.ByteBuffer
 import java.util.concurrent.locks.ReentrantLock
@@ -33,7 +35,7 @@ class DecoderService : Service() {
         var outputMap: ByteBuffer? = null
         try {
             if (BuildConfig.DEBUG && maxPixels == 0L) {
-                Process.killProcess(Process.myPid())
+                Os.kill(Process.myPid(), OsConstants.SIGABRT)
             }
             val size = input.size
             if (size <= 0 || size > MAX_IMAGE_INPUT || maxPixels <= 0 || maxPixels > MAX_PIXELS) {
