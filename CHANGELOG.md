@@ -3,6 +3,17 @@
 Shown inside termchat.app: Ctrl+P, n in the terminal, Settings → What's new in
 the desktop app.
 
+## 0.70.0
+
+- **Android: received images are decoded in a separate isolated process.**
+  When you tap **View**, the picture is decoded in a process of its own
+  that has no access to your account, keys, files or the network. A bug in
+  the image decoder can crash only that process; the viewer then shows
+  "this image cannot be shown" and the app keeps running. The first image
+  after a pause may take a moment longer to open.
+- **Android 8.1 or newer is now required.** Phones on Android 8.0 keep the
+  version they have but no longer get updates.
+
 ## 0.69.0
 
 - **Android: the saved state is bound to the phone.** After your first

@@ -1,0 +1,1 @@
+Android: received images are now decoded in a separate isolated process with no access to your account, keys, files or the network. A bug in the decoder can only crash that process; the viewer shows "this image cannot be shown" and the app keeps running. Android 8.1 or newer is now required.
