@@ -395,6 +395,9 @@ pub struct Engine {
     /// Tests: every save fails, as on a full disk.
     #[cfg(test)]
     broken_disk: bool,
+    /// Tests: a successful save without serializing or writing it.
+    #[cfg(test)]
+    memory_only: bool,
     heartbeat: Option<(Ed25519Key, u64)>,
     /// Why links could not start at the last `start_links`, said once.
     unreachable: BTreeSet<String>,
@@ -1061,6 +1064,8 @@ impl Engine {
             save_failed: false,
             #[cfg(test)]
             broken_disk: false,
+            #[cfg(test)]
+            memory_only: false,
             heartbeat: None,
             unreachable: BTreeSet::new(),
             reclaim: None,
@@ -1710,6 +1715,13 @@ impl Engine {
             self.note("SAVE FAILED: test disk".to_string());
             self.save_failed = true;
             return false;
+        }
+        #[cfg(test)]
+        if self.memory_only {
+            self.saves += 1;
+            self.saved_at = Instant::now();
+            self.release_acks();
+            return true;
         }
         let saved = self
             .cores

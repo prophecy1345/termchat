@@ -7063,4 +7063,808 @@ mod tests {
         assert_eq!(group.moderator_keys(), vec![moderator]);
         let _ = std::fs::remove_dir_all(dir);
     }
+
+    // S5 (audit 2026-12-08): model tests over the post-Megolm seam. Every
+    // `Wire` is exactly what `group_receive` hands to `group_body` after the
+    // ciphertext authenticated its sender device; the tests choose the order.
+    #[derive(Clone)]
+    struct Wire {
+        label: &'static str,
+        device: Ed25519Key,
+        body: Body,
+    }
+
+    struct EngineSnap {
+        core: String,
+        data: crate::data::Data,
+    }
+
+    struct ModelWorld {
+        engines: Vec<Engine>,
+        snaps: Vec<EngineSnap>,
+        dir: std::path::PathBuf,
+        gid: GroupId,
+        admin: Client,
+        helper: Client,
+        moderator: Client,
+        target: Client,
+        multi: Client,
+        multi2: Client,
+        initial: Roster,
+    }
+
+    fn key(client: &Client) -> Ed25519Key {
+        client.identity().ed25519
+    }
+
+    fn roster_member(identity: &proto::Identity, n: u8, nickname: &str) -> RosterMember {
+        RosterMember {
+            ed25519: identity.ed25519,
+            curve25519: identity.curve25519,
+            nickname: nickname.into(),
+            reader: [n; 16],
+        }
+    }
+
+    fn signed_roster(
+        signer: &Client,
+        group: GroupId,
+        no: u64,
+        members: Vec<RosterMember>,
+    ) -> Roster {
+        let mut roster = Roster {
+            group,
+            no,
+            admin: key(signer),
+            name: "model".into(),
+            members,
+            expires_in: None,
+            signature: [0; 64],
+        };
+        roster.signature = signer.sign_roster(&roster.signed_bytes());
+        roster
+    }
+
+    fn signed_admins(
+        signer: &Client,
+        group: GroupId,
+        no: u64,
+        admins: Vec<Ed25519Key>,
+        resign: Option<proto::Resign>,
+    ) -> AdminList {
+        let mut list = AdminList {
+            group,
+            no,
+            signer: key(signer),
+            admins,
+            resign,
+            signature: [0; 64],
+        };
+        list.signature = signer.sign_admins(&list);
+        list
+    }
+
+    fn signed_moderators(
+        signer: &Client,
+        admin: &AdminList,
+        moderators: Vec<Ed25519Key>,
+    ) -> ModeratorList {
+        let mut list = ModeratorList {
+            group: admin.group,
+            no: admin.no,
+            signer: key(signer),
+            admin_signature: admin.signature,
+            moderators,
+            signature: [0; 64],
+        };
+        list.signature = signer.sign_moderators(&list);
+        list
+    }
+
+    fn signed_devices(owner: &Client, linked: &[&Client], no: u64) -> proto::DeviceList {
+        let identity = owner.identity();
+        let mut devices = vec![proto::Device {
+            ed25519: identity.ed25519,
+            curve25519: identity.curve25519,
+            proof: owner.device_proof(&identity.ed25519),
+        }];
+        for device in linked {
+            let id = device.identity();
+            devices.push(proto::Device {
+                ed25519: id.ed25519,
+                curve25519: id.curve25519,
+                proof: device.device_proof(&identity.ed25519),
+            });
+        }
+        let mut list = proto::DeviceList {
+            identity: identity.ed25519,
+            no,
+            devices,
+            signature: [0; 64],
+        };
+        list.signature = owner.sign_devices(&list).unwrap();
+        list
+    }
+
+    fn bare_engine(tag: &str, n: usize, dir: &std::path::Path) -> Engine {
+        std::fs::create_dir_all(dir).unwrap();
+        let key = termchat_core::create_file_key(
+            b"group model tests",
+            termchat_core::KdfParams {
+                m_kib: 8,
+                t: 1,
+                p: 1,
+            },
+        )
+        .unwrap();
+        let data = crate::data::Data {
+            nickname: tag.into(),
+            news_seen: env!("CARGO_PKG_VERSION").into(),
+            understands_resent: true,
+            levels_handed: true,
+            ..crate::data::Data::default()
+        };
+        let mut engine = Engine::open(
+            Client::default(),
+            key,
+            data,
+            dir.join(format!("state-{n}")),
+            None,
+        )
+        .unwrap();
+        engine.memory_only = true;
+        *engine
+    }
+
+    fn model_world(tag: &str) -> ModelWorld {
+        let dir =
+            std::env::temp_dir().join(format!("termchat-group-model-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut engines: Vec<Engine> = ["one", "two", "three"]
+            .iter()
+            .enumerate()
+            .map(|(n, name)| bare_engine(name, n, &dir))
+            .collect();
+        let (admin, helper, moderator, target, multi, multi2) = (
+            Client::default(),
+            Client::default(),
+            Client::default(),
+            Client::default(),
+            Client::default(),
+            Client::default(),
+        );
+        let gid = [23; 16];
+        let mut rows = Vec::new();
+        for (n, (client, name)) in [
+            (&admin, "admin"),
+            (&helper, "helper"),
+            (&moderator, "moder"),
+            (&target, "target"),
+            (&multi, "multi"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            rows.push(roster_member(&client.identity(), n as u8 + 1, name));
+        }
+        for (n, engine) in engines.iter().enumerate() {
+            let id = engine.core().identity();
+            rows.push(roster_member(&id, n as u8 + 20, &format!("observer{n}")));
+        }
+        let initial = signed_roster(&admin, gid, 1, rows);
+        let devices = signed_devices(&multi, &[&multi2], 1);
+        let readers = vec![(key(&multi2), [30; 16])];
+        for engine in &mut engines {
+            let me = engine.me();
+            let mut group = Group {
+                id: gid,
+                relay_url: "ws://127.0.0.1:9/".into(),
+                send_id: [77; 16],
+                ..Group::default()
+            };
+            group.set_roster(initial.clone(), &me);
+            group
+                .member_devices
+                .push((key(&multi), devices.clone(), readers.clone()));
+            engine.data.groups.push(group);
+            engine.start_group_session(0);
+        }
+        let snaps = engines
+            .iter()
+            .map(|engine| EngineSnap {
+                core: engine.core().export().unwrap().as_str().to_owned(),
+                data: engine.data.clone(),
+            })
+            .collect();
+        ModelWorld {
+            engines,
+            snaps,
+            dir,
+            gid,
+            admin,
+            helper,
+            moderator,
+            target,
+            multi,
+            multi2,
+            initial,
+        }
+    }
+
+    impl ModelWorld {
+        fn keys(&self) -> [Ed25519Key; 5] {
+            [
+                key(&self.admin),
+                key(&self.helper),
+                key(&self.moderator),
+                key(&self.target),
+                key(&self.multi),
+            ]
+        }
+
+        fn recapture(&mut self) {
+            self.snaps = self
+                .engines
+                .iter()
+                .map(|engine| EngineSnap {
+                    core: engine.core().export().unwrap().as_str().to_owned(),
+                    data: engine.data.clone(),
+                })
+                .collect();
+        }
+
+        fn reset(&mut self) {
+            for (engine, snap) in self.engines.iter_mut().zip(&self.snaps) {
+                let core = Client::import(&snap.core).unwrap();
+                {
+                    let mut guard = engine.core();
+                    *guard = core;
+                }
+                engine.data = snap.data.clone();
+                engine.links.clear();
+                engine.group_writes.clear();
+                engine.group_move_retries.clear();
+                engine.group_read.clear();
+                engine.group_subscribing.clear();
+                engine.retiring.clear();
+                while engine.events.try_recv().is_ok() {}
+                engine.connected = false;
+                engine.update = None;
+                engine.open = None;
+                engine.open_group = None;
+                engine.happened.clear();
+                engine.leaving = None;
+                engine.gone = false;
+                engine.unsaved.clear();
+                engine.held = None;
+                engine.chunks.clear();
+                engine.parts_out.clear();
+                engine.acks_out.clear();
+                engine.status_out.clear();
+                engine.observing = false;
+                engine.saves = 0;
+                engine.saved_at = Instant::now();
+                engine.save_failed = false;
+                engine.broken_disk = false;
+                engine.memory_only = true;
+                engine.heartbeat = None;
+                engine.unreachable.clear();
+                engine.reclaim = None;
+                engine.claiming.clear();
+                while engine.ai_results.try_recv().is_ok() {}
+                engine.ai_in_flight.clear();
+                engine.ai_cancel.clear();
+                engine.ai_generations.clear();
+                engine.ai_pending.clear();
+                engine.ai_payloads.clear();
+                engine.ai_finished = 0;
+            }
+        }
+
+        fn deliver(&mut self, orders: &[Vec<usize>], wires: &[Wire], twice: bool) {
+            for (engine, order) in self.engines.iter_mut().zip(orders) {
+                for &n in order {
+                    let wire = &wires[n];
+                    engine.group_body(0, wire.device, wire.body.clone());
+                    if twice {
+                        engine.group_body(0, wire.device, wire.body.clone());
+                    }
+                }
+            }
+        }
+    }
+
+    impl Drop for ModelWorld {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    fn permutations(n: usize) -> Vec<Vec<usize>> {
+        if n == 0 {
+            return vec![Vec::new()];
+        }
+        let mut out = Vec::new();
+        for mut prefix in permutations(n - 1) {
+            for at in 0..n {
+                let mut one = prefix.clone();
+                one.insert(at, n - 1);
+                out.push(one);
+            }
+            prefix.clear();
+        }
+        out
+    }
+
+    struct XorShift(u64);
+
+    impl XorShift {
+        fn next(&mut self) -> u64 {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 7;
+            self.0 ^= self.0 << 17;
+            self.0
+        }
+    }
+
+    fn shuffled(n: usize, seed: u64) -> Vec<usize> {
+        let mut order: Vec<usize> = (0..n).collect();
+        let mut random = XorShift(seed.max(1));
+        for n in (1..n).rev() {
+            let at = (random.next() % (n as u64 + 1)) as usize;
+            order.swap(n, at);
+        }
+        order
+    }
+
+    fn lane_order(order: &[usize], lane: usize) -> Vec<usize> {
+        match lane {
+            0 => order.to_vec(),
+            1 => order.iter().rev().copied().collect(),
+            _ => {
+                let cut = order.len() / 2;
+                order[cut..].iter().chain(&order[..cut]).copied().collect()
+            }
+        }
+    }
+
+    fn order_context(seed: u64, orders: &[Vec<usize>], wires: &[Wire]) -> String {
+        let lanes = orders
+            .iter()
+            .map(|order| {
+                order
+                    .iter()
+                    .map(|&n| wires[n].label)
+                    .collect::<Vec<_>>()
+                    .join(",")
+            })
+            .collect::<Vec<_>>()
+            .join(" | ");
+        format!("seed {seed}; lanes [{lanes}]")
+    }
+
+    /// Moderation model on an already settled role state: deletes may reach
+    /// the tombstone register before their target, mutes form one register,
+    /// forged actions never apply, and repeats do not duplicate log rows.
+    #[tokio::test]
+    async fn model_moderation_actions_converge_under_permutations() {
+        let mut world = model_world("moderation");
+        let [admin, _, moderator, target, _] = world.keys();
+        let a2 = signed_admins(&world.admin, world.gid, 2, vec![admin], None);
+        let r2 = signed_roster(&world.admin, world.gid, 2, world.initial.members.clone());
+        let mods = signed_moderators(&world.admin, &a2, vec![moderator]);
+        for engine in &mut world.engines {
+            let me = engine.me();
+            let group = &mut engine.data.groups[0];
+            group.set_roster(r2.clone(), &me);
+            group.admins = vec![a2.clone()];
+            group.admin_no = 2;
+            group.moderators = vec![mods.clone()];
+        }
+        world.recapture();
+        let at = now() + 10;
+        let wires = vec![
+            Wire {
+                label: "target-message",
+                device: target,
+                body: Body::Message {
+                    id: 42,
+                    sent_at: now(),
+                    expires_in: None,
+                    reply_to: None,
+                    text: "target wrote".into(),
+                },
+            },
+            Wire {
+                label: "mod-delete",
+                device: moderator,
+                body: Body::ModDelete {
+                    target: Ref {
+                        id: 42,
+                        theirs: true,
+                    },
+                    author: target,
+                    list_no: 2,
+                },
+            },
+            Wire {
+                label: "mod-mute",
+                device: moderator,
+                body: Body::ModMute {
+                    member: target,
+                    list_no: 2,
+                    at,
+                    until: Some(at + proto::MUTE_HOUR),
+                },
+            },
+            Wire {
+                label: "forged-delete",
+                device: target,
+                body: Body::ModDelete {
+                    target: Ref {
+                        id: 42,
+                        theirs: false,
+                    },
+                    author: moderator,
+                    list_no: 2,
+                },
+            },
+        ];
+        for (seed, permutation) in permutations(wires.len()).into_iter().enumerate() {
+            world.reset();
+            let orders: Vec<Vec<usize>> = (0..world.engines.len())
+                .map(|lane| lane_order(&permutation, lane))
+                .collect();
+            world.deliver(&orders, &wires, true);
+            let context = order_context(seed as u64 + 1, &orders, &wires);
+            let mut expected_log = None;
+            for engine in &world.engines {
+                let group = &engine.data.groups[0];
+                assert_eq!(group.moderator_keys(), vec![moderator], "{context}");
+                assert!(group.pending_mod.is_empty(), "{context}");
+                if let Some(row) = group.messages.iter().find(|m| m.id == Some(42)) {
+                    assert!(row.deleted, "{context}");
+                    assert_eq!(row.removed_by, Some(moderator), "{context}");
+                }
+                assert_eq!(
+                    group.mute_of(&target).map(|m| (m.at, m.until)),
+                    Some((at, Some(at + proto::MUTE_HOUR))),
+                    "{context}"
+                );
+                let mut log: Vec<String> = group
+                    .modlog
+                    .iter()
+                    .map(|row| format!("{:?}", row.event))
+                    .collect();
+                log.sort();
+                if let Some(previous) = expected_log.take() {
+                    assert_eq!(previous, log, "moderation logs diverged: {context}");
+                } else {
+                    expected_log = Some(log);
+                }
+            }
+            let log = expected_log.unwrap();
+            assert_eq!(
+                log.iter()
+                    .filter(|event| event.contains("MessageRemoved"))
+                    .count(),
+                1,
+                "duplicate or forged removal rows: {context}"
+            );
+            assert_eq!(
+                log.iter()
+                    .filter(|event| event.contains("MemberMuted"))
+                    .count(),
+                1,
+                "duplicate mute rows: {context}"
+            );
+        }
+    }
+
+    /// `(seq, device)` and clock registers that have no roster dependency:
+    /// all participants reach the same final pin, group profile and group
+    /// pack state, however the writes are ordered or repeated.
+    #[tokio::test]
+    async fn model_pin_profile_and_pack_registers_converge() {
+        let mut world = model_world("registers");
+        let [admin, _, _, target, multi] = world.keys();
+        let multi2 = key(&world.multi2);
+        let base = now();
+        let target_ref = Ref {
+            id: 70,
+            theirs: true,
+        };
+        let wires = vec![
+            Wire {
+                label: "pin",
+                device: admin,
+                body: Body::Pin {
+                    target: Some(target_ref),
+                    author: Some(target),
+                    at: base + 10,
+                },
+            },
+            Wire {
+                label: "unpin-newer",
+                device: admin,
+                body: Body::Pin {
+                    target: None,
+                    author: None,
+                    at: base + 20,
+                },
+            },
+            Wire {
+                label: "profile-primary",
+                device: multi,
+                body: Body::GroupProfile {
+                    group: world.gid,
+                    seq: base + 10,
+                    device: multi,
+                    nickname: Some("primary".into()),
+                    icon: Some(1),
+                },
+            },
+            Wire {
+                label: "profile-linked-newer",
+                device: multi2,
+                body: Body::GroupProfile {
+                    group: world.gid,
+                    seq: base + 20,
+                    device: multi2,
+                    nickname: Some("linked".into()),
+                    icon: Some(2),
+                },
+            },
+            Wire {
+                label: "pack-attach",
+                device: admin,
+                body: Body::GroupPack {
+                    group: world.gid,
+                    seq: base + 30,
+                    device: admin,
+                    pack: Some(pack_bytes("garden", 1, "berry")),
+                },
+            },
+            Wire {
+                label: "pack-detach-newer",
+                device: admin,
+                body: Body::GroupPack {
+                    group: world.gid,
+                    seq: base + 40,
+                    device: admin,
+                    pack: None,
+                },
+            },
+        ];
+        for (seed, permutation) in permutations(wires.len()).into_iter().enumerate() {
+            world.reset();
+            let orders: Vec<Vec<usize>> = (0..world.engines.len())
+                .map(|lane| lane_order(&permutation, lane))
+                .collect();
+            world.deliver(&orders, &wires, true);
+            let context = order_context(seed as u64 + 1, &orders, &wires);
+            let mut expected = None;
+            for engine in &world.engines {
+                let group = &engine.data.groups[0];
+                let got = (
+                    group.pin,
+                    group.pin_heard,
+                    group
+                        .profile_of(&multi)
+                        .map(|p| (p.seq, p.device, p.nickname.clone(), p.icon, p.broadcast)),
+                    group
+                        .pack
+                        .as_ref()
+                        .map(|w| (w.seq, w.device, w.pack.is_some(), w.broadcast, w.over_cap)),
+                    group.pack_heard,
+                );
+                if let Some(previous) = expected.take() {
+                    assert_eq!(previous, got, "register states diverged: {context}");
+                } else {
+                    expected = Some(got);
+                }
+            }
+            let (pin, pin_heard, profile, pack, pack_heard) = expected.unwrap();
+            assert_eq!(
+                pin.map(|p| (p.at, p.target)),
+                Some((base + 20, None)),
+                "{context}"
+            );
+            assert_eq!(
+                pin_heard.map(|p| (p.at, p.target)),
+                Some((base + 20, None)),
+                "{context}"
+            );
+            let profile = profile.unwrap();
+            assert_eq!(
+                (profile.0, profile.1, profile.2.as_deref(), profile.3),
+                (base + 20, multi2, Some("linked"), Some(2)),
+                "{context}"
+            );
+            assert_eq!(
+                pack,
+                Some((base + 40, admin, false, true, false)),
+                "{context}"
+            );
+            assert_eq!(pack_heard, Some((base + 40, admin)), "{context}");
+        }
+    }
+
+    /// Poll ballots, event RSVPs and event-time writes converge for the
+    /// orders ADR-057/ADR-066 actually define. Poll close is deliberately not
+    /// in the write set: the ADR names its race with a vote order-dependent.
+    #[tokio::test]
+    async fn model_poll_votes_and_event_rsvps_converge() {
+        let mut world = model_world("votes");
+        let [_, _, moderator, target, multi] = world.keys();
+        let multi2 = key(&world.multi2);
+        let create = vec![
+            Wire {
+                label: "poll",
+                device: target,
+                body: Body::Poll {
+                    id: 50,
+                    sent_at: now(),
+                    expires_in: None,
+                    question: "when".into(),
+                    options: vec!["one".into(), "two".into()],
+                    multi: false,
+                },
+            },
+            Wire {
+                label: "event",
+                device: target,
+                body: Body::Event {
+                    id: 60,
+                    sent_at: now(),
+                    expires_in: None,
+                    title: "walk".into(),
+                    starts_at: now() + 3600,
+                    duration: Some(1800),
+                    place: None,
+                },
+            },
+        ];
+        let order = vec![vec![0, 1], vec![0, 1], vec![0, 1]];
+        world.deliver(&order, &create, false);
+        world.recapture();
+        let wires = vec![
+            Wire {
+                label: "vote-one",
+                device: moderator,
+                body: Body::Vote {
+                    target: Ref {
+                        id: 50,
+                        theirs: true,
+                    },
+                    author: target,
+                    choices: vec![0],
+                    seq: 10,
+                },
+            },
+            Wire {
+                label: "vote-two-newer",
+                device: moderator,
+                body: Body::Vote {
+                    target: Ref {
+                        id: 50,
+                        theirs: true,
+                    },
+                    author: target,
+                    choices: vec![1],
+                    seq: 20,
+                },
+            },
+            Wire {
+                label: "linked-vote",
+                device: multi2,
+                body: Body::Vote {
+                    target: Ref {
+                        id: 50,
+                        theirs: true,
+                    },
+                    author: target,
+                    choices: vec![1],
+                    seq: 15,
+                },
+            },
+            Wire {
+                label: "rsvp-going",
+                device: moderator,
+                body: Body::Rsvp {
+                    target: Ref {
+                        id: 60,
+                        theirs: true,
+                    },
+                    author: target,
+                    answer: 1,
+                    seq: 10,
+                },
+            },
+            Wire {
+                label: "rsvp-maybe-newer",
+                device: moderator,
+                body: Body::Rsvp {
+                    target: Ref {
+                        id: 60,
+                        theirs: true,
+                    },
+                    author: target,
+                    answer: 2,
+                    seq: 20,
+                },
+            },
+            Wire {
+                label: "event-change",
+                device: target,
+                body: Body::EventChange {
+                    id: 60,
+                    seq: 30,
+                    change: EventUpdate::Time {
+                        starts_at: now() + 7200,
+                        duration: Some(3600),
+                    },
+                },
+            },
+        ];
+        for seed in [3_u64, 11, 42, 77, 12345, 0x5eed] {
+            world.reset();
+            let orders: Vec<Vec<usize>> = (0..world.engines.len())
+                .map(|lane| shuffled(wires.len(), seed ^ (0x9e37_79b9 * (lane as u64 + 1))))
+                .collect();
+            world.deliver(&orders, &wires, true);
+            let context = order_context(seed, &orders, &wires);
+            let mut expected = None;
+            for engine in &world.engines {
+                let group = &engine.data.groups[0];
+                let poll = group
+                    .messages
+                    .iter()
+                    .find_map(|m| m.poll.as_ref())
+                    .unwrap_or_else(|| panic!("poll missing: {context}"));
+                let event = group
+                    .messages
+                    .iter()
+                    .find_map(|m| m.event.as_ref())
+                    .unwrap_or_else(|| panic!("event missing: {context}"));
+                let mut ballots = poll
+                    .ballots
+                    .iter()
+                    .map(|b| (b.member, b.device, b.seq, b.choices.clone()))
+                    .collect::<Vec<_>>();
+                ballots.sort();
+                let mut rsvps = event
+                    .rsvps
+                    .iter()
+                    .map(|r| (r.member, r.device, r.seq, r.answer))
+                    .collect::<Vec<_>>();
+                rsvps.sort();
+                let got = (
+                    ballots,
+                    rsvps,
+                    (
+                        event.starts_at,
+                        event.duration,
+                        event.change_seq,
+                        event.change_device,
+                    ),
+                );
+                if let Some(previous) = expected.take() {
+                    assert_eq!(previous, got, "vote states diverged: {context}");
+                } else {
+                    expected = Some(got);
+                }
+            }
+            let (ballots, rsvps, change) = expected.unwrap();
+            let mut want = vec![
+                (moderator, moderator, 20, vec![1]),
+                (multi, multi2, 15, vec![1]),
+            ];
+            want.sort();
+            assert_eq!(ballots, want, "{context}");
+            assert_eq!(rsvps, vec![(moderator, moderator, 20, 2)], "{context}");
+            assert_eq!(change.2, 30, "{context}");
+            assert_eq!(change.3, target, "{context}");
+        }
+    }
 }
