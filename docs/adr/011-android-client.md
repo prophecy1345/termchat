@@ -1,6 +1,6 @@
 # ADR-011: the Android client
 
-Status: **accepted** (maintainer, 2026-10-17). Русская версия: [011-android-client.ru.md](011-android-client.ru.md).
+Status: **accepted** (maintainer, 2026-10-17); amendment 1 accepted with ADR-070 (owner, 2026-12-10). Русская версия: [011-android-client.ru.md](011-android-client.ru.md).
 
 ## Context
 
@@ -38,8 +38,10 @@ chose UniFFI for mobile; this ADR fixes the rest.
   - The same encrypted state file (ADR-002, ADR-003) lives in the app's
     private directory.
   - The duress password works the same way.
-  - Android Keystore is not used: the password stays the only key, so a backup
-    restores on any device.
+  - Android Keystore is not used today: not for the portable backup and,
+    under the currently accepted design, not for the local state either. The
+    backup password stays the backup's only key, so a backup restores on any
+    device. Amendment 1 below proposes to change only the local-state part.
 - **Screen.**
   - `FLAG_SECURE` on every window: no screenshots, no previews in the recent
     apps list.
@@ -113,3 +115,14 @@ operating system and the installed apps are outside our threat model, as for
 the desktop.
 
 Background delivery is a separate decision (ADR-012).
+
+## Amendment 1 (2026-12-10, proposed with ADR-070): a device key for the local state only
+
+[ADR-070](070-android-keystore.md) proposes to protect the Android app's local state with an Android Keystore key in addition to the existing password layer. This amendment changes the state bullet above only for the file in the app's private directory:
+
+- the portable backup is **unchanged**: it remains protected by its own password only and restores on any device, exactly as promised here;
+- the relay, the wire protocol, locking, push delivery and the desktop clients are unchanged;
+- the duress password still wipes the local state and known backups, and the implementation must also delete the Keystore alias;
+- losing the Android Keystore key makes the correct password insufficient for the local state, so the backup remains the recovery path.
+
+This amendment is a pointer and scope limit, not an approval by itself. It takes effect only if ADR-070 is accepted; until then the accepted local-state design remains password-only.
