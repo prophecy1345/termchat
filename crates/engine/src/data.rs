@@ -61,6 +61,10 @@ pub struct Data {
     /// messages, as (from, to).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub away: Option<(u64, u64)>,
+    /// ADR-030 amendment 2: digests of the latest envelopes read, so a
+    /// relay's repeat after a lost ack is acked in silence.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub read_envelopes: Vec<[u8; 16]>,
     /// ADR-045: introductions in flight, whatever our part in them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub intros: Vec<Intro>,
@@ -1780,6 +1784,7 @@ impl Data {
         // ADR-030 amendment 1: facts about this device alone.
         self.synced_at.clear();
         self.away = None;
+        self.read_envelopes.clear();
         if let Some(ai) = &mut self.ai {
             ai.key = None;
         }

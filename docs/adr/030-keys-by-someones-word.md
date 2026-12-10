@@ -1,6 +1,6 @@
 # ADR-030: keys known by someone's word, and addresses from peers
 
-Status: **accepted** by the maintainer (2026-11-19), whole. Sections 2, 3, 5, 7 and finding 8 shipped in 0.16.1; sections 1, 4 and 6 in 0.17.0 (level 4). §7: a fair share once full, in 0.17.1. Русская версия: [030-keys-by-someones-word.ru.md](030-keys-by-someones-word.ru.md). Amendment 1 (why messages are missing) accepted 2026-12-08.
+Status: **accepted** by the maintainer (2026-11-19), whole. Sections 2, 3, 5, 7 and finding 8 shipped in 0.16.1; sections 1, 4 and 6 in 0.17.0 (level 4). §7: a fair share once full, in 0.17.1. Русская версия: [030-keys-by-someones-word.ru.md](030-keys-by-someones-word.ru.md). Amendment 1 (why messages are missing) accepted 2026-12-08. Amendment 2 (a repeat after a lost ack) accepted 2026-12-10.
 
 ## Context
 
@@ -100,3 +100,20 @@ Today a gap in `seq` (chats) or in Megolm indexes (groups, section 6) shows one 
 ### Tests
 
 Each reason has a test: a new group kind is no gap; a malformed known kind in a chat and in a group counts as unreadable and not as missing; a bad head leaves today's behaviour; an absence over 14 days and a renewed queue pick their text; the order in 5; old state files open unchanged.
+
+## Amendment 2 (2026-12-10, accepted): a repeat after a lost ack
+
+The engine acks a delivery only after the save. When the ack is lost (a mobile network drops the link at that moment), the relay delivers the envelope again on the next connect. Olm has already used that message key, so the second decryption fails, and Android showed "a message could not be decrypted" with no message missing.
+
+### Decision
+
+1. The engine keeps the first 16 bytes of SHA-512 over each envelope it has decrypted, the latest 256 (`read_envelopes`, in the state file, `#[serde(default)]`).
+2. An envelope whose digest is in that list is acked at once, without decryption and without a note.
+3. Every other failure still goes to the status bar (amendment 1, decision 6).
+4. Not in backups: like `synced_at`, it is a fact about this device.
+
+### Limits
+
+- A relay can only make us skip an exact copy of an envelope we have already read. It could withhold that envelope anyway.
+- A repeat older than the latest 256 reads still shows the note.
+

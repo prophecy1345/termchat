@@ -90,6 +90,8 @@ const CONTACT_KEYS: u32 = 2;
 /// ADR-007: what a not-yet-accepted request may leave behind.
 const MAX_HIDDEN: usize = 5;
 const MAX_REJECTED: usize = 1000;
+/// ADR-030 amendment 2: how many read envelopes a repeat is checked against.
+const READ_ENVELOPES: usize = 256;
 /// ADR-017: file chunks go in a burst of this many, then one per `FILE_EVERY`,
 /// so the relay's send limit (30, then one per 2 s) never refuses one. Not
 /// to a relay that paces them with parts (ADR-047), and not in groups.
@@ -134,6 +136,14 @@ pub fn next_timer(now: Option<u32>) -> Option<u32> {
 
 /// One-time codes kept unused; older ones stop working (ADR-013).
 const MAX_ONE_TIME_CODES: usize = 20;
+
+/// ADR-030 amendment 2: names one envelope among the latest read.
+fn envelope_digest(envelope: &proto::Envelope) -> [u8; 16] {
+    let full = termchat_core::sha512(&envelope.encode());
+    let mut digest = [0; 16];
+    digest.copy_from_slice(&full[..16]);
+    digest
+}
 
 fn new_code() -> InviteCode {
     let mut code = [0; 16];
@@ -2543,6 +2553,12 @@ impl Engine {
         }) {
             return true;
         }
+        // ADR-030 amendment 2: Olm cannot read a message twice, so a repeat
+        // after a lost ack would fail as if broken.
+        let digest = envelope_digest(envelope);
+        if self.data.read_envelopes.contains(&digest) {
+            return true;
+        }
         let had_session = from.is_some_and(|k| self.core_at(slot).has_session(&k));
         let mut result = self.core_at(slot).decrypt(from.as_ref(), envelope);
         // ADR-028: the contact's other devices write here too, and so do ours
@@ -2558,7 +2574,14 @@ impl Engine {
             }
         }
         let mut got = match result {
-            Ok(got) => got,
+            Ok(got) => {
+                let seen = &mut self.data.read_envelopes;
+                if seen.len() >= READ_ENVELOPES {
+                    seen.remove(0);
+                }
+                seen.push(digest);
+                got
+            }
             Err(CoreError::Duplicate) => return true,
             // The status bar, not the chat: a relay must not be able to plant
             // doubts in any chat.
@@ -6340,8 +6363,16 @@ mod tests {
         let live = pulse(&mut server, 4);
         assert!(e.receive(server_key, &live, &mut ignore));
         assert_eq!(e.take_heartbeat(), Some((server_key, 4)));
+        let notes = |e: &Engine| {
+            e.happened
+                .iter()
+                .filter(|h| matches!(h, Happened::Note(_)))
+                .count()
+        };
+        let before = notes(&e);
         assert!(e.receive(server_key, &live, &mut ignore));
         assert_eq!(e.take_heartbeat(), None, "repeated delivery");
+        assert_eq!(notes(&e), before, "a repeat after a lost ack is silent");
         assert_eq!(e.data.contacts[0].unread, 0);
         assert!(e.take_new(None).is_empty());
         assert!(
