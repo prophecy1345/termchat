@@ -838,8 +838,8 @@ const KNOWN_KINDS: u32 = 56;
 /// introductions (ADR-045), 9 = notes to self (ADR-046), 10 = polls (ADR-057),
 /// 11 = pinned messages (ADR-064), 12 = group moderators (ADR-042,
 /// amendment 5), 13 = group events (ADR-066), 14 = group profiles (ADR-067),
-/// 15 = own status (ADR-068).
-pub const UNDERSTANDS: u16 = STATUS_LEVEL;
+/// 15 = own status (ADR-068), 16 = a group's emoji pack (ADR-069).
+pub const UNDERSTANDS: u16 = GROUP_PACK_LEVEL;
 
 /// The level from which a contact and our own devices take a status (ADR-068).
 pub const STATUS_LEVEL: u16 = 15;
