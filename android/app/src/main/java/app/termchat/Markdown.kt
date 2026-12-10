@@ -121,20 +121,21 @@ internal fun EmojiPicker(choices: List<EmojiChoiceView>, pick: (String) -> Unit)
             .verticalScroll(rememberScrollState()).padding(8.dp),
     ) {
         // ADR-061: built-in, then one tab per pack; the label has a fixed width.
-        val tabs = choices.map { it.pack }.distinct()
+        // ADR-069: the group's own pack is a tab of its own, even beside ours of the same name.
+        val tabs = choices.map { it.pack to it.group }.distinct()
         var tab by remember { mutableStateOf(0) }
-        val shownPack = tabs.getOrNull(tab)
+        val shown = tabs.getOrNull(tab)
         if (tabs.size > 1) Row(Modifier.horizontalScroll(rememberScrollState()).padding(bottom = 6.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-            tabs.forEachIndexed { n, pack ->
+            tabs.forEachIndexed { n, (pack, group) ->
                 Box(
                     Modifier.width(72.dp).border(1.dp, if (n == tab) Tc.lime else Tc.line, corner)
-                        .semantics { contentDescription = pack ?: "built-in" }
+                        .semantics { contentDescription = if (group) "Group pack ${pack ?: ""}" else pack ?: "built-in" }
                         .clickable { tab = n }.padding(vertical = 6.dp),
                     contentAlignment = Alignment.Center,
-                ) { Text(emojiTabLabel(pack), style = Tc.small, color = if (n == tab) Tc.lime else Tc.dim, maxLines = 1) }
+                ) { Text(if (group) "G·" + emojiTabLabel(pack).take(6) else emojiTabLabel(pack), style = Tc.small, color = if (n == tab) Tc.lime else Tc.dim, maxLines = 1) }
             }
         }
-        for (row in choices.filter { it.pack == shownPack }.chunked(5)) {
+        for (row in choices.filter { (it.pack to it.group) == shown }.chunked(5)) {
             Row(horizontalArrangement = Arrangement.spacedBy(4.dp), modifier = Modifier.padding(bottom = 4.dp)) {
                 for (choice in row) {
                     Box(

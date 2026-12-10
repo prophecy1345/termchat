@@ -22,6 +22,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.text.TextRange
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -126,7 +127,7 @@ fun Group(m: Model, index: UInt) {
                 if (pos >= 0) scope.launch { listState.animateScrollToItem(pos) }
                 pinMenu = menu
             }
-            PinBar(pin, parse = { a.parseMarkdown(it) }, onLongPress = { jump(true) }) { jump(false) }
+            PinBar(pin, parse = { runCatching { a.parseMarkdownInGroup(index, it) }.getOrNull() }, onLongPress = { jump(true) }) { jump(false) }
         }
         LazyColumn(
             Modifier.weight(1f).fillMaxWidth().padding(horizontal = 12.dp),
@@ -220,7 +221,7 @@ fun Group(m: Model, index: UInt) {
                             m.changed()
                         }
                     }
-                }, group = true, view = { viewing = msg.fileId }, picking = picked != null, marked = msg.id?.let { Picked(it, msg.mine) in picked.orEmpty() } ?: false, formatted = m.showFormatting, parse = { a.parseMarkdown(it) }, askPack = !msg.mine && msg.fileName == null && a.missingEmojiPack(msg.text) != null, openThread = msg.threadRoot?.let { root -> { m.screen = Screen.Thread(index, root) } }) { keep ->
+                }, group = true, view = { viewing = msg.fileId }, picking = picked != null, marked = msg.id?.let { Picked(it, msg.mine) in picked.orEmpty() } ?: false, formatted = m.showFormatting, parse = { runCatching { a.parseMarkdownInGroup(index, it) }.getOrNull() }, askPack = !msg.mine && msg.fileName == null && a.missingEmojiPack(msg.text) != null, openThread = msg.threadRoot?.let { root -> { m.screen = Screen.Thread(index, root) } }) { keep ->
                     val id = msg.fileId
                     if (id != null) if (keep) {
                         saving = id
@@ -265,7 +266,7 @@ fun Group(m: Model, index: UInt) {
             runCatching { a.emojiSprite(":smile:")?.rows }.getOrNull(),
             if (emoji) {
                 {
-                    EmojiPicker(runCatching { a.emojiChoices() }.getOrDefault(emptyList())) {
+                    EmojiPicker(runCatching { a.emojiChoicesInGroup(index) }.getOrDefault(emptyList())) {
                         updateText(insertEmojiReference(text, it))
                         emoji = false
                         focus.requestFocus()
@@ -323,6 +324,7 @@ fun Group(m: Model, index: UInt) {
         }
         "members" -> Members(m, g, { dialog = it }) { dialog = null }
         "profile" -> GroupProfile(m, g) { dialog = null }
+        "pack" -> GroupPackDialog(m, g) { dialog = null }
         "modlog" -> ModLog(m, g) { dialog = null }
         "invite" -> InviteToGroup(m, g) { dialog = null }
         "export" -> ExportChat(m, app.termchat.engine.Place.Group(index)) { dialog = null }
@@ -464,6 +466,8 @@ private fun GroupHeader(m: Model, g: GroupView, ask: (String) -> Unit) {
                 if (!g.left) item("New poll") { ask("new-poll") }
                 if (!g.left) item("New event") { ask("new-event") }
                 if (!g.left) item("Your group profile") { ask("profile") }
+                // ADR-069, rule 18: only the main admin with a pack to attach, or a group that has one.
+                if (runCatching { a.groupPackMenu(g.index) || a.groupPack(g.index) != null }.getOrDefault(false)) item("Group emoji pack") { ask("pack") }
                 item("Export") { ask("export") }
                 item("Clear history") { ask("clear") }
                 if (g.admin) item("Invite") { ask("invite") }
@@ -479,6 +483,58 @@ private fun GroupHeader(m: Model, g: GroupView, ask: (String) -> Unit) {
             }
         }
     }
+}
+
+/** ADR-069: the group's emoji pack; the main admin attaches or removes it, anyone adds it to their packs. */
+@Composable
+private fun GroupPackDialog(m: Model, g: GroupView, close: () -> Unit) {
+    val a = m.account ?: return
+    var note by remember { mutableStateOf("") }
+    var tick by remember { mutableStateOf(0) }
+    val attached = remember(tick) { runCatching { a.groupPack(g.index) }.getOrNull() }
+    val main = remember(tick) { runCatching { a.groupPackMenu(g.index) }.getOrDefault(false) }
+    val mine = remember(tick) { runCatching { a.emojiPacks() }.getOrDefault(emptyList()).filter { it.valid } }
+    AlertDialog(
+        onDismissRequest = close,
+        containerColor = Tc.surface,
+        shape = corner,
+        title = { Text("Group emoji pack", style = Tc.name) },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("Everyone in this group sees its sprites here. Nothing is added to your own packs unless you choose Add to my packs.", style = Tc.small)
+                if (attached != null) {
+                    Text(attached.name, style = Tc.name)
+                    Text("${attached.author} · version ${attached.version} · ${attached.sprites} sprites · ${attached.shortHash}", style = Tc.small)
+                    Flat("Add to my packs") {
+                        note = runCatching { a.addGroupPackToMine(g.index) }
+                            .map { if (it.added) "Added ${it.pack.name} to your packs." else "${it.pack.name} is already in your packs." }
+                            .getOrElse { it.message ?: "$it" }
+                        m.changed()
+                    }
+                    if (main) Flat("Remove", color = Tc.danger) {
+                        note = runCatching { a.detachGroupPack(g.index) }.map { "Removed." }.getOrElse { it.message ?: "$it" }
+                        tick++
+                        m.changed()
+                    }
+                } else if (runCatching { a.groupPackNotKept(g.index) }.getOrDefault(false)) {
+                    Text("A pack was attached but is not shown here: too many group packs.", style = Tc.small)
+                } else Text("No pack is attached.", style = Tc.small)
+                if (main) {
+                    Text("Attach one of your packs", style = Tc.small)
+                    for (pack in mine) Flat("${pack.name} v${pack.version} · ${pack.sprites} sprites · ${pack.shortHash}") {
+                        note = runCatching { a.attachGroupPack(g.index, pack.hash) }
+                            .map { if (it.older == 0u) "Attached." else "Attached. ${it.older} members' apps are older and will see text." }
+                            .getOrElse { it.message ?: "$it" }
+                        tick++
+                        m.changed()
+                    }
+                }
+                if (note.isNotEmpty()) Text(note, style = Tc.small.copy(color = Tc.lime))
+            }
+        },
+        confirmButton = {},
+        dismissButton = { IconTap("close", "Close") { close() } },
+    )
 }
 
 /** ADR-067: our own nickname and icon in this group, for everyone in it. */

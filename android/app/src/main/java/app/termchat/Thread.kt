@@ -136,7 +136,7 @@ fun ThreadScreen(m: Model, thread: Screen.Thread) {
                             m.changed()
                         }
                     }
-                }, group = true, canPin = runCatching { a.canPinGroup(thread.index) }.getOrDefault(false), pinned = runCatching { a.groupPinned(thread.index) }.getOrNull()?.key == key, formatted = m.showFormatting, parse = { a.parseMarkdown(it) }, inThread = true) { }
+                }, group = true, canPin = runCatching { a.canPinGroup(thread.index) }.getOrDefault(false), pinned = runCatching { a.groupPinned(thread.index) }.getOrNull()?.key == key, formatted = m.showFormatting, parse = { runCatching { a.parseMarkdownInGroup(thread.index, it) }.getOrNull() }, inThread = true) { }
             }
         }
         if (m.note.isNotEmpty()) Text(m.note, style = Tc.small.copy(color = Tc.warn), modifier = Modifier.padding(horizontal = 12.dp))
@@ -157,7 +157,7 @@ fun ThreadScreen(m: Model, thread: Screen.Thread) {
             runCatching { a.emojiSprite(":smile:")?.rows }.getOrNull(),
             if (emoji) {
                 {
-                    EmojiPicker(runCatching { a.emojiChoices() }.getOrDefault(emptyList())) {
+                    EmojiPicker(runCatching { a.emojiChoicesInGroup(thread.index) }.getOrDefault(emptyList())) {
                         updateText(insertEmojiReference(text, it))
                         emoji = false
                         focus.requestFocus()
