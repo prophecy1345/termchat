@@ -314,6 +314,16 @@ pub struct EmojiChoiceView {
     pub pack: Option<String>,
     pub rows: Vec<String>,
     pub shadowed: bool,
+    /// ADR-069: from the group's own pack.
+    pub group: bool,
+}
+
+/// ADR-069: how many members are known to be on an older app after the main
+/// admin attached a pack, and how many are not known.
+#[derive(uniffi::Record)]
+pub struct GroupPackAttached {
+    pub older: u32,
+    pub unknown: u32,
 }
 
 #[derive(uniffi::Record)]
@@ -331,6 +341,17 @@ fn pack_view(info: termchat_engine::emoji::PackInfo) -> EmojiPackView {
         short_hash: info.short_hash,
         canonical_size: info.canonical_size as u32,
         valid: info.valid,
+    }
+}
+
+fn choice_view(choice: termchat_engine::emoji::EmojiChoice) -> EmojiChoiceView {
+    EmojiChoiceView {
+        reference: choice.reference,
+        name: choice.name,
+        pack: choice.pack,
+        rows: choice.rows,
+        shadowed: choice.shadowed,
+        group: choice.group,
     }
 }
 
@@ -1541,6 +1562,79 @@ impl Account {
         )
     }
 
+    /// ADR-069: as `parse_markdown`, drawing with group `group`'s pack first.
+    pub fn parse_markdown_in_group(
+        &self,
+        group: u32,
+        text: String,
+    ) -> Result<Option<Vec<MarkdownBlock>>> {
+        self.with_group(group, |e, g| {
+            e.parse_markdown_in_group(g, &text).map(|blocks| {
+                blocks
+                    .into_iter()
+                    .map(|block| convert_block(block, e.group_packs(g)))
+                    .collect()
+            })
+        })
+    }
+
+    /// ADR-069: the group's pack, when one is attached and kept.
+    pub fn group_pack(&self, group: u32) -> Result<Option<EmojiPackView>> {
+        self.with_group(group, |e, g| e.group_pack(g).map(pack_view))
+    }
+
+    /// ADR-069: a pack was attached but is not kept for want of room.
+    pub fn group_pack_not_kept(&self, group: u32) -> Result<bool> {
+        self.with_group(group, |e, g| e.group_pack_not_kept(g))
+    }
+
+    /// ADR-069, rule 18: only the main admin, and only with something to do.
+    pub fn group_pack_menu(&self, group: u32) -> Result<bool> {
+        self.with_group(group, |e, g| e.group_pack_menu(g))
+    }
+
+    pub fn attach_group_pack(&self, group: u32, hash: String) -> Result<GroupPackAttached> {
+        let hash = pack_hash(&hash)?;
+        let (older, unknown) = self.with_group(group, |e, g| e.attach_group_pack(g, &hash))??;
+        Ok(GroupPackAttached {
+            older: older as u32,
+            unknown: unknown as u32,
+        })
+    }
+
+    pub fn detach_group_pack(&self, group: u32) -> Result<()> {
+        Ok(self.with_group(group, |e, g| e.detach_group_pack(g))??)
+    }
+
+    /// ADR-069: copies the group's pack into our own list, once.
+    pub fn add_group_pack_to_mine(&self, group: u32) -> Result<EmojiPackInstall> {
+        let (info, added) = self.with_group(group, |e, g| e.add_group_pack_to_mine(g))??;
+        Ok(EmojiPackInstall {
+            pack: pack_view(info),
+            added,
+        })
+    }
+
+    pub fn emoji_choices_in_group(&self, group: u32) -> Result<Vec<EmojiChoiceView>> {
+        self.with_group(group, |e, g| {
+            e.emoji_choices_in_group(g)
+                .into_iter()
+                .map(choice_view)
+                .collect()
+        })
+    }
+
+    pub fn emoji_sprite_in_group(
+        &self,
+        group: u32,
+        reference: String,
+    ) -> Result<Option<EmojiSpriteView>> {
+        self.with_group(group, |e, g| {
+            e.emoji_sprite_in_group(g, &reference)
+                .map(|sprite| EmojiSpriteView { rows: sprite.rows })
+        })
+    }
+
     pub fn emoji_packs(&self) -> Vec<EmojiPackView> {
         self.lock()
             .emoji_packs()
@@ -1619,13 +1713,7 @@ impl Account {
         self.lock()
             .emoji_choices()
             .into_iter()
-            .map(|choice| EmojiChoiceView {
-                reference: choice.reference,
-                name: choice.name,
-                pack: choice.pack,
-                rows: choice.rows,
-                shadowed: choice.shadowed,
-            })
+            .map(choice_view)
             .collect()
     }
 
