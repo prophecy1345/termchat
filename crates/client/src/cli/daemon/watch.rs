@@ -201,6 +201,12 @@ impl Watch {
                         false
                     }
                 });
+                // Audit 2026-12-10 R6: a pulse heard this turn counts first.
+                if let Some((key, sent_at)) = heartbeat
+                    && key == self.peer
+                {
+                    deadline.hear(now, engine::now(), sent_at);
+                }
                 if deadline.due(now) {
                     let contact = e.name(&e.data.contacts[peer]);
                     let text = format!(
@@ -210,11 +216,6 @@ impl Watch {
                     e.send(owner, &text)?;
                     eprintln!("termchat watch: outage detected; alert queued");
                     pending.push((last_mark(e, owner), now + ALERT_WAIT));
-                }
-                if let Some((key, sent_at)) = heartbeat
-                    && key == self.peer
-                {
-                    deadline.hear(now, engine::now(), sent_at);
                 }
             }
         }
@@ -268,5 +269,19 @@ mod tests {
         assert_eq!(timer.at, at(66), "clock skew cannot extend the threshold");
         assert!(timer.due(at(66)));
         assert!(!timer.due(at(67)));
+    }
+
+    #[test]
+    fn a_pulse_at_the_deadline_is_no_outage() {
+        let start = Instant::now();
+        let mut timer = Deadline {
+            after: Duration::from_secs(15),
+            at: start + Duration::from_secs(15),
+            last: None,
+            alerted: false,
+        };
+        let end = start + Duration::from_secs(15);
+        timer.hear(end, 115, 115);
+        assert!(!timer.due(end));
     }
 }
