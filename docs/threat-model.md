@@ -138,7 +138,11 @@ that shows when someone was active, for as long as Prometheus keeps it.
   the member list or the messages, and does not know who the admin is.
   A nickname and icon a member chooses inside a group (ADR-067) are visible
   to every member of that group; roles come only from the signed admin and
-  moderator lists, never from display names.
+  moderator lists, never from display names. The main admin can attach one
+  emoji pack to a group (ADR-069): it is drawn without a tap, inside that
+  group only, and the main admin chooses which pixels the group's
+  `:pack/name:` references show. A change is one group message of up to
+  16 KiB, so the relay sees a size burst, the same as for a document chunk.
   Members who are not each other's contacts trust the admin's signed list
   for who the others are, until they compare safety numbers. A new member
   reads nothing from before they joined; a removed one nothing after.

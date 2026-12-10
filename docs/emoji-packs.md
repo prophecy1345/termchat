@@ -149,6 +149,18 @@ A pack is checked when it is installed, before forwarding or saving, and wheneve
 
 At most 16 packs and 256 KiB of canonical pack data are stored. One message draws at most 64 sprites, and one source line at most 8.
 
+## A pack for a group
+
+The main admin of a private group can attach one pack to it (ADR-069). Everyone in the group then sees that pack's sprites in the group's messages, and the group's picker has a tab for it, marked as the group's. Nothing else changes: a group without a pack looks exactly as before, and only the main admin ever sees the item.
+
+- **Attach:** the group menu, **Group emoji pack** (desktop, Android, terminal: Ctrl+P, `j`), then one of your own packs. **Remove** takes it off. Changes are limited to one a minute.
+- **Size:** a group pack is at most 16,000 bytes in its canonical form, about 50 sprites of 16×16 or 100 of 8×8. A larger pack is refused on your device before anything is sent; split it in two.
+- **Names:** in that group, `:pack/name:` looks in the group's pack first; a sprite it lacks still comes from your own packs of that name. A sprite in the group's pack hides your own of the same name there. The same text shows as `:pack/name:` elsewhere.
+- **Without your tap:** the group's pack is drawn without you installing it. It is not added to your packs, does not count toward the 16, and is erased when you leave the group. **Add to my packs** (the same group menu item; terminal: Ctrl+P, `x`) copies it into your own list; pressing it again changes nothing.
+- **Limits:** the packs of all your groups together take at most 256 KiB; past that, a group shows its references as text and says so. A pack that fails the check is dropped with a short note and changes nothing.
+- **New members** get the current pack from the main admin once, when they join; if the main admin is offline it comes later. Members on an older app see `:pack/name:` as text, and the main admin is told how many are known to be older.
+- Changing the pack sends one message of up to 16 KiB to the group, so a relay sees a size burst; it cannot read it. The log of the group's moderation lists when the pack was attached or removed, and who did it.
+
 ## Style and copyright
 
 The built-in set is original artwork drawn for termchat. Do not copy proprietary emoji sets, game sprites or other copyrighted artwork into packs. The built-in sprites follow the reactions: 1-pixel outlines on an 11×11 grid, open inside, one main colour and at most one accent. Small sprites read best with a clear silhouette and few details.

@@ -3,6 +3,16 @@
 Shown inside termchat.app: Ctrl+P, n in the terminal, Settings → What's new in
 the desktop app.
 
+## Unreleased
+
+- **A group emoji pack.** The main admin of a private group can attach one
+  of their emoji packs from the group menu (**Group emoji pack**). Everyone
+  in the group then sees its sprites in that group's messages, and the
+  group's picker has a tab for it. It is drawn without anyone installing it,
+  only inside that group, and is erased when you leave; **Add to my packs**
+  copies it into your own. A group without a pack looks as before, and
+  only the main admin sees the menu item.
+
 ## 0.67.1
 
 - "A message could not be decrypted" no longer appears when nothing is
