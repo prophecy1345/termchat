@@ -50,7 +50,7 @@ webpki-roots = "0.26.11"
 [dev-dependencies]
 termchat-relay = { path = "../relay" }
 # Regression tests of review-2026-11c play a hostile peer with its own Olm account.
-vodozemac = { version = "0.11.2", default-features = false }
+vodozemac = { version = "0.12.0", default-features = false }
 
 [features]
 default = ["tor"]
