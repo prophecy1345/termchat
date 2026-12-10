@@ -176,6 +176,8 @@ pub enum Dialog {
     },
     /// ADR-065: the open group's local moderation log.
     ModLog,
+    /// ADR-069: the open group's emoji pack; what the last action said.
+    GroupPack(String),
     /// Contacts the admin can invite to the open group; why the last failed.
     InviteToGroup(String),
     /// Remove this member from the open group?
@@ -1524,6 +1526,96 @@ impl Chat {
                     return false;
                 }
                 !close
+            }
+            Dialog::GroupPack(note) => {
+                let Some(g) = self.open_group() else {
+                    return false;
+                };
+                ui.set_width(560.0);
+                ui.heading("Group emoji pack");
+                ui.add_space(6.0);
+                ui.label(
+                    "Everyone in this group sees its sprites in this group. Nothing is added to your own packs unless you press Add to my packs.",
+                );
+                ui.add_space(8.0);
+                let attached = self.engine.group_pack(g);
+                match &attached {
+                    Some(info) => {
+                        ui.label(RichText::new(termchat_engine::clean(&info.name)).strong());
+                        ui.label(format!(
+                            "{} · version {} · {} sprites · {}",
+                            termchat_engine::clean(&info.author),
+                            info.version,
+                            info.sprites,
+                            info.short_hash
+                        ));
+                    }
+                    None if self.engine.group_pack_not_kept(g) => {
+                        ui.label(
+                            "A pack was attached but is not shown here: too many group packs.",
+                        );
+                    }
+                    None => {
+                        ui.label("No pack is attached.");
+                    }
+                }
+                let main = self.engine.group_pack_menu(g);
+                let mut add = false;
+                let mut remove = false;
+                let mut attach = None;
+                if attached.is_some() {
+                    ui.add_space(8.0);
+                    add = ui.button("Add to my packs").clicked();
+                    if main {
+                        remove = ui.button("Remove").clicked();
+                    }
+                }
+                if main {
+                    ui.add_space(10.0);
+                    ui.label("Attach one of your packs");
+                    for info in self.engine.emoji_packs().into_iter().filter(|i| i.valid) {
+                        row(ui, p, |ui| {
+                            ui.label(format!(
+                                "{} v{} · {} sprites · {}",
+                                termchat_engine::clean(&info.name),
+                                info.version,
+                                info.sprites,
+                                info.short_hash
+                            ));
+                            if ui.button("Attach").clicked() {
+                                attach = Some(info.hash);
+                            }
+                        });
+                    }
+                }
+                if add {
+                    *note = match self.engine.add_group_pack_to_mine(g) {
+                        Ok((info, true)) => format!("Added {} to your packs.", info.name),
+                        Ok((info, false)) => format!("{} is already in your packs.", info.name),
+                        Err(e) => e,
+                    };
+                }
+                if remove {
+                    *note = match self.engine.detach_group_pack(g) {
+                        Ok(()) => "Removed.".into(),
+                        Err(e) => e,
+                    };
+                }
+                if let Some(hash) = attach {
+                    *note = match self.engine.attach_group_pack(g, &hash) {
+                        Ok((0, _)) => "Attached.".into(),
+                        Ok((n, _)) => {
+                            format!("Attached. {n} members' apps are older and will see text.")
+                        }
+                        Err(e) => e,
+                    };
+                }
+                if !note.is_empty() {
+                    ui.add_space(6.0);
+                    ui.label(note.as_str());
+                }
+                ui.add_space(12.0);
+                !close_button(ui)
             }
             Dialog::ModLog => {
                 let Some(g) = self.open_group() else {

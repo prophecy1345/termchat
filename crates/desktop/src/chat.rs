@@ -1038,7 +1038,10 @@ impl Chat {
                         let view = View {
                             filter,
                             msgs: self.msgs(at),
-                            packs: &self.engine.data.drawable_packs,
+                            packs: match at {
+                                Open::Group(g) => self.engine.group_packs(g),
+                                Open::Chat(_) => &self.engine.data.drawable_packs,
+                            },
                             group,
                             polls: match at {
                                 Open::Group(g) => Some((&self.engine, g)),
@@ -1095,7 +1098,11 @@ impl Chat {
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
                     sprites::icon(ui, Icon::Pin, 1.0, p.accent);
-                    markdown::show(ui, p, &preview, false, &self.engine.data.drawable_packs);
+                    let packs = match at {
+                        Open::Group(g) => self.engine.group_packs(g),
+                        Open::Chat(_) => &self.engine.data.drawable_packs,
+                    };
+                    markdown::show(ui, p, &preview, false, packs);
                 });
             });
         let click = ui.interact(
@@ -1151,8 +1158,10 @@ impl Chat {
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         let more = sprites::button(ui, p, Icon::Menu, "Group menu");
                         let profile = self.engine.group_profile(g);
+                        let pack_item =
+                            self.engine.group_pack_menu(g) || self.engine.group_pack(g).is_some();
                         egui::Popup::menu(&more).show(|ui| {
-                            match group_menu(ui, p, group, admin, &profile) {
+                            match group_menu(ui, p, group, admin, &profile, pack_item) {
                                 Some(Menu::Open(d)) => next = Some(d),
                                 Some(Menu::Search) => search = true,
                                 Some(Menu::Mute) => mute_next = true,
@@ -1340,7 +1349,7 @@ impl Chat {
                 let view = View {
                     filter: None,
                     msgs: self.msgs(at),
-                    packs: &self.engine.data.drawable_packs,
+                    packs: self.engine.group_packs(g),
                     group: Some(group),
                     polls: Some((&self.engine, g)),
                     reactions: group.reactions_by_message(),
@@ -2007,12 +2016,17 @@ impl Chat {
             return;
         };
         let mut keep = !ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
-        let choices = self.engine.emoji_choices();
-        let mut tabs: Vec<Option<&str>> = Vec::new();
+        let choices = match self.open_group() {
+            Some(g) => self.engine.emoji_choices_in_group(g),
+            None => self.engine.emoji_choices(),
+        };
+        // ADR-069: the group's pack has its own tab even beside one of ours
+        // with the same name.
+        let mut tabs: Vec<(Option<&str>, bool)> = Vec::new();
         for choice in &choices {
-            let pack = choice.pack.as_deref();
-            if !tabs.contains(&pack) {
-                tabs.push(pack);
+            let tab = (choice.pack.as_deref(), choice.group);
+            if !tabs.contains(&tab) {
+                tabs.push(tab);
             }
         }
         if tab >= tabs.len() {
@@ -2041,14 +2055,29 @@ impl Chat {
                                 .id_salt("emoji tabs")
                                 .show(ui, |ui| {
                                     ui.horizontal(|ui| {
-                                        for (n, pack) in tabs.iter().enumerate() {
-                                            let label = termchat_engine::emoji::tab_label(*pack);
+                                        for (n, (pack, group)) in tabs.iter().enumerate() {
+                                            let label = match group {
+                                                true => format!(
+                                                    "G·{}",
+                                                    termchat_engine::emoji::tab_label(*pack)
+                                                        .chars()
+                                                        .take(6)
+                                                        .collect::<String>()
+                                                ),
+                                                false => termchat_engine::emoji::tab_label(*pack),
+                                            };
                                             let r = ui.add_sized(
                                                 [64.0, 22.0],
                                                 egui::Button::selectable(tab == n, label),
                                             );
-                                            if r.on_hover_text(pack.unwrap_or("built-in")).clicked()
-                                            {
+                                            let hover = match group {
+                                                true => format!(
+                                                    "Group pack {}",
+                                                    pack.unwrap_or_default()
+                                                ),
+                                                false => pack.unwrap_or("built-in").to_string(),
+                                            };
+                                            if r.on_hover_text(hover).clicked() {
                                                 tab = n;
                                             }
                                         }
@@ -2061,7 +2090,7 @@ impl Chat {
                         let shown: Vec<_> = choices
                             .iter()
                             .filter(|c| match q.is_empty() {
-                                true => c.pack.as_deref() == tabs[tab],
+                                true => (c.pack.as_deref(), c.group) == tabs[tab],
                                 false => {
                                     c.name.contains(&q)
                                         || c.pack.as_deref().unwrap_or_default().contains(&q)
@@ -2626,6 +2655,7 @@ fn group_menu(
     group: &Group,
     admin: bool,
     profile: &(Option<String>, Option<u8>),
+    pack_item: bool,
 ) -> Option<Menu> {
     ui.set_min_width(180.0);
     let mut next = None;
@@ -2668,6 +2698,15 @@ fn group_menu(
                 icon: profile.1,
                 error: String::new(),
             }),
+        );
+    }
+    // ADR-069, rule 18: only the main admin with a pack to attach, or any
+    // member of a group that has one.
+    if pack_item {
+        pick(
+            ui,
+            RichText::new("Group emoji pack"),
+            Menu::Open(Dialog::GroupPack(String::new())),
         );
     }
     pick(
