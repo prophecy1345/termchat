@@ -68,7 +68,7 @@ $env:TERMCHAT_GUI = 1; irm https://raw.githubusercontent.com/prophecy1345/termch
 
 ## Android
 
-Android 8.0 или новее; сервисы Google не нужны.
+Android 8.1 или новее; сервисы Google не нужны.
 
 [Установите из Google Play](https://play.google.com/store/apps/details?id=app.termchat) или поставьте APK сами:
 

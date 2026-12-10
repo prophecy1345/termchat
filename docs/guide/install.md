@@ -68,7 +68,7 @@ A window shows more to the rest of the computer than a terminal does: screenshot
 
 ## Android
 
-Android 8.0 or newer; no Google services needed.
+Android 8.1 or newer; no Google services needed.
 
 [Get it on Google Play](https://play.google.com/store/apps/details?id=app.termchat), or install the APK yourself:
 

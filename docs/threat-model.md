@@ -317,11 +317,13 @@ that shows when someone was active, for as long as Prometheus keeps it.
   is decoded when you click View, by the engine's Rust decoder with limits
   (25 MiB in, 8192 pixels a side, 40 megapixels, or 16/24 on Android phones
   with less memory, 256 MiB of memory), never
-  by a system decoder and never without that click. A hostile image still
-  reaches the decoder if you view it: memory-safe Rust rules out the buffer
-  overflows behind known attacks, but a bug in it cannot be excluded. On
-  Android the pixels may stay in memory after the viewer closes, until it is
-  reused.
+  by a system decoder and never without that click. On Android the decoder
+  runs in a separate isolated process without access to the account state,
+  keys or network; if that process crashes, viewing fails without taking the
+  app process down with it. A hostile image still reaches the decoder if you
+  view it: memory-safe Rust rules out the buffer overflows behind known
+  attacks, but a bug in it cannot be excluded. On Android the pixels may stay
+  in memory after the viewer closes, until it is reused.
 - **Saved documents and what opens them** (ADR-017). termchat.app never opens
   a received file, but the program that later opens it may have holes, and
   the file may be harmful. A saved file lives outside the encrypted state, so

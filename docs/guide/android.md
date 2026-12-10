@@ -7,7 +7,7 @@ description: "The termchat.app Android app without Google services: installing t
 
 Русская версия: [android.ru.md](android.ru.md).
 
-The Android app needs Android 8.0 or newer and no Google services. [Install](install.md) it from Google Play or the APK from the releases; an F-Droid build is on its way with the same signature.
+The Android app needs Android 8.1 or newer and no Google services. [Install](install.md) it from Google Play or the APK from the releases; an F-Droid build is on its way with the same signature.
 
 ## The screens
 

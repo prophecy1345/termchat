@@ -126,6 +126,21 @@ Times are milliseconds. “Warm” is the median of the repeated decodes in one 
 - In the comparison mode, direct and sandboxed pixels were byte-identical for the transparent PNG and the animated GIF. JPEG was decoded successfully in both modes but was not included in the byte-equality run. In the abort test the decoder died with signal 6, the application process stayed alive with the same PID, a later decode bound a fresh decoder PID and succeeded. One cold bind in the debug harness once exceeded a first temporary 5-second limit; the measurement limit was then made 10 seconds, so the cold range above is not truncated at 5 seconds.
 - These numbers are one emulator, not a phone. They establish the shape and order of the costs; they are not a promise about a release build or hardware.
 
+### Release-APK supplement (2026-12-10)
+
+Phase 2 repeated the cold-start measurement with the production decoder client and service in a release build. The timing APK was built with R8, release-profile Rust code and `debuggable=false`; the benchmark entry point was temporarily present only so it could read its own timings (SHA-256 `b64f0bd10d9ddd3122ebfbe4fe10f8eec4698102dd3ca357e3ffe3cee1e4492f`). The control release APK without the benchmark or abort hook, used for the release-contents checks, is SHA-256 `6e612463cda5161b3ae07256930e12b26bda5b1da78b7ea5f5a0e440066df22e`. Both were signed with the local debug key only for installation on the emulator. The timing artifact therefore is not the byte-identical shipping control APK, but it measures the same release-compiled decoder path.
+
+Every repetition force-stopped the app before the measurement, so the decoder process was gone. Timing starts after the encoded bytes are already in memory, as in the prototype table, and the benchmark again forced the 40 MP limit; the 40 MP row is not the 24 MP policy this emulator would use in the production viewer. One complete warm-up pass of three repetitions per image after installing the timing APK was discarded as a warm-up; it contained first-use effects and noise consistent with one-time ART compilation and optimization, and its coldest JPEG run reached 3,715 ms. The table below is the next three repetitions, so it is a steady-state cold-process measurement, not the first use after an install or update. The first sandbox decode is cold; the next four are warm. Milliseconds:
+
+| image | cold runs | median cold | warm medians of the three runs |
+|---|---:|---:|---:|
+| PNG with alpha, 1.0 MP, 28 KiB | 138 / 144 / 117 | 138 | 17 / 23 / 18 |
+| JPEG, 12.0 MP, 19.2 MiB | 628 / 634 / 607 | 628 | 316 / 306 / 304 |
+| PNG, 40.0 MP, 1.3 MiB | 552 / 751 / 578 | 578 | 281 / 305 / 322 |
+| animated GIF, 3.0 MP first frame, 129 KiB | 147 / 146 / 155 | 147 | 40 / 53 / 73 |
+
+The median cold call over all twelve repetitions was 354 ms; the range was 117–751 ms. This is much lower than the first debug-harness prototype table and is consistent with debuggable startup inflating that table; it does not replace that table because the hardware, timing method and measurement purpose differ. Warm release times remain dominated by decoding and copies, not by process creation. These are emulator measurements, not physical-device promises.
+
 ### What isolation does and does not do
 
 The prototype process was observed as `app.termchat:decoder:app.termchat.DecoderService` with an isolated UID such as `u0_i9017` / UID 99017 and SELinux context `u:r:isolated_app:s0:c512,c768`, distinct from the app's `u0_a232` UID.
@@ -155,7 +170,7 @@ This is not a complete containment proof. A memory-corruption exploit can still 
 
 ### Decision
 
-Adopt the isolated decoder with warm reuse, not as a spawn-per-image design. The measured warm cost is acceptable compared with the security gain: contact-controlled images no longer decode in the process that holds account state, keys and network access. The price is a slow first open after idle, extra memory for a second process, and the end of updates for Android 8.0/API 26 devices. The decoder binding is kept for a 30-second idle window. There is no app zygote in the first implementation, and `prepare_ai` stays in the main process. The test abort hook and benchmark activity are debug-only and must not ship in the release APK. The release-APK cold-start measurement is added to this amendment when phase 2 measures it.
+Adopt the isolated decoder with warm reuse, not as a spawn-per-image design. The measured warm cost is acceptable compared with the security gain: contact-controlled images no longer decode in the process that holds account state, keys and network access. The price is a slow first open after idle, extra memory for a second process, and the end of updates for Android 8.0/API 26 devices. The decoder binding is kept for a 30-second idle window. There is no app zygote in the first implementation, and `prepare_ai` stays in the main process. The test abort hook and benchmark activity are debug-only and must not ship in the release APK. The release-APK supplement above records the phase-2 cold-start measurement without changing the prototype numbers.
 
 ## Consequences and honest limits
 
