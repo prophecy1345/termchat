@@ -3,12 +3,14 @@
 Shown inside termchat.app: Ctrl+P, n in the terminal, Settings → What's new in
 the desktop app.
 
-## Unreleased
+## 0.69.0
 
-- Android: after the first backup, the encrypted state is additionally bound
-  to the phone through Android Keystore, so a copied state file does not open
-  without that phone. Backups themselves stay portable and protected by their
-  password alone.
+- **Android: the saved state is bound to the phone.** After your first
+  backup, the encrypted state is additionally locked by a key in the
+  phone's hardware key store (Android Keystore), so a copy of the app's
+  files does not open without that phone. Backups stay portable and
+  protected by their password alone. If the phone ever loses that key, the
+  lock screen offers **Restore** from your backup.
 
 ## 0.68.0
 

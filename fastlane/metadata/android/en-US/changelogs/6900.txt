@@ -1,0 +1,1 @@
+Android: after your first backup, the saved state is also locked by a key in the phone's hardware key store (Android Keystore), so a copy of the app's files does not open without the phone. Backups stay portable. If the phone loses that key, the lock screen offers Restore from your backup.
