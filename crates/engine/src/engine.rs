@@ -2944,6 +2944,7 @@ impl Engine {
             | Body::GroupModerators { .. }
             | Body::GroupAdminKeys { .. }
             | Body::GroupProfile { .. }
+            | Body::GroupPack { .. }
                 if got.request =>
             {
                 return self.persist();
@@ -2956,7 +2957,8 @@ impl Engine {
             | Body::GroupAdmins { .. }
             | Body::GroupModerators { .. }
             | Body::GroupAdminKeys { .. }
-            | Body::GroupProfile { .. }) => {
+            | Body::GroupProfile { .. }
+            | Body::GroupPack { .. }) => {
                 self.group_from_contact(i, body);
                 return self.persist();
             }

@@ -203,7 +203,7 @@ pub const MODLOG_LIMIT: usize = 500;
 /// names rather than by ids or display names. `None` for the actor of a
 /// membership row means a catch-up gap: the final roster is verified, but
 /// the individual signer is not.
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
 pub enum ModLogEvent {
     Added {
         by: Option<Ed25519Key>,
@@ -286,6 +286,20 @@ pub enum ModLogEvent {
         member: Ed25519Key,
         list_no: u64,
     },
+    /// ADR-069: the main admin attached a pack; `seq` tells two attaches of
+    /// the same pack apart.
+    GroupPackSet {
+        by: Ed25519Key,
+        name: String,
+        version: u32,
+        short_hash: String,
+        seq: u64,
+    },
+    /// ADR-069: the main admin took the group's pack off.
+    GroupPackRemoved {
+        by: Ed25519Key,
+        seq: u64,
+    },
 }
 
 /// ADR-042, amendment 5: one member's mute register. `until` is the
@@ -312,7 +326,7 @@ pub struct ModTombstone {
 
 /// ADR-065: a moderation fact and the local time this device learned it.
 /// The vector order is the ordering; `at` is only for display.
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Debug, Serialize, Deserialize)]
 pub struct ModLogEntry {
     pub learned_at: u64,
     pub event: ModLogEvent,
@@ -506,7 +520,47 @@ pub struct Group {
     /// never rebroadcast unchanged profiles.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub profiles_sent: Vec<Ed25519Key>,
+    /// ADR-069: the group's emoji pack register, kept after a removal so an
+    /// older attach never comes back.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pack: Option<GroupPackWrite>,
+    /// ADR-069: the register before our oldest unsent pack write, for when a
+    /// roster taking the main admin's role from us is accepted first.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pack_undo: Option<Option<GroupPackWrite>>,
+    /// ADR-069: the highest `(seq, device)` heard from the queue, which the
+    /// log reads, not our optimistic register.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pack_heard: Option<(u64, Ed25519Key)>,
+    /// ADR-069: devices our one-to-one copy of the pack already went to.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub packs_sent: Vec<Ed25519Key>,
+    /// ADR-069: when we last changed the pack, for the local 60 second wait.
+    #[serde(skip)]
+    pub pack_changed_at: u64,
+    /// ADR-069: the group's pack first, then ours: what this group draws.
+    /// Empty while the group has no valid pack; `Data::packs_in_group`.
+    #[serde(skip)]
+    pub drawable: Vec<crate::emoji::Pack>,
 }
+
+/// ADR-069: the group's pack, the last write that won the `(seq, device)`
+/// ordering. `pack` is `None` after a removal, and also while the pack is not
+/// kept for want of room (`over_cap`).
+#[derive(Clone, Serialize, Deserialize)]
+pub struct GroupPackWrite {
+    pub seq: u64,
+    pub device: Ed25519Key,
+    pub pack: Option<crate::emoji::Pack>,
+    /// As for profiles: only a one-to-one copy is `false`, and it never
+    /// replaces a `true`.
+    pub broadcast: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub over_cap: bool,
+}
+
+/// ADR-069: all group packs together, canonical bytes.
+pub const MAX_GROUP_PACKS_BYTES: usize = 256 * 1024;
 
 /// ADR-067: a member's own name and icon in a group, the last write that
 /// won the `(seq, device)` ordering.
@@ -700,6 +754,7 @@ impl Group {
                         .chain(std::iter::once(m.ed25519))
                         .collect();
                     self.profiles_sent.retain(|d| !devices.contains(d));
+                    self.packs_sent.retain(|d| !devices.contains(d));
                     self.former.retain(|(k, _)| *k != m.ed25519);
                     self.former.push((m.ed25519, name));
                 }
@@ -722,6 +777,32 @@ impl Group {
     /// ADR-067: the profile write of member `who`, if one won so far.
     pub fn profile_of(&self, who: &Ed25519Key) -> Option<&ProfileWrite> {
         self.profiles.iter().find(|(k, _)| k == who).map(|(_, w)| w)
+    }
+
+    /// ADR-069: whether `write` would replace the pack register.
+    pub fn pack_wins(&self, write: &GroupPackWrite) -> bool {
+        if write.seq == 0 {
+            return false;
+        }
+        match &self.pack {
+            Some(old) => {
+                (write.broadcast || !old.broadcast)
+                    && (write.seq, write.device) > (old.seq, old.device)
+            }
+            None => true,
+        }
+    }
+
+    /// ADR-069: canonical bytes of the packs kept for groups other than `g`.
+    pub fn pack_bytes_except(groups: &[Group], g: usize) -> usize {
+        groups
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| *i != g)
+            .filter_map(|(_, x)| x.pack.as_ref()?.pack.as_ref())
+            .fold(0usize, |sum, p| {
+                sum.saturating_add(crate::emoji::canonical_size(p))
+            })
     }
 
     /// ADR-067: accepts a write in the `(seq, device)` ordering. A catch-up
@@ -1730,6 +1811,35 @@ impl Data {
     /// Rebuild `drawable_packs` after `emoji_packs` changed.
     pub fn refresh_packs(&mut self) {
         self.drawable_packs = crate::emoji::drawable(&self.emoji_packs);
+        for g in 0..self.groups.len() {
+            self.refresh_group_pack(g);
+        }
+    }
+
+    /// ADR-069: rebuild what group `g` draws: its own pack if it still
+    /// passes the check, in front of ours.
+    pub fn refresh_group_pack(&mut self, g: usize) {
+        let own = self.groups.get(g).and_then(|x| {
+            let pack = x.pack.as_ref()?.pack.as_ref()?;
+            crate::emoji::pack_valid(pack).then(|| pack.clone())
+        });
+        let Some(group) = self.groups.get_mut(g) else {
+            return;
+        };
+        group.drawable = match own {
+            Some(pack) => std::iter::once(pack)
+                .chain(self.drawable_packs.iter().cloned())
+                .collect(),
+            None => Vec::new(),
+        };
+    }
+
+    /// ADR-069: the packs group `g` draws with.
+    pub fn packs_in_group(&self, g: usize) -> &[crate::emoji::Pack] {
+        match self.groups.get(g) {
+            Some(group) if !group.drawable.is_empty() => &group.drawable,
+            _ => &self.drawable_packs,
+        }
     }
 
     fn migrate_ai(&mut self) {
@@ -1780,6 +1890,7 @@ impl Data {
             g.modlog.clear();
             g.modlog_dropped = 0;
             g.unreadable = 0;
+            g.pack_undo = None;
         }
         // ADR-030 amendment 1: facts about this device alone.
         self.synced_at.clear();
@@ -3187,7 +3298,7 @@ mod tests {
             member: [7; 32],
             roster: None,
         };
-        group.modlog_push(1, event);
+        group.modlog_push(1, event.clone());
         group.modlog_push(2, event);
         assert_eq!(group.modlog.len(), 1);
         for n in 0..MODLOG_LIMIT + 3 {

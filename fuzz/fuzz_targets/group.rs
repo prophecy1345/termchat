@@ -1,7 +1,7 @@
 #![no_main]
 
 use libfuzzer_sys::fuzz_target;
-use termchat_proto::{GroupCiphertext, GroupInner};
+use termchat_proto::{Body, GroupCiphertext, GroupInner};
 
 // ADR-027: the two parsers of a group message.
 fuzz_target!(|data: &[u8]| {
@@ -10,6 +10,10 @@ fuzz_target!(|data: &[u8]| {
         assert_eq!(c.encode(), data);
     }
     if let Ok(inner) = GroupInner::from_padded(data) {
-        assert_eq!(inner.to_padded().ok().as_deref(), Some(data));
+        match inner.body {
+            // A kind from a newer version (ADR-025): read, never sent.
+            Body::Unknown => assert!(inner.to_padded().is_err()),
+            _ => assert_eq!(inner.to_padded().ok().as_deref(), Some(data)),
+        }
     }
 });

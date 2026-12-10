@@ -48,6 +48,8 @@ pub struct EmojiChoice {
     pub pack: Option<String>,
     pub rows: Vec<String>,
     pub shadowed: bool,
+    /// ADR-069: the sprite is from the group's own pack.
+    pub group: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -445,10 +447,8 @@ pub fn drawable(packs: &[Pack]) -> Vec<Pack> {
 pub fn resolve(packs: &[Pack], pack: &str, name: &str) -> Option<Sprite> {
     packs
         .iter()
-        .find(|p| p.name == pack)?
-        .sprites
-        .iter()
-        .find(|sprite| sprite.name == name)
+        .filter(|p| p.name == pack)
+        .find_map(|p| p.sprites.iter().find(|sprite| sprite.name == name))
         .cloned()
 }
 
@@ -1200,6 +1200,15 @@ const BUILTIN: [&[&str]; 50] = [
 
 /// `packs` comes from [`drawable`].
 pub fn emoji_choices(packs: &[Pack]) -> Vec<EmojiChoice> {
+    choices(packs, None)
+}
+
+/// ADR-069: the picker of a group; `group` is its own pack, first in `packs`.
+pub fn emoji_choices_in_group(packs: &[Pack], group: &Pack) -> Vec<EmojiChoice> {
+    choices(packs, Some(group))
+}
+
+fn choices(packs: &[Pack], group: Option<&Pack>) -> Vec<EmojiChoice> {
     let mut out = BUILTIN_NAMES
         .iter()
         .filter_map(|name| {
@@ -1209,6 +1218,7 @@ pub fn emoji_choices(packs: &[Pack]) -> Vec<EmojiChoice> {
                 pack: None,
                 rows: sprite.rows,
                 shadowed: false,
+                group: false,
             })
         })
         .collect::<Vec<_>>();
@@ -1221,6 +1231,7 @@ pub fn emoji_choices(packs: &[Pack]) -> Vec<EmojiChoice> {
                 pack: Some(pack.name.clone()),
                 rows: sprite.rows.clone(),
                 shadowed,
+                group: at == 0 && group.is_some_and(|g| g == pack),
             });
         }
     }

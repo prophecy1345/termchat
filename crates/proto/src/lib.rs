@@ -803,6 +803,16 @@ pub enum Body {
         text: Option<String>,
         until: Option<u64>,
     },
+    /// ADR-069: the main admin attaches `pack`, the canonical file, to the
+    /// group, or detaches it with `None`. Inside Megolm it is the write
+    /// itself, and `device` must be the sender; one to one it is only the
+    /// catch-up copy of the winning write, byte for byte.
+    GroupPack {
+        group: GroupId,
+        seq: u64,
+        device: Ed25519Key,
+        pack: Option<Vec<u8>>,
+    },
     /// A kind this version does not know, from a newer client (ADR-025): its
     /// `seq` counts, nothing is shown. Never on the wire; keep it last, and
     /// put new kinds above it.
@@ -819,7 +829,7 @@ pub const MAX_GROUP_MEMBERS: usize = 32;
 pub const GROUP_ICON_COUNT: u8 = 15;
 
 /// Kinds of `Body` on the wire: every variant but `Unknown`.
-const KNOWN_KINDS: u32 = 55;
+const KNOWN_KINDS: u32 = 56;
 
 /// What `Understands` says this version reads: 1 = ADR-025, 2 = groups
 /// (ADR-027), 3 = devices (ADR-028), 4 = devices that prove themselves and
@@ -837,6 +847,13 @@ pub const STATUS_LEVEL: u16 = 15;
 /// ADR-068: a status text is one short line.
 pub const MAX_STATUS_CHARS: usize = 80;
 pub const MAX_STATUS_BYTES: usize = 320;
+
+/// ADR-069: the canonical file of a group's emoji pack. One group message
+/// is 16,384 bytes with its header; this is the round number below that.
+pub const MAX_GROUP_PACK_BYTES: usize = 16_000;
+
+/// The level from which a member takes a group's emoji pack (ADR-069).
+pub const GROUP_PACK_LEVEL: u16 = 16;
 
 /// The level from which a member takes group profile writes (ADR-067).
 pub const GROUP_PROFILE_LEVEL: u16 = 14;
@@ -1582,7 +1599,10 @@ fn check_body(body: &Body) -> Result<(), Error> {
             if matches!(**body, Body::Copy { .. })
                 || matches!(
                     **body,
-                    Body::ModDelete { .. } | Body::ModMute { .. } | Body::GroupProfile { .. }
+                    Body::ModDelete { .. }
+                        | Body::ModMute { .. }
+                        | Body::GroupProfile { .. }
+                        | Body::GroupPack { .. }
                 )
                 || direct_only(body) =>
         {
@@ -1617,6 +1637,11 @@ fn check_body(body: &Body) -> Result<(), Error> {
             }
             Ok(())
         }
+        Body::GroupPack { pack, .. } => match pack {
+            Some(p) if p.is_empty() => Err(Error::Malformed),
+            Some(p) if p.len() > MAX_GROUP_PACK_BYTES => Err(Error::TooLarge),
+            _ => Ok(()),
+        },
         Body::Status {
             seq,
             dnd,
@@ -1999,8 +2024,16 @@ mod tests {
             until: None,
         }))
         .unwrap();
-        assert_eq!(u32::from(raw[head.len()]), KNOWN_KINDS - 1);
         assert_eq!(raw[head.len()], 54);
+        let raw = postcard::to_allocvec(&with(Body::GroupPack {
+            group: [2; 16],
+            seq: 1,
+            device: [3; 32],
+            pack: None,
+        }))
+        .unwrap();
+        assert_eq!(u32::from(raw[head.len()]), KNOWN_KINDS - 1);
+        assert_eq!(raw[head.len()], 55);
     }
 
     fn status(dnd: bool, text: Option<String>, until: Option<u64>) -> Body {
@@ -2472,6 +2505,95 @@ mod tests {
                 Err(Error::Malformed)
             );
         }
+    }
+
+    fn group_pack(seq: u64, pack: Option<Vec<u8>>) -> Body {
+        Body::GroupPack {
+            group: [2; 16],
+            seq,
+            device: [3; 32],
+            pack,
+        }
+    }
+
+    #[test]
+    fn group_packs_round_trip_in_groups_and_one_to_one() {
+        for body in [
+            group_pack(1, Some(b"termchat-emoji-pack 1\n".to_vec())),
+            group_pack(u64::MAX, None),
+            group_pack(2, Some(vec![b'x'; MAX_GROUP_PACK_BYTES])),
+        ] {
+            let inner = with(body.clone());
+            assert_eq!(Inner::from_padded(&inner.to_padded().unwrap()), Ok(inner));
+            let group = GroupInner {
+                sender: [1; 32],
+                group: [2; 16],
+                body: body.clone(),
+            };
+            assert_eq!(
+                GroupInner::from_padded(&group.to_padded().unwrap()),
+                Ok(group)
+            );
+            let copy = with(Body::Copy {
+                contact: [2; 32],
+                body: Box::new(body.clone()),
+            });
+            assert_eq!(
+                Inner::from_padded(&pad(postcard::to_allocvec(&copy).unwrap())),
+                Err(Error::Malformed)
+            );
+            let note = with(Body::Note {
+                body: Box::new(body),
+            });
+            assert_eq!(
+                Inner::from_padded(&pad(postcard::to_allocvec(&note).unwrap())),
+                Err(Error::Malformed)
+            );
+        }
+    }
+
+    #[test]
+    fn a_full_group_pack_fits_one_message_and_one_more_byte_does_not() {
+        // The worst header: `seq` takes ten bytes.
+        let full = group_pack(u64::MAX, Some(vec![b'x'; MAX_GROUP_PACK_BYTES]));
+        let group = GroupInner {
+            sender: [1; 32],
+            group: [2; 16],
+            body: full.clone(),
+        };
+        assert_eq!(group.to_padded().unwrap().len(), SMALL_BUCKET);
+        assert_eq!(with(full).to_padded().unwrap().len(), SMALL_BUCKET);
+        let over = group_pack(u64::MAX, Some(vec![b'x'; MAX_GROUP_PACK_BYTES + 1]));
+        let group = GroupInner {
+            sender: [1; 32],
+            group: [2; 16],
+            body: over.clone(),
+        };
+        assert_eq!(group.to_padded(), Err(Error::TooLarge));
+        assert_eq!(with(over.clone()).to_padded(), Err(Error::TooLarge));
+        // The wire decoder refuses it too, whatever the sender did.
+        let raw = postcard::to_allocvec(&with(over)).unwrap();
+        assert!(matches!(
+            Inner::from_padded(&pad(raw)),
+            Err(Error::TooLarge | Error::Malformed)
+        ));
+    }
+
+    #[test]
+    fn malformed_group_packs_are_rejected_by_the_wire_decoder() {
+        let empty = with(group_pack(1, Some(Vec::new())));
+        assert_eq!(empty.to_padded(), Err(Error::Malformed));
+        let raw = postcard::to_allocvec(&empty).unwrap();
+        assert_eq!(Inner::from_padded(&pad(raw)), Err(Error::Malformed));
+        let good = with(group_pack(1, Some(b"abc".to_vec())));
+        let raw = postcard::to_allocvec(&good).unwrap();
+        let mut trailed = raw.clone();
+        trailed.extend(b"x");
+        assert_eq!(Inner::from_padded(&pad(trailed)), Err(Error::Malformed));
+        assert!(matches!(
+            Inner::from_padded(&pad(raw[..raw.len() - 1].to_vec())),
+            Err(Error::Malformed)
+        ));
     }
 
     #[test]

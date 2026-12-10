@@ -2,6 +2,9 @@ use super::*;
 
 pub type PackInstall = (crate::emoji::PackInfo, bool);
 
+/// ADR-069: the least time between two pack changes made here, seconds.
+const GROUP_PACK_WAIT: u64 = 60;
+
 impl Engine {
     fn pack_at(&self, hash: &[u8; 64]) -> Result<usize, String> {
         self.data
@@ -136,6 +139,342 @@ impl Engine {
                 "the author is not your contact: a pack can be asked for only in a direct chat"
                     .into()
             })
+    }
+
+    /// ADR-069: the packs group `g` draws with: its own first, then ours.
+    pub fn group_packs(&self, g: usize) -> &[crate::emoji::Pack] {
+        self.data.packs_in_group(g)
+    }
+
+    /// ADR-069: the group's pack, when one is attached and kept here.
+    pub fn group_pack(&self, g: usize) -> Option<crate::emoji::PackInfo> {
+        let pack = self.data.groups.get(g)?.pack.as_ref()?.pack.as_ref()?;
+        Some(crate::emoji::pack_info(pack))
+    }
+
+    /// ADR-069: a pack was attached but is not kept for want of room.
+    pub fn group_pack_not_kept(&self, g: usize) -> bool {
+        self.data
+            .groups
+            .get(g)
+            .and_then(|x| x.pack.as_ref())
+            .is_some_and(|w| w.over_cap)
+    }
+
+    /// ADR-069, rule 18: only the main admin sees the menu item, and only
+    /// with something to attach or detach.
+    pub fn group_pack_menu(&self, g: usize) -> bool {
+        self.can_pin_group(g)
+            && (self.group_pack(g).is_some()
+                || self.data.emoji_packs.iter().any(crate::emoji::pack_valid))
+    }
+
+    pub fn emoji_sprite_in_group(&self, g: usize, reference: &str) -> Option<crate::emoji::Sprite> {
+        crate::emoji::resolve_reference(self.group_packs(g), reference)
+    }
+
+    pub fn emoji_choices_in_group(&self, g: usize) -> Vec<crate::emoji::EmojiChoice> {
+        match self.data.groups.get(g).map(|x| x.drawable.as_slice()) {
+            Some([own, ..]) => crate::emoji::emoji_choices_in_group(self.group_packs(g), own),
+            _ => self.emoji_choices(),
+        }
+    }
+
+    pub fn parse_markdown_in_group(
+        &self,
+        g: usize,
+        text: &str,
+    ) -> Option<Vec<crate::markdown::Block>> {
+        crate::markdown::parse_with_packs(text, self.group_packs(g))
+    }
+
+    /// ADR-069, section 3: the file is read by the one checker, and must be
+    /// the canonical form its own pack rebuilds to.
+    fn parse_group_pack(bytes: &[u8]) -> Result<crate::emoji::Pack, String> {
+        if bytes.len() > proto::MAX_GROUP_PACK_BYTES {
+            return Err("too large".into());
+        }
+        let pack = crate::emoji::check_pack(bytes).map_err(|e| e.to_string())?;
+        match crate::emoji::canonical(&pack) == bytes {
+            true => Ok(pack),
+            false => Err("not in the canonical form".into()),
+        }
+    }
+
+    /// ADR-069, section 1: the main admin attaches pack `hash`, one of ours,
+    /// to group `g`. Returns how many members are known to be on an older
+    /// app, and how many are not known.
+    pub fn attach_group_pack(
+        &mut self,
+        g: usize,
+        hash: &[u8; 64],
+    ) -> Result<(usize, usize), String> {
+        if !self.can_pin_group(g) {
+            return Err("only the group's main admin does this".into());
+        }
+        let pack = self.checked_pack(hash)?.clone();
+        let bytes = crate::emoji::canonical(&pack);
+        if bytes.len() > proto::MAX_GROUP_PACK_BYTES {
+            return Err(format!(
+                "this pack is {} bytes; a group pack is at most {}",
+                bytes.len(),
+                proto::MAX_GROUP_PACK_BYTES
+            ));
+        }
+        let group = &self.data.groups[g];
+        if group
+            .pack
+            .as_ref()
+            .and_then(|w| w.pack.as_ref())
+            .is_some_and(|old| crate::emoji::pack_hash(old) == *hash)
+        {
+            return Err("this pack is already attached".into());
+        }
+        self.queue_group_pack(g, Some((pack, bytes)))?;
+        Ok(self.older_members(g))
+    }
+
+    /// ADR-069: the main admin takes the group's pack off.
+    pub fn detach_group_pack(&mut self, g: usize) -> Result<(), String> {
+        if !self.can_pin_group(g) {
+            return Err("only the group's main admin does this".into());
+        }
+        if self.group_pack(g).is_none() {
+            return Err("the group has no pack".into());
+        }
+        self.queue_group_pack(g, None)
+    }
+
+    /// Members who are contacts and report a level below the pack's, and
+    /// members whose level we do not know (ADR-069, section 9).
+    fn older_members(&self, g: usize) -> (usize, usize) {
+        let me = self.identity_key();
+        let (mut older, mut unknown) = (0, 0);
+        for m in self.data.groups[g]
+            .members()
+            .iter()
+            .filter(|m| m.ed25519 != me)
+        {
+            match self
+                .index(&m.ed25519)
+                .map(|i| self.data.contacts[i].understands)
+            {
+                Some(level) if level >= proto::GROUP_PACK_LEVEL => {}
+                Some(level) if level > 0 => older += 1,
+                _ => unknown += 1,
+            }
+        }
+        (older, unknown)
+    }
+
+    /// The write is applied here when queued and goes to the group; the undo
+    /// is the register before the oldest write still waiting, so a roster
+    /// taking the role from us can put it back (ADR-069, section 4).
+    fn queue_group_pack(
+        &mut self,
+        g: usize,
+        attach: Option<(crate::emoji::Pack, Vec<u8>)>,
+    ) -> Result<(), String> {
+        let at = now();
+        let group = &self.data.groups[g];
+        if at < group.pack_changed_at.saturating_add(GROUP_PACK_WAIT) {
+            return Err("wait a minute before changing the group pack again".into());
+        }
+        if let Some((pack, _)) = &attach {
+            let room = data::MAX_GROUP_PACKS_BYTES
+                .saturating_sub(data::Group::pack_bytes_except(&self.data.groups, g));
+            if crate::emoji::canonical_size(pack) > room {
+                return Err("your group packs are limited to 256 KiB together".into());
+            }
+        }
+        let best = group.pack.as_ref().map_or(0, |w| w.seq);
+        let seq = best
+            .checked_add(1)
+            .ok_or("the group pack ordering is exhausted")?
+            .max(at);
+        let device = self.me();
+        let write = data::GroupPackWrite {
+            seq,
+            device,
+            pack: attach.as_ref().map(|(p, _)| p.clone()),
+            broadcast: true,
+            over_cap: false,
+        };
+        let body = Body::GroupPack {
+            group: group.id,
+            seq,
+            device,
+            pack: attach.map(|(_, bytes)| bytes),
+        };
+        let group = &mut self.data.groups[g];
+        if !group
+            .outbox
+            .iter()
+            .any(|b| matches!(b, Body::GroupPack { .. }))
+        {
+            group.pack_undo = Some(group.pack.clone());
+        }
+        group.pack = Some(write);
+        group.pack_changed_at = at;
+        group.outbox.push(body);
+        self.data.refresh_group_pack(g);
+        self.persist();
+        self.flush_group(g);
+        Ok(())
+    }
+
+    /// ADR-069, section 5: copy the group's pack into our own list. Nothing
+    /// is added by itself; a second press changes nothing (the hash).
+    pub fn add_group_pack_to_mine(&mut self, g: usize) -> Result<PackInstall, String> {
+        let pack = self
+            .data
+            .groups
+            .get(g)
+            .and_then(|x| x.pack.as_ref()?.pack.as_ref())
+            .ok_or("the group has no pack here")?;
+        if !crate::emoji::pack_valid(pack) {
+            return Err("this emoji pack is invalid".into());
+        }
+        let bytes = crate::emoji::canonical(pack);
+        self.install_emoji_pack(&bytes)
+    }
+
+    /// ADR-069: a write for group `g`, read inside Megolm (`broadcast`) or as
+    /// the main admin's one-to-one catch-up copy. Nothing from it reaches the
+    /// feed; a pack that fails the check says so in one status line.
+    pub(crate) fn take_group_pack(
+        &mut self,
+        g: usize,
+        sender: Ed25519Key,
+        write: (u64, Ed25519Key, Option<Vec<u8>>),
+        broadcast: bool,
+    ) {
+        let (seq, device, bytes) = write;
+        let group = &self.data.groups[g];
+        if seq == 0
+            || group.left
+            || group.main_admin() != Some(sender)
+            || seq.saturating_sub(now()) > crate::engine::PIN_CLOCK_AHEAD
+        {
+            return;
+        }
+        let pack = match bytes.as_deref().map(Self::parse_group_pack).transpose() {
+            Ok(pack) => pack,
+            Err(_) => {
+                self.happened.push(Happened::Notice(
+                    "a group emoji pack was not accepted".into(),
+                ));
+                return;
+            }
+        };
+        if broadcast {
+            self.modlog_heard_pack(g, sender, seq, device, pack.as_ref());
+        }
+        let mut write = data::GroupPackWrite {
+            seq,
+            device,
+            pack,
+            broadcast,
+            over_cap: false,
+        };
+        if !self.data.groups[g].pack_wins(&write) {
+            return;
+        }
+        if let Some(pack) = &write.pack {
+            let room = data::MAX_GROUP_PACKS_BYTES
+                .saturating_sub(data::Group::pack_bytes_except(&self.data.groups, g));
+            if crate::emoji::canonical_size(pack) > room {
+                write.pack = None;
+                write.over_cap = true;
+                self.happened.push(Happened::Notice(
+                    "a group emoji pack is not shown: too many group packs".into(),
+                ));
+            }
+        }
+        self.data.groups[g].pack = Some(write);
+        self.data.refresh_group_pack(g);
+        self.persist();
+    }
+
+    /// ADR-069, section 7: a verified write is logged once it is the highest
+    /// heard from the queue. Catch-up copies are not history.
+    pub(crate) fn modlog_heard_pack(
+        &mut self,
+        g: usize,
+        by: Ed25519Key,
+        seq: u64,
+        device: Ed25519Key,
+        pack: Option<&crate::emoji::Pack>,
+    ) {
+        let group = &mut self.data.groups[g];
+        if group.pack_heard.is_some_and(|heard| heard >= (seq, device)) {
+            return;
+        }
+        group.pack_heard = Some((seq, device));
+        let event = match pack {
+            Some(p) => {
+                let info = crate::emoji::pack_info(p);
+                data::ModLogEvent::GroupPackSet {
+                    by,
+                    name: info.name,
+                    version: info.version,
+                    short_hash: info.short_hash,
+                    seq,
+                }
+            }
+            None => data::ModLogEvent::GroupPackRemoved { by, seq },
+        };
+        group.modlog_push(now(), event);
+    }
+
+    /// Our own write, back from the queue: it counts for the log once.
+    pub(crate) fn own_pack_echo(&mut self, g: usize, write: (u64, Ed25519Key, Option<Vec<u8>>)) {
+        let (seq, device, bytes) = write;
+        let me = self.identity_key();
+        let group = &self.data.groups[g];
+        if seq == 0
+            || group.main_admin() != Some(me)
+            || seq.saturating_sub(now()) > crate::engine::PIN_CLOCK_AHEAD
+        {
+            return;
+        }
+        let Ok(pack) = bytes.as_deref().map(Self::parse_group_pack).transpose() else {
+            return;
+        };
+        self.modlog_heard_pack(g, me, seq, device, pack.as_ref());
+    }
+
+    /// ADR-069, section 10: the pack goes with the group.
+    pub(crate) fn erase_group_pack(&mut self, g: usize) {
+        let group = &mut self.data.groups[g];
+        group.pack = None;
+        group.pack_undo = None;
+        group.pack_heard = None;
+        group.packs_sent.clear();
+        group
+            .outbox
+            .retain(|b| !matches!(b, Body::GroupPack { .. }));
+        self.data.refresh_group_pack(g);
+    }
+
+    /// ADR-069, section 4: a roster we accepted took the main admin's role
+    /// from us, so pack writes of ours still unsent go nowhere.
+    pub(crate) fn drop_pack_if_not_main(&mut self, g: usize) {
+        let own = self.identity_key();
+        let group = &mut self.data.groups[g];
+        if group.main_admin() == Some(own) {
+            return;
+        }
+        let before = group.outbox.len();
+        group
+            .outbox
+            .retain(|b| !matches!(b, Body::GroupPack { .. }));
+        if group.outbox.len() != before
+            && let Some(undo) = group.pack_undo.take()
+        {
+            group.pack = undo;
+            self.data.refresh_group_pack(g);
+        }
     }
 
     pub fn emoji_sprite(&self, reference: &str) -> Option<crate::emoji::Sprite> {

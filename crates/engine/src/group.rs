@@ -916,6 +916,7 @@ impl Engine {
     /// from us, so pins of ours still unsent go nowhere. Drop them; the
     /// register goes back only if it still is the newest of them.
     pub(crate) fn drop_pins_if_not_main(&mut self, g: usize) {
+        self.drop_pack_if_not_main(g);
         let own = self.identity_key();
         let group = &mut self.data.groups[g];
         if group.main_admin() == Some(own) {
@@ -1962,6 +1963,14 @@ impl Engine {
         {
             self.data.groups[g].pin_undo = None;
         }
+        if self.data.groups[g].pack_undo.is_some()
+            && !self.data.groups[g]
+                .outbox
+                .iter()
+                .any(|b| matches!(b, Body::GroupPack { .. }))
+        {
+            self.data.groups[g].pack_undo = None;
+        }
         self.persist();
     }
 
@@ -2045,12 +2054,18 @@ impl Engine {
                 // of our current winning write, byte-for-byte. `profiles_sent`
                 // survives rotations, so unchanged profiles never rebroadcast.
                 let copy = self.profile_copy_for(g, &m.ed25519);
+                // ADR-069, section 6: the main admin's copy of the pack, once.
+                let pack = self.pack_copy_for(g, &m.ed25519);
                 match owner.filter(|_| contact.is_none()) {
                     Some(owner) => {
                         self.transmit_device(&owner, m.ed25519, body);
                         if let Some(copy) = copy {
                             self.transmit_device(&owner, m.ed25519, copy);
                             self.data.groups[g].profiles_sent.push(m.ed25519);
+                        }
+                        if let Some(pack) = pack {
+                            self.transmit_device(&owner, m.ed25519, pack);
+                            self.data.groups[g].packs_sent.push(m.ed25519);
                         }
                         self.data.groups[g].shared.push(m.ed25519);
                     }
@@ -2060,6 +2075,11 @@ impl Engine {
                                 && self.transmit(&m.ed25519, copy).is_ok()
                             {
                                 self.data.groups[g].profiles_sent.push(m.ed25519);
+                            }
+                            if let Some(pack) = pack
+                                && self.transmit(&m.ed25519, pack).is_ok()
+                            {
+                                self.data.groups[g].packs_sent.push(m.ed25519);
                             }
                             self.data.groups[g].shared.push(m.ed25519);
                         }
@@ -2090,6 +2110,31 @@ impl Engine {
             device: w.device,
             nickname: w.nickname.clone(),
             icon: w.icon,
+        })
+    }
+
+    /// ADR-069, section 6: the main admin's current pack as a catch-up copy
+    /// for device `who`, when it holds one and no copy went there yet. A
+    /// contact known to be below the pack's level gets none.
+    fn pack_copy_for(&self, g: usize, who: &Ed25519Key) -> Option<Body> {
+        let group = &self.data.groups[g];
+        if group.packs_sent.contains(who) || group.main_admin() != Some(self.identity_key()) {
+            return None;
+        }
+        let write = group.pack.as_ref()?;
+        let pack = write.pack.as_ref()?;
+        let known = self.index(who).or_else(|| self.owner_of_device(who));
+        if known.is_some_and(|i| {
+            let level = self.data.contacts[i].understands;
+            level != 0 && level < proto::GROUP_PACK_LEVEL
+        }) {
+            return None;
+        }
+        Some(Body::GroupPack {
+            group: group.id,
+            seq: write.seq,
+            device: write.device,
+            pack: Some(crate::emoji::canonical(pack)),
         })
     }
 
@@ -2349,7 +2394,14 @@ impl Engine {
                     self.persist();
                     // ADR-067, section 5: the catch-up copy rides the same
                     // one-to-one channel, right after the first key share.
-                    if let Some(copy) = self.profile_copy_for(g, &m.ed25519) {
+                    let copies = [
+                        (self.profile_copy_for(g, &m.ed25519), false),
+                        (self.pack_copy_for(g, &m.ed25519), true),
+                    ];
+                    for (copy, is_pack) in copies {
+                        let Some(copy) = copy else {
+                            continue;
+                        };
                         let sealed = {
                             let mut core = self.core();
                             core.encrypt(&m.ed25519, copy).ok()
@@ -2368,7 +2420,11 @@ impl Engine {
                                     envelope: copy,
                                 },
                             ) {
-                                self.data.groups[g].profiles_sent.push(m.ed25519);
+                                let sent = &mut self.data.groups[g];
+                                match is_pack {
+                                    true => sent.packs_sent.push(m.ed25519),
+                                    false => sent.profiles_sent.push(m.ed25519),
+                                }
                                 self.persist();
                             }
                         }
@@ -2695,6 +2751,14 @@ impl Engine {
                 Body::GroupRoster { ref roster } => self.roster_echo(g, roster),
                 Body::Pin { target, author, at } => {
                     self.own_pin_echo(g, device, target, author, at)
+                }
+                Body::GroupPack {
+                    group,
+                    seq,
+                    device: writer,
+                    pack,
+                } if group == self.data.groups[g].id && writer == device => {
+                    self.own_pack_echo(g, (seq, writer, pack))
                 }
                 _ => {}
             }
@@ -3095,6 +3159,16 @@ impl Engine {
                         },
                     );
                 }
+            }
+            // ADR-069: the main admin of the list we accepted, and no one
+            // else; both bindings are checked, not trusted. No history row.
+            Body::GroupPack {
+                group,
+                seq,
+                device: writer,
+                pack,
+            } if group == self.data.groups[g].id && writer == device => {
+                self.take_group_pack(g, sender, (seq, writer, pack), true);
             }
             Body::GroupLeave { group } if group == self.data.groups[g].id => {
                 self.modlog_left(g, sender);
@@ -4619,7 +4693,7 @@ impl Engine {
             .map(|row| {
                 let name = |key: &Ed25519Key| self.modlog_name(g, key);
                 let unknown = || "attribution not verified".to_string();
-                let (actor, action, subject, uncertain) = match row.event {
+                let (actor, action, subject, uncertain) = match row.event.clone() {
                     ModLogEvent::Added { by, member, .. } => (
                         by.map_or_else(unknown, |k| name(&k)),
                         "added".to_string(),
@@ -4682,6 +4756,24 @@ impl Engine {
                             None => "unpinned a message".to_string(),
                         },
                         target.map(|(_, key)| name(&key)),
+                        false,
+                    ),
+                    ModLogEvent::GroupPackSet {
+                        by,
+                        name: pack,
+                        version,
+                        short_hash,
+                        ..
+                    } => (
+                        name(&by),
+                        "attached the group emoji pack".to_string(),
+                        Some(format!("{pack} v{version} ({short_hash})")),
+                        false,
+                    ),
+                    ModLogEvent::GroupPackRemoved { by, .. } => (
+                        name(&by),
+                        "removed the group emoji pack".to_string(),
+                        None,
                         false,
                     ),
                     ModLogEvent::ModeratorMade { by, member, .. } => (
@@ -4903,6 +4995,7 @@ impl Engine {
             self.step_down(g)?;
         }
         self.data.groups[g].left = true;
+        self.erase_group_pack(g);
         self.data.groups[g].modlog.clear();
         self.data.groups[g].modlog_dropped = 0;
         self.send_group_body(g, Body::GroupLeave { group: gid });
@@ -4916,6 +5009,7 @@ impl Engine {
         self.stop_group_writes(g, true);
         let group = &mut self.data.groups[g];
         group.left = true;
+        self.erase_group_pack(g);
         self.core().group_forget(&self.data.groups[g].id);
     }
 
@@ -5296,7 +5390,8 @@ impl Engine {
             | Body::GroupMove { .. }
             | Body::GroupLeave { .. }
             | Body::GroupAdminKeys { .. }
-            | Body::GroupProfile { .. }) => self.group_from(from, None, body),
+            | Body::GroupProfile { .. }
+            | Body::GroupPack { .. }) => self.group_from(from, None, body),
             _ => {}
         }
     }
@@ -5540,6 +5635,27 @@ impl Engine {
                 );
                 self.group_system(g, "the admin removed you from the group".to_string());
                 self.lose_group_access(g);
+            }
+            // ADR-069, section 6: the main admin's copy of the group's pack,
+            // next to the first key share; never over a broadcast write.
+            Body::GroupPack {
+                group,
+                seq,
+                device,
+                pack,
+            } => {
+                let Some(g) = self
+                    .data
+                    .groups
+                    .iter()
+                    .position(|x| x.id == group && !x.left)
+                else {
+                    return;
+                };
+                let Some(member) = self.data.groups[g].owner(&from) else {
+                    return;
+                };
+                self.take_group_pack(g, member, (seq, device, pack), false);
             }
             // ADR-067, section 5: a catch-up copy next to the first key
             // share. It can create or replace the register only while no
@@ -6097,6 +6213,347 @@ mod tests {
                 .and_then(|w| w.nickname.as_deref()),
             Some("forged")
         );
+    }
+
+    fn pack_bytes(name: &str, version: u32, sprite: &str) -> Vec<u8> {
+        let raw = format!(
+            "termchat-emoji-pack 1\nname: {name}\nauthor: lin\nversion: {version}\n\n[{sprite}]\n1.\n.1\n"
+        );
+        crate::emoji::canonical(&crate::emoji::check_pack(raw.as_bytes()).unwrap())
+    }
+
+    /// An engine in a group whose main admin is member 9; we and member 2
+    /// are plain members.
+    fn pack_engine(name: &str) -> (Box<Engine>, std::path::PathBuf) {
+        let (mut e, dir) = offline_engine(name);
+        let me = e.identity_key();
+        let mut group = Group {
+            id: [7; 16],
+            ..Group::default()
+        };
+        let mut r = roster(1, 9, &[2, 9]);
+        r.members.push(RosterMember {
+            ed25519: me,
+            curve25519: me,
+            nickname: "me".into(),
+            reader: [5; 16],
+        });
+        group.set_roster(r, &me);
+        e.data.groups.push(group);
+        (e, dir)
+    }
+
+    fn pack_body(seq: u64, device: u8, pack: Option<Vec<u8>>) -> Body {
+        Body::GroupPack {
+            group: [7; 16],
+            seq,
+            device: [device; 32],
+            pack,
+        }
+    }
+
+    fn runtime() -> tokio::runtime::Runtime {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+    }
+
+    fn kept(e: &Engine) -> Option<String> {
+        e.group_pack(0)
+            .map(|p| format!("{} v{}", p.name, p.version))
+    }
+
+    /// ADR-069 tests: only the main admin of the accepted list writes, the
+    /// bindings are checked, a bad or non-canonical pack changes nothing.
+    #[test]
+    fn only_the_main_admin_attaches_and_a_bad_pack_changes_nothing() {
+        let rt = runtime();
+        let _guard = rt.enter();
+        let (mut e, _dir) = pack_engine("pack-admin");
+        let good = pack_bytes("garden", 1, "berry");
+        // A member and a helper are not the main admin.
+        e.group_body(0, [2; 32], pack_body(5, 2, Some(good.clone())));
+        assert!(kept(&e).is_none());
+        // A device that is not the Megolm sender, and another group.
+        e.group_body(0, [9; 32], pack_body(5, 8, Some(good.clone())));
+        e.group_body(
+            0,
+            [9; 32],
+            Body::GroupPack {
+                group: [8; 16],
+                seq: 5,
+                device: [9; 32],
+                pack: Some(good.clone()),
+            },
+        );
+        assert!(kept(&e).is_none());
+        e.group_body(0, [9; 32], pack_body(5, 9, Some(good.clone())));
+        assert_eq!(kept(&e).as_deref(), Some("garden v1"));
+        assert!(e.data.emoji_packs.is_empty(), "never one of our own");
+        // Broken grid, extra character, not canonical, too many sprites.
+        let mut wrong = good.clone();
+        wrong.extend(b"junk\n");
+        let crlf = String::from_utf8(good.clone())
+            .unwrap()
+            .replace('\n', "\r\n");
+        let unsorted =
+            b"termchat-emoji-pack 1\nname: garden\nauthor: lin\nversion: 9\n\n[b]\n1\n\n[a]\n1\n";
+        for bad in [
+            wrong,
+            crlf.into_bytes(),
+            unsorted.to_vec(),
+            b"termchat-emoji-pack 1\nname: garden\nauthor: lin\nversion: 9\n\n[b]\n1.\n1\n"
+                .to_vec(),
+            vec![b'x'; proto::MAX_GROUP_PACK_BYTES + 1],
+        ] {
+            e.group_body(0, [9; 32], pack_body(50, 9, Some(bad)));
+            assert_eq!(kept(&e).as_deref(), Some("garden v1"));
+        }
+        assert_eq!(
+            e.data.groups[0].pack.as_ref().unwrap().seq,
+            5,
+            "no seq taken"
+        );
+    }
+
+    /// ADR-069, section 4: `(seq, device)` order, repeats, the 24 hour bound
+    /// and a removal that stays.
+    #[test]
+    fn pack_writes_follow_seq_and_device_and_a_removal_stays() {
+        let rt = runtime();
+        let _guard = rt.enter();
+        let (mut e, _dir) = pack_engine("pack-order");
+        let v = |n| pack_bytes("garden", n, "berry");
+        e.group_body(0, [9; 32], pack_body(5, 9, Some(v(2))));
+        assert_eq!(kept(&e).as_deref(), Some("garden v2"));
+        // Older seq and an exact repeat do nothing.
+        e.group_body(0, [9; 32], pack_body(4, 9, Some(v(1))));
+        e.group_body(0, [9; 32], pack_body(5, 9, Some(v(3))));
+        assert_eq!(kept(&e).as_deref(), Some("garden v2"));
+        // Greater seq wins; equal seq goes by the device key.
+        e.group_body(0, [9; 32], pack_body(6, 9, Some(v(3))));
+        assert_eq!(kept(&e).as_deref(), Some("garden v3"));
+        // A far-ahead seq is dropped.
+        let far = now() + crate::engine::PIN_CLOCK_AHEAD + 60;
+        e.group_body(0, [9; 32], pack_body(far, 9, Some(v(4))));
+        assert_eq!(kept(&e).as_deref(), Some("garden v3"));
+        // A removal is a write and is kept, so the old attach stays dead.
+        e.group_body(0, [9; 32], pack_body(7, 9, None));
+        assert!(kept(&e).is_none());
+        e.group_body(0, [9; 32], pack_body(6, 9, Some(v(3))));
+        assert!(kept(&e).is_none());
+        assert_eq!(e.data.groups[0].pack.as_ref().unwrap().seq, 7);
+        // Every verified write is a row; the repeat and old ones are not.
+        let rows = e.group_modlog(0);
+        let packs = rows
+            .iter()
+            .filter(|r| r.action.contains("group emoji pack"))
+            .count();
+        assert_eq!(packs, 3, "v2, v3, removal and nothing else: {rows:?}");
+    }
+
+    /// ADR-069: a catch-up copy (one to one) never replaces a broadcast
+    /// write, from the main admin it may create or replace the register, and
+    /// from anyone else it is dropped; it writes no log row.
+    #[test]
+    fn a_catchup_copy_never_replaces_a_broadcast_write() {
+        let rt = runtime();
+        let _guard = rt.enter();
+        let (mut e, _dir) = pack_engine("pack-copy");
+        let copy = |from: u8, seq, v| {
+            (
+                from,
+                pack_body(seq, 9, Some(pack_bytes("garden", v, "berry"))),
+            )
+        };
+        let (_, c) = copy(9, 5, 1);
+        e.group_from([2; 32], None, c.clone());
+        assert!(kept(&e).is_none(), "a member's copy is dropped");
+        e.group_from([9; 32], None, c);
+        assert_eq!(kept(&e).as_deref(), Some("garden v1"));
+        assert!(!e.data.groups[0].pack.as_ref().unwrap().broadcast);
+        assert!(
+            e.group_modlog(0)
+                .iter()
+                .all(|r| !r.action.contains("emoji"))
+        );
+        // A newer copy may replace a copy; a broadcast write then stands.
+        let (_, c) = copy(9, 6, 2);
+        e.group_from([9; 32], None, c);
+        assert_eq!(kept(&e).as_deref(), Some("garden v2"));
+        e.group_body(
+            0,
+            [9; 32],
+            pack_body(7, 9, Some(pack_bytes("garden", 3, "berry"))),
+        );
+        let (_, c) = copy(9, 8, 4);
+        e.group_from([9; 32], None, c);
+        assert_eq!(kept(&e).as_deref(), Some("garden v3"));
+    }
+
+    /// ADR-069, section 5: the group's pack draws first and falls through to
+    /// ours for sprites it lacks; the room limit keeps the register only.
+    #[test]
+    fn the_group_pack_wins_by_name_and_falls_through_and_the_room_is_bounded() {
+        let rt = runtime();
+        let _guard = rt.enter();
+        let (mut e, _dir) = pack_engine("pack-names");
+        let theirs = "termchat-emoji-pack 1\nname: garden\nauthor: me\nversion: 1\n\n[berry]\n2\n\n[leaf]\n3\n";
+        e.install_emoji_pack(theirs.as_bytes()).unwrap();
+        e.group_body(
+            0,
+            [9; 32],
+            pack_body(5, 9, Some(pack_bytes("garden", 1, "berry"))),
+        );
+        let rows = |s: Option<crate::emoji::Sprite>| s.map(|s| s.rows);
+        assert_eq!(
+            rows(e.emoji_sprite_in_group(0, ":garden/berry:")),
+            Some(vec!["1.".to_string(), ".1".to_string()]),
+            "the group's drawing wins"
+        );
+        assert_eq!(
+            rows(e.emoji_sprite_in_group(0, ":garden/leaf:")),
+            Some(vec!["3".to_string()]),
+            "a sprite the group lacks comes from our pack"
+        );
+        assert_eq!(
+            rows(e.emoji_sprite(":garden/berry:")),
+            Some(vec!["2".to_string()])
+        );
+        let choices = e.emoji_choices_in_group(0);
+        assert!(
+            choices
+                .iter()
+                .any(|c| c.group && c.reference == ":garden/berry:")
+        );
+        assert!(
+            choices
+                .iter()
+                .any(|c| !c.group && c.shadowed && c.reference == ":garden/berry:")
+        );
+        // Room: other groups already hold the whole allowance.
+        let filler = crate::data::GroupPackWrite {
+            seq: 1,
+            device: [9; 32],
+            pack: Some(crate::emoji::Pack {
+                name: "big".into(),
+                author: "x".into(),
+                version: 1,
+                sprites: vec![
+                    crate::emoji::Sprite {
+                        name: "a".into(),
+                        rows: vec!["1".repeat(16); 16],
+                    };
+                    100
+                ],
+            }),
+            broadcast: true,
+            over_cap: false,
+        };
+        for n in 0..10 {
+            let mut other = Group {
+                id: [20 + n; 16],
+                ..Group::default()
+            };
+            other.pack = Some(filler.clone());
+            e.data.groups.push(other);
+        }
+        e.data.groups[0].pack = None;
+        e.data.refresh_group_pack(0);
+        e.group_body(
+            0,
+            [9; 32],
+            pack_body(9, 9, Some(pack_bytes("garden", 2, "berry"))),
+        );
+        let w = e.data.groups[0].pack.as_ref().unwrap();
+        assert!(w.over_cap && w.pack.is_none() && w.seq == 9);
+        assert!(e.group_pack_not_kept(0));
+        assert_eq!(
+            rows(e.emoji_sprite_in_group(0, ":garden/berry:")),
+            Some(vec!["2".to_string()])
+        );
+    }
+
+    /// ADR-069, section 10: leaving erases the pack; an old file opens.
+    #[test]
+    fn leaving_erases_the_pack_and_an_old_group_opens() {
+        let rt = runtime();
+        let _guard = rt.enter();
+        let (mut e, _dir) = pack_engine("pack-leave");
+        e.group_body(
+            0,
+            [9; 32],
+            pack_body(5, 9, Some(pack_bytes("garden", 1, "berry"))),
+        );
+        assert!(kept(&e).is_some());
+        e.lose_group_access(0);
+        assert!(kept(&e).is_none() && e.data.groups[0].pack.is_none());
+        assert!(e.emoji_sprite_in_group(0, ":garden/berry:").is_none());
+        let old: Group =
+            serde_json::from_str(r#"{"id":[1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1]}"#).unwrap();
+        assert!(old.pack.is_none() && old.packs_sent.is_empty() && old.drawable.is_empty());
+        let json = serde_json::to_string(&old).unwrap();
+        assert!(
+            !json.contains("pack"),
+            "a group without a pack is written as before"
+        );
+    }
+
+    /// ADR-069, section 4 and 11: our attach is applied when queued, waits
+    /// in the outbox, is refused twice within a minute, and a roster that
+    /// takes the role from us puts the register back.
+    #[test]
+    fn our_attach_waits_in_the_outbox_and_a_lost_role_undoes_it() {
+        let rt = runtime();
+        let _guard = rt.enter();
+        let (mut e, _dir) = offline_engine("pack-mine");
+        let me = e.identity_key();
+        let mut group = Group {
+            id: [7; 16],
+            ..Group::default()
+        };
+        group.set_roster(roster(1, 9, &[2, 9]), &me);
+        let mut r = roster(1, 0, &[2]);
+        r.admin = me;
+        r.members.push(RosterMember {
+            ed25519: me,
+            curve25519: me,
+            nickname: "me".into(),
+            reader: [5; 16],
+        });
+        group.set_roster(r, &me);
+        e.data.groups.push(group);
+        let raw =
+            "termchat-emoji-pack 1\nname: garden\nauthor: lin\nversion: 1\n\n[berry]\n1.\n.1\n";
+        let (info, _) = e.install_emoji_pack(raw.as_bytes()).unwrap();
+        assert!(e.group_pack_menu(0));
+        e.attach_group_pack(0, &info.hash).unwrap();
+        assert_eq!(kept(&e).as_deref(), Some("garden v1"));
+        assert_eq!(e.data.groups[0].outbox.len(), 1);
+        assert!(e.data.groups[0].pack_undo.is_some());
+        let other = "termchat-emoji-pack 1\nname: other\nauthor: lin\nversion: 1\n\n[x]\n1\n";
+        let (second, _) = e.install_emoji_pack(other.as_bytes()).unwrap();
+        let wait = e.attach_group_pack(0, &second.hash).unwrap_err();
+        assert!(wait.contains("wait a minute"), "{wait}");
+        e.data.groups[0].pack_changed_at = 0;
+        assert!(
+            e.attach_group_pack(0, &info.hash).is_err(),
+            "same pack again"
+        );
+        // The role goes to member 9 before the write was sent.
+        let mut r = roster(2, 9, &[2, 9]);
+        r.members.push(RosterMember {
+            ed25519: me,
+            curve25519: me,
+            nickname: "me".into(),
+            reader: [5; 16],
+        });
+        e.data.groups[0].set_roster(r, &me);
+        e.drop_pack_if_not_main(0);
+        assert!(kept(&e).is_none() && e.data.groups[0].outbox.is_empty());
+        assert!(!e.group_pack_menu(0), "a member sees no item");
+        assert!(e.attach_group_pack(0, &info.hash).is_err());
     }
 
     /// ADR-065, section 4: over a catch-up gap the net membership change is

@@ -150,7 +150,7 @@ fn members(e: &Engine) -> usize {
 }
 
 fn modlog(e: &Engine) -> impl Iterator<Item = ModLogEvent> + '_ {
-    e.data.groups[0].modlog.iter().map(|row| row.event)
+    e.data.groups[0].modlog.iter().map(|row| row.event.clone())
 }
 
 /// `who` invites `invitee` (their contact) and `invitee` accepts.
