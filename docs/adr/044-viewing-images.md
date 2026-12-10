@@ -97,6 +97,71 @@ After implementation the same five-image measurement was repeated on an Android 
 
 The 12 MP comparison isolates copy removal on an admitted image: about 10 MiB lower peak growth, while the full-source decode remains dominant. A 1 MP transparent test PNG with semi-transparent red and green shapes showed correct premultiplied compositing on the black viewer background, without light or dark edges; its Save action wrote the unchanged file to Downloads.
 
+## Amendment 2 (proposed): an isolated decoder process on Android
+
+Status: **proposed on 2026-12-10**. It is not accepted and does not approve production code. Until the owner answers, the rejection of variant D above remains the decision.
+
+### Prototype and measurement setup
+
+A throwaway prototype put decoding behind an `exported="false"` service in `android:process=":decoder"` with `android:isolatedProcess="true"`. The service loaded the same Rust library and called a new free UniFFI function `decode_picture(bytes, max_pixels)`, a thin wrapper over `decode_android` that touches no account, engine state, storage or network. Input bytes and output RGBA moved through `SharedMemory`. The client checked `width`, `height` and `width * height * 4 == length` before using the answer. The benchmark activity and the abort hook are test-only. The prototype used a temporary 10-second bind limit for measurement; it is not a production timeout choice.
+
+Measurements were made on the `w11test` emulator: Android API 37, `sdk_gphone64_arm64`, `MemTotal` 4 009 600 KiB (3.82 GiB). The Rust library was built in the release profile; the Android harness was a debuggable APK, so process startup may be slower than in a release APK. Timing starts after the encoded bytes are already in memory and excludes reading the document and drawing the bitmap. The benchmark forced the 40 MP limit, although the production memory tiers would choose 24 MP on this emulator. The 40 MP row is therefore an upper-limit comparison, not the policy this emulator would use.
+
+Memory numbers are `VmRSS` immediately before the decode and `VmHWM`, the kernel's peak-RSS watermark, after it. RSS counts shared zygote, framework and shared-memory pages in every process that maps them. The app and decoder numbers therefore cannot be added as if they were disjoint memory.
+
+Times are milliseconds. “Warm” is the median of the repeated decodes in one process; “service” is the decode time measured inside the service, so sandbox wall time minus service time is the bind/copy/IPC overhead after the first bind. Memory is MiB, before → peak.
+
+| image | direct first / warm | sandbox cold / warm | service warm | direct app memory | sandbox app memory | decoder memory |
+|---|---:|---:|---:|---:|---:|---:|
+| PNG with alpha, 1.0 MP, 28 KiB, shown 1024×1024 | 1,259 / 91 | 3,110 / 91 | 54 | 190.7 → 220.3 | 193.9 → 221.1 | 161.1 → 196.9 |
+| JPEG, 12.0 MP, 19.2 MiB, shown 2560×1920 | 3,468 / 2,121 | 5,092 / 2,126 | 1,800 | 212.2 → 324.4 | 213.8 → 310.1 | 199.8 → 277.9 |
+| PNG, 40.0 MP, 1.3 MiB, shown 2560×1600 | 4,127 / 1,774 | 4,827 / 1,940 | 1,742 | 193.6 → 412.1 | 193.3 → 276.3 | 163.4 → 354.0 |
+| animated GIF, 3.0 MP first frame, 129 KiB, shown 2000×1500 | 1,480 / 207 | 3,307 / 385 | 246 | 192.9 → 246.6 | 192.6 → 252.9 | 161.1 → 215.5 |
+
+### What the measurements say
+
+- A cold sandboxed decode cost 3,107–5,092 ms in this harness. Subtracting the decode measured inside the service leaves about 2.8–2.9 s for process creation, binding and first-call setup. Starting a fresh process for every image is not a viable design on this emulator.
+- Once the service was bound, the overhead around the service decode was 36–326 ms, growing with the input and output copies. For the 1 MP image it was tens of milliseconds; for the 12 MP JPEG it was a few hundred milliseconds in this run. The sandbox is not faster: runs where warm sandbox time is close to direct time mean that the decode dominates, not that IPC is free.
+- The 40 MP PNG shows the intended memory split most clearly: the app peak fell from 412.1 MiB in-process to 276.3 MiB with the sandbox, while the decoder process peaked at 354.0 MiB. For JPEG and small images, input/output copies and ART noise hide that split in the app peak. Total device memory use is not reduced; a second process and shared-memory copies can increase it. The gain is fault containment, not memory savings.
+- In the comparison mode, direct and sandboxed pixels were byte-identical for the transparent PNG and the animated GIF. JPEG was decoded successfully in both modes but was not included in the byte-equality run. In the abort test the decoder died with signal 6, the application process stayed alive with the same PID, a later decode bound a fresh decoder PID and succeeded. One cold bind in the debug harness once exceeded a first temporary 5-second limit; the measurement limit was then made 10 seconds, so the cold range above is not truncated at 5 seconds.
+- These numbers are one emulator, not a phone. They establish the shape and order of the costs; they are not a promise about a release build or hardware.
+
+### What isolation does and does not do
+
+The prototype process was observed as `app.termchat:decoder:app.termchat.DecoderService` with an isolated UID such as `u0_i9017` / UID 99017 and SELinux context `u:r:isolated_app:s0:c512,c768`, distinct from the app's `u0_a232` UID.
+
+Android's `isolated_app` policy gives the process a different UID and does not inherit the app's runtime permissions. It cannot directly open the app's private data, external storage or cache, cannot create network sockets, and can find only a very small set of system services. The app's Keystore entries are not available under that UID. Already open file descriptors passed over Binder are still usable: this is what makes `SharedMemory` work, and it also means the app must never pass a socket or an unrelated file descriptor to the decoder. A socket already passed over IPC may be usable even though creating one is forbidden.
+
+This is not a complete containment proof. A memory-corruption exploit can still try to attack the kernel, Binder, or another interface reachable from `isolated_app`; it can use CPU and memory until Android kills it; it can return malformed pixels or malformed Binder answers; and side channels are out of scope. Android's ordinary zygote seccomp filter applies to app processes, but the isolation here should not be treated as a decoder-specific syscall sandbox. The separate app-zygote UID/GID filter exists only when the app-zygote mechanism is used.
+
+### Required shape if accepted
+
+1. Only received-image viewing moves to the service. Desktop decoding and the terminal do not change.
+2. The app owns the binding. It binds on the first **View** tap, serializes decode calls, and keeps the binding for a short idle window (prototype recommendation: 30 seconds) so several images do not each pay the cold start. It unbinds after the idle window. There is no `startService` and no automatic service restart: a crashed decoder is restarted only by a later explicit decode attempt.
+3. The client has a timeout chosen at implementation time. Binder death, `DeadObjectException`, `onBindingDied`, a malformed answer, oversized dimensions or a length mismatch all become the same fixed viewer error, “this image cannot be shown”. No decoder exception text or parser detail goes to the UI or logs. The failed image is not retried automatically.
+4. The service repeats the input and pixel limits itself. The client does not trust the answer: positive dimensions, at most 2 560 on each side, `width * height * 4 == length`, and the fixed output allocation bound are checked before copying pixels.
+5. Input shared memory is mapped read-only in the service. Output is copied once into memory controlled by the app or used once as the bounded source of `copyPixelsFromBuffer`; the app must not keep depending on writable shared memory that the decoder can change. Shared memory is unmapped and closed immediately, and copies that can be wiped are wiped.
+6. No new dependency is needed. The production-shaped prototype core is 258 lines of Kotlin/AIDL (`DecoderService`, `DecoderSandbox`, the AIDL interface), plus a thin Rust wrapper and small manifest/process-guard changes. With viewer wiring, lifecycle handling and tests, expect roughly 300–450 lines of production change. The benchmark activity, image generator and measurement scripts are test-only and must not ship.
+
+### API 26 or API 27
+
+`SharedMemory` requires API 27; the app currently has `minSdk = 26`. Android Studio's Play-device distribution metadata from November 2026 reports API 26 at about 0.5% of active devices and API 27+ at 98.6% cumulative. The choices for the owner are:
+
+- raise `minSdk` to 27, excluding the API-26-only devices, or
+- keep 26 and implement a pipe/`ParcelFileDescriptor` path there, with more copies and another compatibility path to test.
+
+The prototype did not implement the pipe path. The recommended choice is `minSdk = 27`: the fallback cost and test surface are disproportionate to the measured API-26 share, but this is the owner's product decision.
+
+### App zygote and `prepare_ai`
+
+`android:useAppZygote` (API 29+) can preload code and reduce spawn time and memory sharing for isolated services, but it adds a persistent app-zygote process and makes preloaded state shared with later isolated processes. It does not remove the first cold start: the app zygote itself starts on first use. Since the proposed design keeps a decoder binding warm for a short time instead of spawning many short-lived processes, an app zygote is not recommended for the first implementation. Reconsider it only after a physical-device measurement shows that process startup, not image decoding, dominates.
+
+`prepare_ai` should stay in the main process in the first implementation. It decodes a local image explicitly chosen by the user and then re-encodes it under different limits; it is not the contact-controlled received-document path this amendment addresses. Reusing the sandbox for that decode can be a later separate decision, not a reason to expand this one.
+
+### Recommendation
+
+Adopt the isolated decoder only with warm reuse, not as a spawn-per-image design. The measured warm cost is acceptable compared with the security gain: contact-controlled images no longer decode in the process that holds account state, keys and network access. The price is a slow first open after idle (several seconds on this emulator), extra memory for a second process, and the API-26 decision above. If that first-open cost is unacceptable, variant D should remain rejected; the measurements do not support claiming that a cold isolated process is cheap.
+
 ## Consequences and honest limits
 
 - **One-click, not zero-click.** A hostile image still reaches the decoder if you tap View. The decoder is memory-safe Rust, which rules out the buffer overflows behind the attacks above, but its dependencies contain some `unsafe` code and a bug there cannot be excluded. `cargo deny` and `cargo vet` cover them, and our own fuzz target runs the decode function with its limits.
