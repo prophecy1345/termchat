@@ -1049,6 +1049,7 @@ impl Engine {
         engine.drop_unproven_devices();
         engine.ensure_notes();
         engine.redraw_status_waits();
+        engine.requeue_unheard_packs();
         // ADR-051 amendment 1, addition: late answers kept before it.
         if engine.data.redact_secrets() | ai_outbox {
             engine.persist();

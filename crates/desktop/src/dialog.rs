@@ -1563,6 +1563,9 @@ impl Chat {
                 let mut add = false;
                 let mut remove = false;
                 let mut attach = None;
+                if attached.is_none() && main && self.engine.group_pack_not_kept(g) {
+                    remove = ui.button("Remove").clicked();
+                }
                 if attached.is_some() {
                     ui.add_space(8.0);
                     add = ui.button("Add to my packs").clicked();
@@ -1588,8 +1591,8 @@ impl Chat {
                         });
                     }
                 }
-                if add {
-                    *note = match self.engine.add_group_pack_to_mine(g) {
+                if let (true, Some(seen)) = (add, attached.as_ref().map(|a| a.hash)) {
+                    *note = match self.engine.add_group_pack_to_mine(g, &seen) {
                         Ok((info, true)) => format!("Added {} to your packs.", info.name),
                         Ok((info, false)) => format!("{} is already in your packs.", info.name),
                         Err(e) => e,

@@ -1607,8 +1607,9 @@ impl Account {
     }
 
     /// ADR-069: copies the group's pack into our own list, once.
-    pub fn add_group_pack_to_mine(&self, group: u32) -> Result<EmojiPackInstall> {
-        let (info, added) = self.with_group(group, |e, g| e.add_group_pack_to_mine(g))??;
+    pub fn add_group_pack_to_mine(&self, group: u32, hash: String) -> Result<EmojiPackInstall> {
+        let hash = pack_hash(&hash)?;
+        let (info, added) = self.with_group(group, |e, g| e.add_group_pack_to_mine(g, &hash))??;
         Ok(EmojiPackInstall {
             pack: pack_view(info),
             added,

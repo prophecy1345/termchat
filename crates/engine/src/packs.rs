@@ -166,6 +166,7 @@ impl Engine {
     pub fn group_pack_menu(&self, g: usize) -> bool {
         self.can_pin_group(g)
             && (self.group_pack(g).is_some()
+                || self.group_pack_not_kept(g)
                 || self.data.emoji_packs.iter().any(crate::emoji::pack_valid))
     }
 
@@ -239,7 +240,9 @@ impl Engine {
         if !self.can_pin_group(g) {
             return Err("only the group's main admin does this".into());
         }
-        if self.group_pack(g).is_none() {
+        // Audit 2026-12-10 R5: a pack kept only as a write, for want of
+        // room here, is still the group's to take off.
+        if self.group_pack(g).is_none() && !self.group_pack_not_kept(g) {
             return Err("the group has no pack".into());
         }
         self.queue_group_pack(g, None)
@@ -325,13 +328,22 @@ impl Engine {
 
     /// ADR-069, section 5: copy the group's pack into our own list. Nothing
     /// is added by itself; a second press changes nothing (the hash).
-    pub fn add_group_pack_to_mine(&mut self, g: usize) -> Result<PackInstall, String> {
+    /// `seen`: the pack the person looked at; a newer one is not copied
+    /// in its place (audit 2026-12-10 R7).
+    pub fn add_group_pack_to_mine(
+        &mut self,
+        g: usize,
+        seen: &[u8; 64],
+    ) -> Result<PackInstall, String> {
         let pack = self
             .data
             .groups
             .get(g)
             .and_then(|x| x.pack.as_ref()?.pack.as_ref())
             .ok_or("the group has no pack here")?;
+        if crate::emoji::pack_hash(pack) != *seen {
+            return Err("the group pack has changed; look at it again".into());
+        }
         if !crate::emoji::pack_valid(pack) {
             return Err("this emoji pack is invalid".into());
         }
@@ -369,6 +381,16 @@ impl Engine {
         };
         if broadcast {
             self.modlog_heard_pack(g, sender, seq, device, pack.as_ref());
+            // Audit 2026-12-10 R8: the copy we hold, now heard from the
+            // group, is no longer one a later copy may replace.
+            if let Some(old) = &mut self.data.groups[g].pack
+                && (old.seq, old.device) == (seq, device)
+                && !old.broadcast
+            {
+                old.broadcast = true;
+                self.persist();
+                return;
+            }
         }
         let mut write = data::GroupPackWrite {
             seq,
@@ -442,6 +464,42 @@ impl Engine {
             return;
         };
         self.modlog_heard_pack(g, me, seq, device, pack.as_ref());
+    }
+
+    /// Audit 2026-12-10 R3: a pack write of ours leaves the outbox when the
+    /// transport takes it, before the relay has it. Until its echo is heard
+    /// from the group, it goes again; the same `(seq, device)` changes
+    /// nothing for those who have it.
+    pub(crate) fn requeue_unheard_packs(&mut self) {
+        let (me, own) = (self.me(), self.identity_key());
+        let mut changed = false;
+        for group in &mut self.data.groups {
+            let Some(w) = group.pack.as_ref() else {
+                continue;
+            };
+            let unheard = !group.left
+                && group.main_admin() == Some(own)
+                && w.device == me
+                && w.broadcast
+                && group.pack_heard.is_none_or(|h| h < (w.seq, w.device))
+                && !group
+                    .outbox
+                    .iter()
+                    .any(|b| matches!(b, Body::GroupPack { .. }));
+            if unheard {
+                let body = Body::GroupPack {
+                    group: group.id,
+                    seq: w.seq,
+                    device: w.device,
+                    pack: w.pack.as_ref().map(crate::emoji::canonical),
+                };
+                group.outbox.push(body);
+                changed = true;
+            }
+        }
+        if changed {
+            self.persist();
+        }
     }
 
     /// ADR-069, section 10: the pack goes with the group.

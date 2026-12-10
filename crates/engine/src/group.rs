@@ -6264,6 +6264,62 @@ mod tests {
             .map(|p| format!("{} v{}", p.name, p.version))
     }
 
+    /// Audit 2026-12-10 R8: the copy, then the same write from the group,
+    /// stands against a later copy.
+    #[test]
+    fn a_copy_heard_again_from_the_group_counts_as_the_groups() {
+        let rt = runtime();
+        let _guard = rt.enter();
+        let (mut e, _dir) = pack_engine("pack-copy-heard");
+        let v = |n| pack_bytes("garden", n, "berry");
+        e.take_group_pack(0, [9; 32], (5, [9; 32], Some(v(1))), false);
+        e.group_body(0, [9; 32], pack_body(5, 9, Some(v(1))));
+        assert!(e.data.groups[0].pack.as_ref().unwrap().broadcast);
+        e.take_group_pack(0, [9; 32], (6, [9; 32], Some(v(2))), false);
+        assert_eq!(kept(&e).as_deref(), Some("garden v1"));
+    }
+
+    /// Audit 2026-12-10 R3 and R5: our write goes again until its echo is
+    /// heard, and a pack kept only as a write can still be taken off.
+    #[test]
+    fn our_unheard_write_goes_again_and_an_unkept_pack_comes_off() {
+        let rt = runtime();
+        let _guard = rt.enter();
+        let (mut e, _dir) = offline_engine("pack-unheard");
+        let g = e.create_group("ops").unwrap();
+        let (info, _) = e
+            .install_emoji_pack(&pack_bytes("garden", 1, "berry"))
+            .unwrap();
+        e.attach_group_pack(g, &info.hash).unwrap();
+        let packs = |e: &Engine| {
+            e.data.groups[g]
+                .outbox
+                .iter()
+                .filter(|b| matches!(b, Body::GroupPack { .. }))
+                .count()
+        };
+        // Handed to the transport, then the app closed.
+        e.data.groups[g].outbox.clear();
+        e.requeue_unheard_packs();
+        assert_eq!(packs(&e), 1);
+        e.requeue_unheard_packs();
+        assert_eq!(packs(&e), 1, "once");
+        let w = e.data.groups[g].pack.clone().unwrap();
+        e.data.groups[g].outbox.clear();
+        e.data.groups[g].pack_heard = Some((w.seq, w.device));
+        e.requeue_unheard_packs();
+        assert_eq!(packs(&e), 0, "heard: done");
+        // No room here for the sprites, yet the main admin removes it.
+        e.data.groups[g].pack = Some(crate::data::GroupPackWrite {
+            pack: None,
+            over_cap: true,
+            ..w
+        });
+        e.data.groups[g].pack_changed_at = 0;
+        assert!(e.group_pack_menu(g));
+        e.detach_group_pack(g).unwrap();
+    }
+
     /// ADR-069 tests: only the main admin of the accepted list writes, the
     /// bindings are checked, a bad or non-canonical pack changes nothing.
     #[test]

@@ -186,9 +186,14 @@ async fn the_main_admin_attaches_and_detaches_and_members_draw_it() {
     );
     e[0].data.groups[0].pack_changed_at = 0;
     // Copy into our own list: once, then nothing.
-    let (_, added) = e[2].add_group_pack_to_mine(0).unwrap();
+    let seen = e[2].group_pack(0).unwrap().hash;
+    assert!(
+        e[2].add_group_pack_to_mine(0, &[0; 64]).is_err(),
+        "a pack other than the one looked at is not copied"
+    );
+    let (_, added) = e[2].add_group_pack_to_mine(0, &seen).unwrap();
     assert!(added);
-    assert!(!e[2].add_group_pack_to_mine(0).unwrap().1);
+    assert!(!e[2].add_group_pack_to_mine(0, &seen).unwrap().1);
     assert_eq!(e[2].data.emoji_packs.len(), 1);
     e[0].detach_group_pack(0).unwrap();
     pump(&mut e, |e| e.iter().all(|x| x.group_pack(0).is_none())).await;

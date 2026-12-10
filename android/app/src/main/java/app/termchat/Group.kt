@@ -506,7 +506,7 @@ private fun GroupPackDialog(m: Model, g: GroupView, close: () -> Unit) {
                     Text(attached.name, style = Tc.name)
                     Text("${attached.author} · version ${attached.version} · ${attached.sprites} sprites · ${attached.shortHash}", style = Tc.small)
                     Flat("Add to my packs") {
-                        note = runCatching { a.addGroupPackToMine(g.index) }
+                        note = runCatching { a.addGroupPackToMine(g.index, attached.hash) }
                             .map { if (it.added) "Added ${it.pack.name} to your packs." else "${it.pack.name} is already in your packs." }
                             .getOrElse { it.message ?: "$it" }
                         m.changed()
@@ -518,6 +518,11 @@ private fun GroupPackDialog(m: Model, g: GroupView, close: () -> Unit) {
                     }
                 } else if (runCatching { a.groupPackNotKept(g.index) }.getOrDefault(false)) {
                     Text("A pack was attached but is not shown here: too many group packs.", style = Tc.small)
+                    if (main) Flat("Remove", color = Tc.danger) {
+                        note = runCatching { a.detachGroupPack(g.index) }.map { "Removed." }.getOrElse { it.message ?: "$it" }
+                        tick++
+                        m.changed()
+                    }
                 } else Text("No pack is attached.", style = Tc.small)
                 if (main) {
                     Text("Attach one of your packs", style = Tc.small)

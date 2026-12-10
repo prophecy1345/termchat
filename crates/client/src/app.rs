@@ -1682,12 +1682,16 @@ impl Main {
     /// valid packs by hotkey; the hash is empty for the removal.
     pub fn group_pack_rows(&self) -> Vec<(char, String, Option<[u8; 64]>)> {
         let mut rows = Vec::new();
-        if let Some(p) = self.group_index().and_then(|g| self.engine.group_pack(g)) {
-            rows.push((
-                '-',
-                format!("Remove: {} v{} ({})", p.name, p.version, p.short_hash),
-                None,
-            ));
+        if let Some(g) = self.group_index() {
+            if let Some(p) = self.engine.group_pack(g) {
+                rows.push((
+                    '-',
+                    format!("Remove: {} v{} ({})", p.name, p.version, p.short_hash),
+                    None,
+                ));
+            } else if self.engine.group_pack_not_kept(g) {
+                rows.push(('-', "Remove: the pack not shown here".into(), None));
+            }
         }
         let keys = "123456789abcdefg".chars();
         for (c, p) in keys.zip(self.engine.emoji_packs().into_iter().filter(|p| p.valid)) {
@@ -2915,7 +2919,11 @@ impl Main {
                 Ok(Some('j')) => Some(Popup::GroupPack(0)),
                 Ok(Some('x')) => {
                     if let Some(g) = self.group_index() {
-                        self.status = match self.engine.add_group_pack_to_mine(g) {
+                        let seen = self.engine.group_pack(g).map(|p| p.hash);
+                        self.status = match seen
+                            .ok_or_else(|| "the group has no pack here".to_string())
+                            .and_then(|h| self.engine.add_group_pack_to_mine(g, &h))
+                        {
                             Ok((info, true)) => format!("emoji pack {} added to yours", info.name),
                             Ok((info, false)) => {
                                 format!("emoji pack {} is already yours", info.name)

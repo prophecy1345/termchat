@@ -486,7 +486,7 @@ pub struct Group {
     /// taking the main admin's role from us is accepted first. `Some` only
     /// while such a pin waits in the outbox; the inner `None` is a register
     /// that held nothing.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none", with = "undo")]
     pub pin_undo: Option<Option<Pin>>,
     /// ADR-065: the register from writes heard back from the relay only, in
     /// its order; the log reads this, not our optimistic `pin` (audit
@@ -526,7 +526,7 @@ pub struct Group {
     pub pack: Option<GroupPackWrite>,
     /// ADR-069: the register before our oldest unsent pack write, for when a
     /// roster taking the main admin's role from us is accepted first.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none", with = "undo")]
     pub pack_undo: Option<Option<GroupPackWrite>>,
     /// ADR-069: the highest `(seq, device)` heard from the queue, which the
     /// log reads, not our optimistic register.
@@ -1804,6 +1804,39 @@ pub fn new_ai_key(keys: &[Ed25519Key]) -> Ed25519Key {
     }
 }
 
+/// An undo whose register held nothing survives a restart: `Some(None)` is
+/// written `[null]`, not `null`, which reads back as no undo (audit
+/// 2026-12-10 R4). A bare value or `null` from an older file reads as before.
+mod undo {
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    pub fn serialize<T: Serialize, S: Serializer>(
+        undo: &Option<Option<T>>,
+        s: S,
+    ) -> Result<S::Ok, S::Error> {
+        match undo {
+            Some(before) => [before].serialize(s),
+            None => s.serialize_none(),
+        }
+    }
+
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Form<T> {
+        New([Option<T>; 1]),
+        Old(Option<T>),
+    }
+
+    pub fn deserialize<'de, T: Deserialize<'de>, D: Deserializer<'de>>(
+        d: D,
+    ) -> Result<Option<Option<T>>, D::Error> {
+        Ok(match Form::deserialize(d)? {
+            Form::New([before]) => Some(before),
+            Form::Old(old) => old.map(Some),
+        })
+    }
+}
+
 /// ADR-017: received files waiting to be saved or discarded, in total.
 pub const MAX_UNSAVED: usize = 8 << 20;
 
@@ -1818,6 +1851,9 @@ impl Data {
 
     /// ADR-069: rebuild what group `g` draws: its own pack if it still
     /// passes the check, in front of ours.
+    // shortcut: each group with a pack holds its own copy of our packs (at
+    // most 16 such groups, a few MB); look up group-then-ours instead if
+    // memory on small phones becomes a problem (audit 2026-12-10 R9).
     pub fn refresh_group_pack(&mut self, g: usize) {
         let own = self.groups.get(g).and_then(|x| {
             let pack = x.pack.as_ref()?.pack.as_ref()?;
@@ -3094,6 +3130,26 @@ mod tests {
             expires_in: None,
             signature: [0; 64],
         }
+    }
+
+    /// Audit 2026-12-10 R4: "nothing before" survives a save.
+    #[test]
+    fn an_undo_of_nothing_survives_a_restart() {
+        #[derive(Serialize, Deserialize, PartialEq, Debug)]
+        struct W {
+            #[serde(default, skip_serializing_if = "Option::is_none", with = "undo")]
+            u: Option<Option<u32>>,
+        }
+        for u in [None, Some(None), Some(Some(7))] {
+            let json = serde_json::to_string(&W { u }).unwrap();
+            assert_eq!(serde_json::from_str::<W>(&json).unwrap(), W { u });
+        }
+        // Older files: a bare value, or null.
+        assert_eq!(
+            serde_json::from_str::<W>(r#"{"u":7}"#).unwrap().u,
+            Some(Some(7))
+        );
+        assert_eq!(serde_json::from_str::<W>(r#"{"u":null}"#).unwrap().u, None);
     }
 
     fn write(
