@@ -1,0 +1,1 @@
+Group emoji pack: the main admin of a private group can attach one of their emoji packs, and everyone in that group sees its sprites; Add to my packs copies it into your own. Fixes: a deleted message's document is kept when a save fails, clearing your status reaches contacts reliably, and termchat watch sends no false outage alert.

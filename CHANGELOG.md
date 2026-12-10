@@ -3,7 +3,7 @@
 Shown inside termchat.app: Ctrl+P, n in the terminal, Settings → What's new in
 the desktop app.
 
-## Unreleased
+## 0.68.0
 
 - **A group emoji pack.** The main admin of a private group can attach one
   of their emoji packs from the group menu (**Group emoji pack**). Everyone
@@ -12,6 +12,14 @@ the desktop app.
   only inside that group, and is erased when you leave; **Add to my packs**
   copies it into your own. A group without a pack looks as before, and
   only the main admin sees the menu item.
+- A deleted message's document is no longer lost when saving the state
+  fails: the file stays until the save succeeds.
+- Clearing your status reaches your contacts even when the app closes
+  right after: it counts as sent only once the relay has it.
+- When the main admin role moves while a pin change is still unsent, a
+  restart no longer leaves the old pin on that device.
+- `termchat watch` no longer sends a false outage alert when a heartbeat
+  arrives just as the timer runs out.
 
 ## 0.67.1
 
