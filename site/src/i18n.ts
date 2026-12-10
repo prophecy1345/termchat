@@ -126,6 +126,7 @@ const en = {
       "Someone at your unlocked computer: auto-lock, disappearing messages, chats without history.",
       "Being forced to give a password: the duress password does not help if the disk was copied first.",
       "A lost device: only with a backup of your identity.",
+      "A copy of an Android phone's files: after the first backup the state is bound to the phone's Keystore, but someone with root on the phone itself can still guess the password offline.",
     ],
   },
   notProtected: {
@@ -292,6 +293,7 @@ const ru: typeof en = {
       "Человек у вашего разблокированного компьютера: автоблокировка, исчезающие сообщения, чаты без истории.",
       "Принуждение выдать пароль: пароль под принуждением не поможет, если диск скопировали заранее.",
       "Потеря устройства: только при наличии резервной копии.",
+      "Копия файлов телефона на Android: после первой резервной копии состояние привязано к Keystore телефона, но тот, у кого root на самом телефоне, всё ещё может перебирать пароль офлайн.",
     ],
   },
   notProtected: {

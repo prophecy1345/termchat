@@ -51,7 +51,7 @@ Messages arrive while the app is open. For new messages while it is closed, pick
 - The app's screen cannot be captured: screenshots and the recent-apps preview stay blank.
 - It locks after 1, 5, 15 or 30 minutes without a touch (**Settings → Security → Lock after**), and at once with ⋮ → **Lock**.
 - Messages stay in the app. Copy (from the long press) marks the clip as sensitive, so keyboards and the clipboard preview keep it out of sight.
-- File-copy protection of the encrypted state turns on after the first backup.
+- After your first backup, the saved state is also bound to this phone's hardware key store (Android Keystore): a copy of the app's files does not open anywhere else. If the phone ever loses that key (rare: a system fault or update), your password alone no longer opens the state, and the lock screen offers **Restore** from your backup. The backup itself still opens on any phone with its password.
 
 ## Updates
 

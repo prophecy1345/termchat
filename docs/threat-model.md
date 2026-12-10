@@ -305,6 +305,14 @@ that shows when someone was active, for as long as Prometheus keeps it.
   picker to a cloud folder is erased by a wipe only while the app still has
   access to it, and the provider may keep its own copies. Keep backups on
   storage you control.
+- **Android state on a rooted or compromised phone** (ADR-070). After the
+  first backup the state's password slots are encrypted by an Android
+  Keystore key, so a copy of the files alone is no password oracle. Someone
+  who can run code as the app on the phone itself (root, an exploit) can ask
+  Keystore once for those slots and then guess the password offline. Copies
+  made before the first backup, and the backup file itself, rest on the
+  password alone. If the phone loses the Keystore key, only a backup brings
+  the account back. Use a long password.
 - **Viewing an image** (ADR-044). On the desktop and Android a received image
   is decoded when you click View, by the engine's Rust decoder with limits
   (25 MiB in, 8192 pixels a side, 40 megapixels, or 16/24 on Android phones
