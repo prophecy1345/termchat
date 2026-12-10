@@ -62,7 +62,7 @@ version = "0.6.1"
 criteria = "safe-to-deploy"
 
 [[exemptions.aes]]
-version = "0.9.3"
+version = "0.9.4"
 criteria = "safe-to-deploy"
 
 [[exemptions.ahash]]
@@ -122,7 +122,7 @@ version = "0.6.0"
 criteria = "safe-to-deploy"
 
 [[exemptions.arrayvec]]
-version = "0.7.8"
+version = "0.7.9"
 criteria = "safe-to-deploy"
 
 [[exemptions.arti-client]]
@@ -1018,7 +1018,7 @@ version = "1.1.1"
 criteria = "safe-to-deploy"
 
 [[exemptions.hpke]]
-version = "0.14.1"
+version = "0.15.2"
 criteria = "safe-to-deploy"
 
 [[exemptions.http]]
@@ -1758,11 +1758,11 @@ version = "1.0.18"
 criteria = "safe-to-deploy"
 
 [[exemptions.prost]]
-version = "0.14.4"
+version = "0.14.6"
 criteria = "safe-to-deploy"
 
 [[exemptions.prost-derive]]
-version = "0.14.4"
+version = "0.14.6"
 criteria = "safe-to-deploy"
 
 [[exemptions.psm]]
@@ -1807,6 +1807,10 @@ criteria = "safe-to-deploy"
 
 [[exemptions.rand]]
 version = "0.9.5"
+criteria = "safe-to-deploy"
+
+[[exemptions.rand]]
+version = "0.10.5"
 criteria = "safe-to-deploy"
 
 [[exemptions.rand_chacha]]
@@ -2090,7 +2094,7 @@ version = "0.11.0"
 criteria = "safe-to-deploy"
 
 [[exemptions.sha2]]
-version = "0.11.1"
+version = "0.11.3"
 criteria = "safe-to-deploy"
 
 [[exemptions.sha3]]
@@ -2627,7 +2631,7 @@ version = "0.9.5"
 criteria = "safe-to-deploy"
 
 [[exemptions.vodozemac]]
-version = "0.11.2"
+version = "0.12.0"
 criteria = "safe-to-deploy"
 
 [[exemptions.vtparse]]
@@ -3045,6 +3049,10 @@ criteria = "safe-to-deploy"
 
 [[exemptions.zerofrom-derive]]
 version = "0.1.8"
+criteria = "safe-to-deploy"
+
+[[exemptions.zeroize]]
+version = "1.9.2"
 criteria = "safe-to-deploy"
 
 [[exemptions.zeroize_derive]]
