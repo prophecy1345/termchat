@@ -1,0 +1,1 @@
+Fix: "a message could not be decrypted" no longer shows up when nothing is missing. A message the relay sent twice after a dropped connection is now recognised and confirmed quietly; real failures still show.

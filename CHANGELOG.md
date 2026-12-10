@@ -3,6 +3,14 @@
 Shown inside termchat.app: Ctrl+P, n in the terminal, Settings → What's new in
 the desktop app.
 
+## 0.67.1
+
+- "A message could not be decrypted" no longer appears when nothing is
+  missing. When the network dropped just as a message was confirmed to the
+  relay, the relay sent it again, and the second copy could not be read
+  (an encrypted message opens only once). Such repeats are now recognised
+  and confirmed quietly; real failures still show.
+
 ## 0.67.0
 
 - Statuses: with **Status** on in Settings (off by default), **Set status**
