@@ -97,9 +97,9 @@ After implementation the same five-image measurement was repeated on an Android 
 
 The 12 MP comparison isolates copy removal on an admitted image: about 10 MiB lower peak growth, while the full-source decode remains dominant. A 1 MP transparent test PNG with semi-transparent red and green shapes showed correct premultiplied compositing on the black viewer background, without light or dark edges; its Save action wrote the unchanged file to Downloads.
 
-## Amendment 2 (proposed): an isolated decoder process on Android
+## Amendment 2 (accepted): an isolated decoder process on Android
 
-Status: **proposed on 2026-12-10**. It is not accepted and does not approve production code. Until the owner answers, the rejection of variant D above remains the decision.
+Status: **accepted on 2026-12-10 with the owner's changes**. The implementation must use a 20-second client timeout for each decoder call; when it expires the client unbinds so the decoder process is killed and the viewer shows the same fixed error. `minSdk` rises to 27, so Android 8.0/API 26 devices stop receiving updates and no pipe fallback is implemented. The test abort hook and benchmark activity must be debug-only and absent from the release APK. Cold-start measurement must be repeated in a release APK and added below as a supplement, not as a replacement for the prototype numbers.
 
 ### Prototype and measurement setup
 
@@ -138,19 +138,14 @@ This is not a complete containment proof. A memory-corruption exploit can still 
 
 1. Only received-image viewing moves to the service. Desktop decoding and the terminal do not change.
 2. The app owns the binding. It binds on the first **View** tap, serializes decode calls, and keeps the binding for a short idle window (prototype recommendation: 30 seconds) so several images do not each pay the cold start. It unbinds after the idle window. There is no `startService` and no automatic service restart: a crashed decoder is restarted only by a later explicit decode attempt.
-3. The client has a timeout chosen at implementation time. Binder death, `DeadObjectException`, `onBindingDied`, a malformed answer, oversized dimensions or a length mismatch all become the same fixed viewer error, “this image cannot be shown”. No decoder exception text or parser detail goes to the UI or logs. The failed image is not retried automatically.
+3. The client has a 20-second timeout for one decoder call. When it expires the client unbinds so the decoder process is killed. Binder death, `DeadObjectException`, `onBindingDied`, a malformed answer, oversized dimensions or a length mismatch all become the same fixed viewer error, “this image cannot be shown”. No decoder exception text or parser detail goes to the UI or logs. The failed image is not retried automatically.
 4. The service repeats the input and pixel limits itself. The client does not trust the answer: positive dimensions, at most 2 560 on each side, `width * height * 4 == length`, and the fixed output allocation bound are checked before copying pixels.
 5. Input shared memory is mapped read-only in the service. Output is copied once into memory controlled by the app or used once as the bounded source of `copyPixelsFromBuffer`; the app must not keep depending on writable shared memory that the decoder can change. Shared memory is unmapped and closed immediately, and copies that can be wiped are wiped.
 6. No new dependency is needed. The production-shaped prototype core is 258 lines of Kotlin/AIDL (`DecoderService`, `DecoderSandbox`, the AIDL interface), plus a thin Rust wrapper and small manifest/process-guard changes. With viewer wiring, lifecycle handling and tests, expect roughly 300–450 lines of production change. The benchmark activity, image generator and measurement scripts are test-only and must not ship.
 
-### API 26 or API 27
+### API 27 minimum
 
-`SharedMemory` requires API 27; the app currently has `minSdk = 26`. Android Studio's Play-device distribution metadata from November 2026 reports API 26 at about 0.5% of active devices and API 27+ at 98.6% cumulative. The choices for the owner are:
-
-- raise `minSdk` to 27, excluding the API-26-only devices, or
-- keep 26 and implement a pipe/`ParcelFileDescriptor` path there, with more copies and another compatibility path to test.
-
-The prototype did not implement the pipe path. The recommended choice is `minSdk = 27`: the fallback cost and test surface are disproportionate to the measured API-26 share, but this is the owner's product decision.
+`SharedMemory` requires API 27. The owner chose to raise `minSdk` from 26 to 27: Android 8.0/API 26 devices stop receiving updates, and no pipe/`ParcelFileDescriptor` fallback is implemented. Android Studio's Play-device distribution metadata from November 2026 reports API 26 at about 0.5% of active devices and API 27+ at 98.6% cumulative.
 
 ### App zygote and `prepare_ai`
 
@@ -158,9 +153,9 @@ The prototype did not implement the pipe path. The recommended choice is `minSdk
 
 `prepare_ai` should stay in the main process in the first implementation. It decodes a local image explicitly chosen by the user and then re-encodes it under different limits; it is not the contact-controlled received-document path this amendment addresses. Reusing the sandbox for that decode can be a later separate decision, not a reason to expand this one.
 
-### Recommendation
+### Decision
 
-Adopt the isolated decoder only with warm reuse, not as a spawn-per-image design. The measured warm cost is acceptable compared with the security gain: contact-controlled images no longer decode in the process that holds account state, keys and network access. The price is a slow first open after idle (several seconds on this emulator), extra memory for a second process, and the API-26 decision above. If that first-open cost is unacceptable, variant D should remain rejected; the measurements do not support claiming that a cold isolated process is cheap.
+Adopt the isolated decoder with warm reuse, not as a spawn-per-image design. The measured warm cost is acceptable compared with the security gain: contact-controlled images no longer decode in the process that holds account state, keys and network access. The price is a slow first open after idle, extra memory for a second process, and the end of updates for Android 8.0/API 26 devices. The decoder binding is kept for a 30-second idle window. There is no app zygote in the first implementation, and `prepare_ai` stays in the main process. The test abort hook and benchmark activity are debug-only and must not ship in the release APK. The release-APK cold-start measurement is added to this amendment when phase 2 measures it.
 
 ## Consequences and honest limits
 
