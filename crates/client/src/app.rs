@@ -112,6 +112,8 @@ pub enum Popup {
         at: usize,
     },
     AddPack(Input),
+    /// ADR-069: the main admin's list of packs to attach, with the highlighted row.
+    GroupPack(usize),
     ChooseSound(Input),
     Pack {
         pack: usize,
@@ -1676,10 +1678,35 @@ impl Main {
         ))
     }
 
+    /// ADR-069: rows of the group pack list: what to remove, then each of our
+    /// valid packs by hotkey; the hash is empty for the removal.
+    pub fn group_pack_rows(&self) -> Vec<(char, String, Option<[u8; 64]>)> {
+        let mut rows = Vec::new();
+        if let Some(p) = self.group_index().and_then(|g| self.engine.group_pack(g)) {
+            rows.push((
+                '-',
+                format!("Remove: {} v{} ({})", p.name, p.version, p.short_hash),
+                None,
+            ));
+        }
+        let keys = "123456789abcdefg".chars();
+        for (c, p) in keys.zip(self.engine.emoji_packs().into_iter().filter(|p| p.valid)) {
+            let label = format!(
+                "{} v{}, {} sprites ({})",
+                p.name, p.version, p.sprites, p.short_hash
+            );
+            rows.push((c, label, Some(p.hash)));
+        }
+        rows
+    }
+
     pub fn emoji_filtered(&self, filter: &str) -> Vec<termchat_engine::emoji::EmojiChoice> {
         let q = filter.to_lowercase();
-        self.engine
-            .emoji_choices()
+        let choices = match self.group_index() {
+            Some(g) => self.engine.emoji_choices_in_group(g),
+            None => self.engine.emoji_choices(),
+        };
+        choices
             .into_iter()
             .filter(|choice| {
                 q.is_empty()
@@ -1726,6 +1753,16 @@ impl Main {
             rows.push(('p', "new poll".into()));
             rows.push(('t', "new event".into()));
             rows.push(('y', "your group profile".into()));
+        }
+        // ADR-069, rule 18: nothing here unless the group has a pack, or we
+        // are its main admin with a pack to attach.
+        if let Some(g) = self.group_index() {
+            if self.engine.group_pack_menu(g) {
+                rows.push(('j', "group emoji pack".into()));
+            }
+            if self.engine.group_pack(g).is_some() {
+                rows.push(('x', "add the group emoji pack to mine".into()));
+            }
         }
         // ADR-028: a new device links itself; the main one manages them.
         let e = &self.engine;
@@ -2402,6 +2439,34 @@ impl Main {
                     }
                 }
             }
+            Popup::GroupPack(at) => {
+                let rows = self.group_pack_rows();
+                let keys: Vec<(char, String)> =
+                    rows.iter().map(|(c, l, _)| (*c, l.clone())).collect();
+                match pick(&keys, at, k) {
+                    Err(at) => Some(Popup::GroupPack(at)),
+                    Ok(None) => None,
+                    Ok(Some(c)) => {
+                        let hash = rows.iter().find(|(x, ..)| *x == c).and_then(|r| r.2);
+                        if let Some(g) = self.group_index() {
+                            self.status = match hash {
+                                None => match self.engine.detach_group_pack(g) {
+                                    Ok(()) => "group emoji pack removed".into(),
+                                    Err(e) => e,
+                                },
+                                Some(hash) => match self.engine.attach_group_pack(g, &hash) {
+                                    Ok((0, _)) => "group emoji pack attached".into(),
+                                    Ok((n, _)) => format!(
+                                        "attached; {n} members' apps are older and will see text"
+                                    ),
+                                    Err(e) => e,
+                                },
+                            };
+                        }
+                        None
+                    }
+                }
+            }
             Popup::AddPack(mut input) => match k.code {
                 KeyCode::Esc => None,
                 KeyCode::Enter => {
@@ -2847,6 +2912,19 @@ impl Main {
                         })
                     }
                 },
+                Ok(Some('j')) => Some(Popup::GroupPack(0)),
+                Ok(Some('x')) => {
+                    if let Some(g) = self.group_index() {
+                        self.status = match self.engine.add_group_pack_to_mine(g) {
+                            Ok((info, true)) => format!("emoji pack {} added to yours", info.name),
+                            Ok((info, false)) => {
+                                format!("emoji pack {} is already yours", info.name)
+                            }
+                            Err(e) => e,
+                        };
+                    }
+                    None
+                }
                 Ok(Some('h')) => Some(self.status_form()),
                 Ok(Some('p')) => Some(Popup::NewPoll(PollForm::default())),
                 Ok(Some('t')) => Some(Popup::NewEvent(EventForm::default())),

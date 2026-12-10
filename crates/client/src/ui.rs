@@ -1986,7 +1986,11 @@ fn popup_pane(
                     Style::new().fg(t.text)
                 };
                 let pack = choice.pack.as_deref().unwrap_or("built-in");
-                let shadow = if choice.shadowed { " · shadowed" } else { "" };
+                let shadow = match (choice.group, choice.shadowed) {
+                    (true, _) => " · group pack",
+                    (_, true) => " · shadowed",
+                    _ => "",
+                };
                 lines.push(Line::styled(
                     format!(
                         "{} {} — {}{}",
@@ -2014,6 +2018,19 @@ fn popup_pane(
                 ("esc close", false, esc),
             ];
             window(f, t, h, "emoji", lines, &buttons, 64, false);
+        }
+        Popup::GroupPack(at) => {
+            let rows = m.group_pack_rows();
+            let items: Vec<(char, String)> = rows.iter().map(|(c, l, _)| (*c, l.clone())).collect();
+            let mut lines = plain(
+                "Everyone in this group sees this pack's sprites here.\nPick one of your packs to attach it, or remove the current one.",
+            );
+            lines.push(Line::from(""));
+            lines.extend(menu_rows(t, &items, *at, 56));
+            let body = window(f, t, h, "group emoji pack", lines, close, 62, false);
+            for (i, (c, _)) in items.iter().enumerate() {
+                click_row(h, body, i + 3, key(KeyCode::Char(*c)));
+            }
         }
         Popup::AddPack(input) => {
             let lines = vec![
