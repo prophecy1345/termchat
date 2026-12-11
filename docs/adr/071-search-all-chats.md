@@ -1,6 +1,6 @@
 # ADR-071: search across all chats on this device
 
-Status: **proposed**. Date: 2026-12-11. Русская версия: [071-search-all-chats.ru.md](071-search-all-chats.ru.md). PLAN.md K7. Builds on [ADR-006](006-abuse-and-reports.md) (no content scanning), [ADR-007](007-abuse-resistance.md) (contact requests), [ADR-017](017-documents.md) (documents as opaque bytes), [ADR-025](025-replies-edits-reactions.md) (message ids), [ADR-027](027-small-private-groups.md) (groups), [ADR-046](046-notes-to-self.md) (Notes), [ADR-048](048-markdown.md) (Markdown), and [ADR-059](059-ai-contact.md) (the AI contact boundary).
+Status: **accepted on 2026-12-11**. Date: 2026-12-11. Русская версия: [071-search-all-chats.ru.md](071-search-all-chats.ru.md). PLAN.md K7. Builds on [ADR-006](006-abuse-and-reports.md) (no content scanning), [ADR-007](007-abuse-resistance.md) (contact requests), [ADR-017](017-documents.md) (documents as opaque bytes), [ADR-025](025-replies-edits-reactions.md) (message ids), [ADR-027](027-small-private-groups.md) (groups), [ADR-046](046-notes-to-self.md) (Notes), [ADR-048](048-markdown.md) (Markdown), and [ADR-059](059-ai-contact.md) (the AI contact boundary).
 
 ## Context
 
@@ -144,8 +144,9 @@ The large share is interface work in three clients, not the scan itself.
 - Diacritic-insensitive and typo-tolerant search remain unavailable unless a future owner decision accepts the extra Unicode machinery or dependency.
 - The performance evidence is a release-build microbenchmark on one Apple M4 host and one host-accelerated Android emulator. A physical low-end Android measurement remains useful before or during phase 2, but the measured margin is large enough to reject a persistent index for the first implementation.
 
-## Open questions for the owner
+## Owner decision
 
-1. TUI entry: accept the Ctrl+P menu item, or require an explicit visible list-focus model so that Ctrl+S in the list can mean global search?
-2. Is matching only document names acceptable when per-chat search is consolidated, even though desktop search currently also matches the generated size/transfer label?
-3. Is case-insensitive but diacritic-sensitive matching acceptable for the first version?
+1. TUI uses “Search all chats” in the existing Ctrl+P menu. Ctrl+S remains the search in the open chat; no visible list-focus model is added.
+2. Documents are matched only by name, both in all-chat search and in per-chat search after consolidation. Loss of desktop matches against the generated size/transfer label is accepted.
+3. Matching is case-insensitive and diacritic-sensitive. No new dependency is added.
+4. The rest is unchanged: initial `limit` 50 with a notice when truncated, a non-live snapshot, jump to the message with highlighting, and no persistence of the query.
