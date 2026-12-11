@@ -3,6 +3,14 @@
 Shown inside termchat.app: Ctrl+P, n in the terminal, Settings → What's new in
 the desktop app.
 
+## 0.71.1
+
+- **Groups work again after restoring a backup.** Your group messages failed
+  with "could not encrypt the group message"; they now go out, and the ones
+  that failed are sent again. Other members' apps hand you their keys again
+  when you first write after the restore, so their messages become readable
+  too. Members on 0.71.0 or older do that only when their own key changes.
+
 ## 0.71.0
 
 - **Search all chats.** Find a word across contacts, groups (answers in

@@ -1,0 +1,1 @@
+Groups work again after restoring a backup: your group messages go out, the ones that failed are sent again, and other members' apps hand you their keys again so their messages become readable. Members on 0.71.0 or older do that only when their own key changes.
