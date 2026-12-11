@@ -402,11 +402,13 @@ mod tests {
         e.clear_my_status().unwrap();
         assert!(e.data.status.is_none());
 
+        // Taken before: `now()` after the write may be a second later.
+        let before = now();
         e.set_my_status(true, Some("  on holiday  "), Some(now() + 3600))
             .unwrap();
         let mine = e.my_status().unwrap();
         assert_eq!(mine.text.as_deref(), Some("on holiday"));
-        assert!(mine.seq >= now() && e.dnd());
+        assert!(mine.seq >= before && e.dnd());
         assert!(e.status_owed(ann).is_some());
         assert!(e.status_owed(bo).is_none(), "below the level");
         assert!(e.status_owed(cy).is_none(), "incognito");
@@ -438,8 +440,9 @@ mod tests {
         let (mut e, dir) = offline("status-seq");
         e.set_status_enabled(true);
         e.data.status = Some(write(5, 0, true, None));
+        let before = now();
         e.set_my_status(false, Some("back"), None).unwrap();
-        assert!(e.data.status.as_ref().unwrap().seq >= now());
+        assert!(e.data.status.as_ref().unwrap().seq >= before);
         // Another device's far write is passed by one.
         e.data.status = Some(write(u64::MAX - 1, 0, true, None));
         e.set_my_status(false, Some("later"), None).unwrap();
