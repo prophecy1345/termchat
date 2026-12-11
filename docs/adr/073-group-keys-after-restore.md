@@ -33,6 +33,7 @@ The key is the one `key_for` gives today: from the index `k` was given when they
 - Only devices that are in the group's signed roster get a key. A new session from anyone else changes nothing.
 - At most one re-share per sender and group per hour (in memory, not saved). A peer that keeps starting sessions costs us one `GroupKey` per group per hour.
 - A first session with a new peer is not a restart and sends nothing new.
+- A new session whose message only hands us a group key we already hold is not a restart either. Every key share through a reader starts a new Olm session, so without this rule a rotation through a reader, and every answer to a restart, would bounce keys between two members once an hour. A rotation through a reader still costs one extra `GroupKey` back, and that answer counts toward the hour: a real restore by the same device within that hour waits for our next rotation.
 - A device that only lost its Olm session, not its group keys, gets a key it already has. `group_member_key` keeps the existing session, so that is a no-op.
 
 ## Threat model
@@ -43,11 +44,11 @@ The key is the one `key_for` gives today: from the index `k` was given when they
 
 ## Old clients
 
-A peer on 0.71.1 or older does not answer a restart. Their messages stay unreadable on the restored device until they rotate, as before. Nothing breaks.
+A peer on 0.71.0 or older does not answer a restart. Their messages stay unreadable on the restored device until they rotate, as before. Nothing breaks.
 
 ## Consequences
 
 - Core: `Received::restarted`, set in the inbound-session branch when the contact already had sessions. About 5 lines.
 - Engine: one function called after `receive` when `restarted` is set, plus the hourly bound. About 40 lines.
-- Test: the restore test from 0.71.1 extended. A member writes after the restore, and the restored admin reads it. A third member who is not a contact of the restored device reads it through the reader path.
+- Test: `a_member_reads_the_group_again_after_restoring_a_backup`. A member restores a backup and writes; the others read it. Then the admin, a contact, and a third member who is not a contact of the restored device write, and the restored member reads both: one key over the chat, one through its reader.
 - Docs: `docs/guide/safety*.md` and `trouble.md`, where restoring is described: after a restore, group messages from others become readable once each member's app has answered. `docs/threat-model*.md`: the stolen-backup paragraph names groups.

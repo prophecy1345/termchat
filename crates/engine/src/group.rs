@@ -19,6 +19,8 @@ use zeroize::Zeroizing;
 const MAX_EARLY: usize = 50;
 /// Keys from members a roster has not named yet; a group has at most 32.
 const MAX_PENDING_KEYS: usize = 32;
+/// ADR-073: one key share per device and group after a restart, an hour apart.
+const RESHARE_EVERY: Duration = Duration::from_secs(3600);
 /// The `Understands` level that knows groups (ADR-027).
 const GROUPS_LEVEL: u16 = 2;
 const MOVE_RETRY: Duration = Duration::from_secs(30);
@@ -1859,9 +1861,27 @@ impl Engine {
         if !self.group_access(g) || self.group_moving(g) || !self.group_link_up(g) {
             return;
         }
-        if self.core().group_due(&gid, now()) {
+        let (due, lost) = {
+            let core = self.core();
+            (
+                core.group_due(&gid, now()),
+                core.group_index(&gid).is_none(),
+            )
+        };
+        if due || lost {
+            // A joined group without our session can never send again: start
+            // one as a rotation would, and retry what failed for that reason.
             self.start_group_session(g);
             self.share_key(g);
+            if lost {
+                for m in &mut self.data.groups[g].messages {
+                    if m.mine
+                        && matches!(&m.status, Status::Failed(why) if why == GROUP_ENCRYPT_FAILED)
+                    {
+                        m.status = Status::Queued;
+                    }
+                }
+            }
         }
         let expires_in = self.data.groups[g].timer();
         let own_key = self.me();
@@ -2607,9 +2627,59 @@ impl Engine {
         // A session key from a member, or an admin's word to us alone, over Olm.
         let got = self.core().decrypt_on_reader(envelope);
         if let Ok(r) = got {
+            let restart = self.restart_of(&r);
             self.group_from_reader(r.sender, r.body);
+            if let Some(device) = restart {
+                self.reshare_after_restart(device);
+            }
         }
         self.persist()
+    }
+
+    /// ADR-073: the device that started a new Olm session though we held
+    /// one, as after restoring a backup. Not when the message only hands us
+    /// again a key we hold: that answers our own restart, or a rotation sent
+    /// through our reader, and answering it would bounce keys back and forth.
+    pub(super) fn restart_of(&self, got: &termchat_core::Received) -> Option<Ed25519Key> {
+        if !got.restarted {
+            return None;
+        }
+        if let Body::GroupKey { group, key } = &got.body
+            && self.core().group_has_member_key(group, &got.sender, &key.0)
+        {
+            return None;
+        }
+        Some(got.sender)
+    }
+
+    /// ADR-073: hands `device` our current key again in every joined group
+    /// whose roster lists it, at most once an hour per group.
+    /// shortcut: an answer to a rotation through a reader uses up the hour;
+    /// a real restore within it waits for our next rotation. Track the two
+    /// apart if it is ever reported.
+    pub(super) fn reshare_after_restart(&mut self, device: Ed25519Key) {
+        self.reshared
+            .retain(|(_, _, at)| at.elapsed() < RESHARE_EVERY);
+        for g in 0..self.data.groups.len() {
+            let gid = self.data.groups[g].id;
+            let listed = self.data.groups[g]
+                .devices()
+                .iter()
+                .any(|m| m.ed25519 == device);
+            let recent = self
+                .reshared
+                .iter()
+                .any(|(k, id, _)| *k == device && *id == gid);
+            if !listed || recent || !self.group_access(g) || self.group_moving(g) {
+                continue;
+            }
+            let group = &mut self.data.groups[g];
+            group.shared.retain(|k| *k != device);
+            group.profiles_sent.retain(|k| *k != device);
+            group.packs_sent.retain(|k| *k != device);
+            self.reshared.push((device, gid, Instant::now()));
+            self.share_key(g);
+        }
     }
 
     /// A `GroupKey` from `sender`, over their chat or our reader.

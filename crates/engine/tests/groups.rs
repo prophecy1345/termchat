@@ -5,7 +5,8 @@
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use termchat_engine::data::ModLogEvent;
+use termchat_engine::data::{ModLogEvent, Status};
+use termchat_engine::engine::Unlocked;
 use termchat_engine::{Engine, Setup};
 use termchat_relay::{Config, Limits};
 use tokio::net::TcpListener;
@@ -520,6 +521,166 @@ async fn a_key_that_comes_before_the_roster_is_kept() {
     // The admin is slow: Bob hears from Carol before the new roster.
     pump_only(&mut e, [false, true, true], 2).await;
     pump(&mut e, |e| said(&e[1], 0, "hi, I'm in")).await;
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// A joined group whose session went missing starts a new one on the next
+/// send, and the message that failed for it goes out after all.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_lost_group_session_is_started_again() {
+    let url = start_relay().await;
+    let dir = std::env::temp_dir().join(format!("termchat-groups-lost-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut e = [
+        engine(&dir, "alice", &url),
+        engine(&dir, "bob", &url),
+        engine(&dir, "carol", &url),
+    ];
+    pump(&mut e, |e| e.iter().all(|x| x.data.invite_queue.is_some())).await;
+    settle(&mut e).await;
+    befriend(&mut e, 1, 0).await;
+    let g = e[0].create_group("trip").unwrap();
+    pump(&mut e, |e| e[0].data.groups[0].reader.is_some()).await;
+    let i = e[0].index(&e[1].me()).unwrap();
+    e[0].invite_to_group(g, i).unwrap();
+    pump(&mut e, |e| e[1].data.group_invites.len() == 1).await;
+    e[1].accept_group(0).unwrap();
+    pump(&mut e, |e| {
+        e[..2].iter().all(|x| {
+            x.data
+                .groups
+                .first()
+                .is_some_and(|g| g.members().len() == 2)
+        })
+    })
+    .await;
+
+    // As a state from before the fix holds it: no session, and a message
+    // that failed for it.
+    e[0].send_group(g, "failed before").unwrap();
+    pump(&mut e, |e| said(&e[1], 0, "failed before")).await;
+    let gid = e[0].data.groups[g].id;
+    e[0].core().group_forget(&gid);
+    let mut failed = e[0].data.groups[g].messages.last().unwrap().clone();
+    failed.id = Some(1_000_000);
+    failed.text = "failed once".into();
+    failed.status = Status::Failed("could not encrypt the group message".into());
+    e[0].data.groups[g].messages.push(failed);
+    e[0].send_group(g, "still here").unwrap();
+    pump(&mut e, |e| {
+        said(&e[1], 0, "still here") && said(&e[1], 0, "failed once")
+    })
+    .await;
+    assert!(e[0].core().group_index(&gid).is_some());
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// The admin restores a backup, which holds no group sessions: what they
+/// write reaches the group again.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_admin_writes_to_the_group_after_restoring_a_backup() {
+    let url = start_relay().await;
+    let dir = std::env::temp_dir().join(format!("termchat-groups-restore-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut e = [
+        engine(&dir, "alice", &url),
+        engine(&dir, "bob", &url),
+        engine(&dir, "carol", &url),
+    ];
+    pump(&mut e, |e| e.iter().all(|x| x.data.invite_queue.is_some())).await;
+    settle(&mut e).await;
+    befriend(&mut e, 1, 0).await;
+    let g = e[0].create_group("trip").unwrap();
+    pump(&mut e, |e| e[0].data.groups[0].reader.is_some()).await;
+    let i = e[0].index(&e[1].me()).unwrap();
+    e[0].invite_to_group(g, i).unwrap();
+    pump(&mut e, |e| e[1].data.group_invites.len() == 1).await;
+    e[1].accept_group(0).unwrap();
+    pump(&mut e, |e| {
+        e[..2].iter().all(|x| {
+            x.data
+                .groups
+                .first()
+                .is_some_and(|g| g.members().len() == 2)
+        })
+    })
+    .await;
+    e[1].send_group(0, "before").unwrap();
+    pump(&mut e, |e| said(&e[0], 0, "before")).await;
+
+    let backup = dir.join("alice.backup");
+    e[0].backup(&backup, PASSWORD, None).unwrap();
+    let Unlocked::Open(alice) =
+        termchat_engine::engine::restore(&dir.join("alice-new"), &backup, PASSWORD.as_bytes())
+            .unwrap()
+    else {
+        panic!("wiped");
+    };
+    e[0] = alice;
+    e[0].send_group(0, "after restore").unwrap();
+    pump(&mut e, |e| said(&e[1], 0, "after restore")).await;
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// ADR-073: a member restores a backup, which holds no sessions. What they
+/// write reaches the group, and the others hand them their keys again: Alice
+/// over their chat, Carol, who does not know Bob, through Bob's reader.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_member_reads_the_group_again_after_restoring_a_backup() {
+    let url = start_relay().await;
+    let dir = std::env::temp_dir().join(format!("termchat-groups-rekey-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut e = [
+        engine(&dir, "alice", &url),
+        engine(&dir, "bob", &url),
+        engine(&dir, "carol", &url),
+    ];
+    pump(&mut e, |e| e.iter().all(|x| x.data.invite_queue.is_some())).await;
+    settle(&mut e).await;
+    befriend(&mut e, 1, 0).await;
+    befriend(&mut e, 2, 0).await;
+    let g = e[0].create_group("trip").unwrap();
+    pump(&mut e, |e| e[0].data.groups[0].reader.is_some()).await;
+    for who in [1, 2] {
+        let i = e[0].index(&e[who].me()).unwrap();
+        e[0].invite_to_group(g, i).unwrap();
+    }
+    pump(&mut e, |e| {
+        e[1..].iter().all(|x| x.data.group_invites.len() == 1)
+    })
+    .await;
+    e[1].accept_group(0).unwrap();
+    e[2].accept_group(0).unwrap();
+    pump(&mut e, |e| {
+        e.iter().all(|x| {
+            x.data
+                .groups
+                .first()
+                .is_some_and(|g| g.members().len() == 3)
+        })
+    })
+    .await;
+    e[0].send_group(0, "hi").unwrap();
+    e[2].send_group(0, "hello").unwrap();
+    pump(&mut e, |e| said(&e[1], 0, "hi") && said(&e[1], 0, "hello")).await;
+
+    let backup = dir.join("bob.backup");
+    e[1].backup(&backup, PASSWORD, None).unwrap();
+    let Unlocked::Open(bob) =
+        termchat_engine::engine::restore(&dir.join("bob-new"), &backup, PASSWORD.as_bytes())
+            .unwrap()
+    else {
+        panic!("wiped");
+    };
+    e[1] = bob;
+    e[1].send_group(0, "back").unwrap();
+    pump(&mut e, |e| said(&e[0], 0, "back") && said(&e[2], 0, "back")).await;
+    e[0].send_group(0, "welcome back").unwrap();
+    e[2].send_group(0, "missed you").unwrap();
+    pump(&mut e, |e| {
+        said(&e[1], 0, "welcome back") && said(&e[1], 0, "missed you")
+    })
+    .await;
     std::fs::remove_dir_all(&dir).unwrap();
 }
 

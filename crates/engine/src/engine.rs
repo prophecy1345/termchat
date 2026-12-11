@@ -371,6 +371,11 @@ pub struct Engine {
     /// so their acks wait for a save, and the relay's copies are not taken
     /// again meanwhile (audit 2026-11-25, finding 2).
     unsaved: Vec<Unsaved>,
+    /// ADR-073: devices that restarted their session with us, answered once
+    /// the delivery that showed it is stored.
+    restarts: Vec<Ed25519Key>,
+    /// ADR-073: the last time each (device, group) got our key again.
+    reshared: Vec<(Ed25519Key, proto::GroupId, Instant)>,
     /// Audit 2026-11-25, finding 11: while `send_chunks` runs, encrypted
     /// frames wait here, so one save covers them all before any goes out.
     held: Option<Vec<(Ed25519Key, String, ClientFrame)>>,
@@ -1065,6 +1070,8 @@ impl Engine {
             large_budget: (large::LARGE_BURST, Instant::now()),
             slow_part_at: Instant::now(),
             unsaved: Vec::new(),
+            restarts: Vec::new(),
+            reshared: Vec::new(),
             held: None,
             chunks: BTreeMap::new(),
             parts_out: BTreeMap::new(),
@@ -2291,6 +2298,9 @@ impl Engine {
                 } else if let Some(l) = self.links.get(link) {
                     let _ = l.relay.send(ClientFrame::Ack { recv_id, relay_id });
                 }
+                for device in std::mem::take(&mut self.restarts) {
+                    self.reshare_after_restart(device);
+                }
             }
             ServerFrame::Accepted { client_id } => {
                 self.chunks.remove(&client_id);
@@ -2681,6 +2691,7 @@ impl Engine {
         }
         let mut got = match result {
             Ok(got) => {
+                self.restarts.extend(self.restart_of(&got));
                 let seen = &mut self.data.read_envelopes;
                 if seen.len() >= READ_ENVELOPES {
                     seen.remove(0);

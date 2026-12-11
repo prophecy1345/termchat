@@ -71,23 +71,17 @@ impl Group {
         Some(Zeroizing::new(own.session.export_at(index)?.to_bytes()))
     }
 
+    fn has(&self, member: &Ed25519Key, id: &str) -> bool {
+        self.inbound
+            .iter()
+            .any(|s| &s.member == member && s.session.session_id() == id)
+    }
+
     fn add(&mut self, member: Ed25519Key, key: &[u8]) -> Result<(), Error> {
-        let malformed = || Error::Proto(crate::proto::Error::Malformed);
-        let session = match SessionKey::from_bytes(key) {
-            Ok(key) => InboundGroupSession::new(&key, SessionConfig::version_1()),
-            Err(_) => {
-                let key = ExportedSessionKey::from_bytes(key).map_err(|_| malformed())?;
-                InboundGroupSession::import(&key, SessionConfig::version_1())
-            }
-        };
-        let id = session.session_id();
+        let session = inbound(key)?;
         // Review 2026-11d, finding 4: kept per member and id, so a key one
         // member passes on as theirs never hides the owner's.
-        if self
-            .inbound
-            .iter()
-            .any(|s| s.member == member && s.session.session_id() == id)
-        {
+        if self.has(&member, &session.session_id()) {
             return Ok(());
         }
         self.inbound.push(Inbound {
@@ -103,6 +97,18 @@ impl Group {
         }
         Ok(())
     }
+}
+
+/// A member's session from the key they handed us: a fresh one or an export.
+fn inbound(key: &[u8]) -> Result<InboundGroupSession, Error> {
+    Ok(match SessionKey::from_bytes(key) {
+        Ok(key) => InboundGroupSession::new(&key, SessionConfig::version_1()),
+        Err(_) => {
+            let key = ExportedSessionKey::from_bytes(key)
+                .map_err(|_| Error::Proto(crate::proto::Error::Malformed))?;
+            InboundGroupSession::import(&key, SessionConfig::version_1())
+        }
+    })
 }
 
 /// Every group of this identity, by its id.
@@ -163,6 +169,17 @@ impl Groups {
             .get_mut(group)
             .ok_or(Error::NoSession)?
             .add(member, key)
+    }
+
+    /// We already hold this session of `member` (ADR-073: a key handed
+    /// again answers our restart, it does not report theirs).
+    pub(crate) fn has_member_key(&self, group: &GroupId, member: &Ed25519Key, key: &[u8]) -> bool {
+        let Ok(session) = inbound(key) else {
+            return false;
+        };
+        self.0
+            .get(group)
+            .is_some_and(|g| g.has(member, &session.session_id()))
     }
 
     /// Forgets a member's sessions: nothing they send reads any more.

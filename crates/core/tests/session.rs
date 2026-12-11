@@ -40,7 +40,10 @@ fn offline_session_and_reply() {
 
     let env = alice.encrypt(&b, text("hi bob")).unwrap();
     let got = bob.decrypt(Some(&a), &env).unwrap();
-    assert!(got.new_session);
+    assert!(
+        got.new_session && !got.restarted,
+        "a first session is no restart"
+    );
     assert_eq!(got.missed, 0);
     assert_eq!(got.body, text("hi bob"));
 
@@ -367,7 +370,8 @@ fn replay_on_a_fallback_key_session_is_rejected() {
     for n in 0..5 {
         on_fallback(&mut alice, &bob, &fallback);
         let env = alice.encrypt(&b, text(&n.to_string())).unwrap();
-        assert!(bob.decrypt(Some(&a), &env).unwrap().new_session);
+        let got = bob.decrypt(Some(&a), &env).unwrap();
+        assert!(got.new_session && got.restarted, "ADR-073");
     }
     assert_eq!(bob.decrypt(Some(&a), &first), Err(Error::DecryptFailed));
 }

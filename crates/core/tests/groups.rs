@@ -213,3 +213,26 @@ fn a_withheld_group_message_shows_as_missing() {
     g[1].group_decrypt(&G, &two).unwrap();
     assert_eq!(g[1].group_missed(&G), 0);
 }
+
+/// ADR-073: a key handed again is told apart from a new one, per member, so
+/// an answer to a restart is not taken for another restart.
+#[test]
+fn a_held_member_key_is_known() {
+    let mut g = group();
+    let (alice, bob) = (ed(&g[0]), ed(&g[1]));
+    let held = g[0].group_key(&G).unwrap();
+    assert!(g[1].group_has_member_key(&G, &alice, &held));
+    assert!(
+        !g[1].group_has_member_key(&G, &bob, &held),
+        "another member's"
+    );
+    assert!(
+        !g[1].group_has_member_key(&[8; 16], &alice, &held),
+        "another group"
+    );
+    assert!(!g[1].group_has_member_key(&G, &alice, b"not a key"));
+    let fresh = g[0].group_start(G, 0).unwrap();
+    assert!(!g[1].group_has_member_key(&G, &alice, &fresh));
+    g[1].group_member_key(&G, alice, &fresh).unwrap();
+    assert!(g[1].group_has_member_key(&G, &alice, &fresh));
+}

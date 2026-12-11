@@ -104,6 +104,9 @@ pub struct Received {
     pub unreadable: u64,
     /// This message started a new session (first contact or the peer reset its state).
     pub new_session: bool,
+    /// A new session from a sender we already held one with: they lost
+    /// theirs, as after restoring a backup (ADR-073).
+    pub restarted: bool,
     /// The sender is a contact request not accepted yet: the app keeps such
     /// messages out of sight until it is (ADR-007).
     pub request: bool,
@@ -405,6 +408,7 @@ impl Client {
                     missed,
                     unreadable,
                     new_session: false,
+                    restarted: false,
                     request: c.is_request,
                 });
             }
@@ -493,9 +497,10 @@ impl Client {
         };
         s.received.accept(inner.seq)?;
         let missed = s.received.missed();
-        let mut request = false;
+        let (mut request, mut restarted) = (false, false);
         if let Some(c) = self.contacts.get_mut(&sender) {
             remember_nickname(c, &inner.body);
+            restarted = !c.sessions.is_empty();
             push_session(c, s);
             request = c.is_request;
         }
@@ -505,6 +510,7 @@ impl Client {
             missed,
             unreadable: 0,
             new_session: true,
+            restarted,
             request,
         })
     }
@@ -748,6 +754,15 @@ impl Client {
         key: &[u8],
     ) -> Result<(), Error> {
         self.groups.add_member_key(group, member, key)
+    }
+
+    pub fn group_has_member_key(
+        &self,
+        group: &proto::GroupId,
+        member: &Ed25519Key,
+        key: &[u8],
+    ) -> bool {
+        self.groups.has_member_key(group, member, key)
     }
 
     pub fn group_forget_member(&mut self, group: &proto::GroupId, member: &Ed25519Key) {

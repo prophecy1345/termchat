@@ -256,7 +256,10 @@ that shows when someone was active, for as long as Prometheus keeps it.
   shows as "messages missing", in a chat and in a group (ADR-030). Moving to another relay takes a new invite.
 - **A lost device.** Encrypted identity export; the client reminds you on first
   run. Without it the identity cannot be recovered. After a restore, contacts
-  see a new-session warning.
+  see a new-session warning. The backup and its password are the identity:
+  whoever restores them reads the chats from then on and, once members' apps
+  answer the new sessions, the groups too (ADR-073). The real device sees
+  "they restarted the conversation" in each chat.
 - **Being forced to give a password.** The duress password (ADR-003)
   irreversibly destroys the data key and shows the first-run screen. A backup's
   password is checked before a restore replaces the state; if the backup was
