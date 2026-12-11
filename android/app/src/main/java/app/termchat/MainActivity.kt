@@ -100,8 +100,9 @@ private fun Root(m: Model) {
         when (val s = m.screen) {
             Screen.Start -> Start(m)
             Screen.Chats -> Chats(m)
-            is Screen.Chat -> Chat(m, s.index, s.ask)
-            is Screen.Group -> Group(m, s.index)
+            Screen.Search -> SearchAll(m)
+            is Screen.Chat -> Chat(m, s.index, s.ask, s.target)
+            is Screen.Group -> Group(m, s.index, s.target)
             is Screen.Thread -> ThreadScreen(m, s)
             Screen.Invite -> Invite(m)
             Screen.Add -> Add(m)

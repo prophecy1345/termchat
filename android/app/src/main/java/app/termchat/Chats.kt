@@ -72,6 +72,7 @@ fun Chats(m: Model) {
                         DropdownMenuItem({ Text(label, style = Tc.mono) }, { menu = false; go() })
                     }
                     if (m.statusEnabled) item("Set status") { setStatus = true }
+                    item("Search all chats") { m.screen = Screen.Search }
                     item("Your invite") { m.screen = Screen.Invite }
                     item("Add contact") { m.screen = Screen.Add }
                     if (a.isPrimary()) item("New group") { newGroup = true }

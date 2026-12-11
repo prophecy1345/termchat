@@ -16,6 +16,7 @@ import androidx.compose.runtime.setValue
 import app.termchat.engine.Account
 import app.termchat.engine.Event
 import app.termchat.engine.Listener
+import app.termchat.engine.MessageKey
 import app.termchat.engine.backupId
 import app.termchat.engine.imagePixelLimit
 import java.io.File
@@ -27,11 +28,15 @@ val LOCK_CHOICES = listOf(1, 5, 15, 30)
 /** What another app shared: text, or one file read into memory (at most 25 MiB). */
 class Share(val text: String?, val name: String?, val bytes: ByteArray?)
 
+/** ADR-071: a resolved jump target. `row` is a validated hint; the key is stable. */
+data class JumpTarget(val key: MessageKey, val row: UInt? = null)
+
 sealed interface Screen {
     data object Start : Screen
     data object Chats : Screen
-    data class Chat(val index: UInt, val ask: String? = null) : Screen
-    data class Group(val index: UInt) : Screen
+    data object Search : Screen
+    data class Chat(val index: UInt, val ask: String? = null, val target: JumpTarget? = null) : Screen
+    data class Group(val index: UInt, val target: JumpTarget? = null) : Screen
     data object Invite : Screen
     data object Add : Screen
     data class Settings(val tab: Int = 0) : Screen
@@ -42,7 +47,7 @@ sealed interface Screen {
     /** ADR-028: this new device's link code. */
     data object LinkCode : Screen
     /** A group thread (W2): its root and the flat answers to it. */
-    data class Thread(val index: UInt, val root: app.termchat.engine.MessageKey) : Screen
+    data class Thread(val index: UInt, val root: app.termchat.engine.MessageKey, val target: JumpTarget? = null) : Screen
 }
 
 /** Everything on screen; the engine reports through [Listener] on its own thread. */

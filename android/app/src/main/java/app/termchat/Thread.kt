@@ -4,6 +4,7 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
@@ -57,6 +58,26 @@ fun ThreadScreen(m: Model, thread: Screen.Thread) {
     var changeEvent by remember(thread.root) { mutableStateOf<Triple<String, ULong, app.termchat.engine.EventView>?>(null) }
     val group = a.groups().firstOrNull { it.index == thread.index }
     val gid = group?.id
+    val listState = rememberLazyListState()
+    // ADR-071/ADR-064: a search, pin or reminder jump marks its answer briefly.
+    var jumpMark by remember(thread.root, thread.target) { mutableStateOf(thread.target?.key) }
+    var pendingTarget by remember(thread.root, thread.target) { mutableStateOf(thread.target) }
+    LaunchedEffect(jumpMark) {
+        if (jumpMark != null) {
+            kotlinx.coroutines.delay(1200)
+            jumpMark = null
+        }
+    }
+    LaunchedEffect(pendingTarget, msgs.size) {
+        val wanted = pendingTarget ?: return@LaunchedEffect
+        val pos = msgs.indexOfFirst { sameMessageKey(messageKeyOf(it), wanted.key) }
+        if (pos >= 0) {
+            listState.animateScrollToItem(pos)
+            pendingTarget = null
+        } else if (msgs.none { sameMessageKey(messageKeyOf(it), wanted.key) }) {
+            pendingTarget = null
+        }
+    }
     Column(Modifier.fillMaxSize()) {
         Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
             IconTap("back", "Back to the chat") { back() }
@@ -65,11 +86,12 @@ fun ThreadScreen(m: Model, thread: Screen.Thread) {
         Line()
         LazyColumn(
             Modifier.weight(1f).fillMaxWidth().padding(horizontal = 12.dp),
+            state = listState,
             verticalArrangement = Arrangement.spacedBy(10.dp),
             contentPadding = PaddingValues(vertical = 12.dp),
         ) {
             items(msgs) { msg ->
-                val key = MessageKey(msg.id, msg.mine, msg.at, msg.authorKey)
+                val key = messageKeyOf(msg)
                 // In the thread every answer is to its first message: no quote, as on the desktop.
                 Bubble(msg.copy(quote = null), true, { what ->
                     when (what) {
@@ -136,7 +158,7 @@ fun ThreadScreen(m: Model, thread: Screen.Thread) {
                             m.changed()
                         }
                     }
-                }, group = true, canPin = runCatching { a.canPinGroup(thread.index) }.getOrDefault(false), pinned = runCatching { a.groupPinned(thread.index) }.getOrNull()?.key == key, formatted = m.showFormatting, parse = { runCatching { a.parseMarkdownInGroup(thread.index, it) }.getOrNull() }, inThread = true) { }
+                }, group = true, canPin = runCatching { a.canPinGroup(thread.index) }.getOrDefault(false), pinned = runCatching { a.groupPinned(thread.index) }.getOrNull()?.key?.let { sameMessageKey(it, key) } == true, marked = jumpMark?.let { sameMessageKey(key, it) } == true, formatted = m.showFormatting, parse = { runCatching { a.parseMarkdownInGroup(thread.index, it) }.getOrNull() }, inThread = true) { }
             }
         }
         if (m.note.isNotEmpty()) Text(m.note, style = Tc.small.copy(color = Tc.warn), modifier = Modifier.padding(horizontal = 12.dp))

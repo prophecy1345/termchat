@@ -167,7 +167,7 @@ private data class Compose(val key: MessageKey, val edit: Boolean, val label: St
 
 /** One chat (ADR-011, section 5). */
 @Composable
-fun Chat(m: Model, index: UInt, ask: String? = null) {
+fun Chat(m: Model, index: UInt, ask: String? = null, target: JumpTarget? = null) {
     val a = m.account ?: return
     @Suppress("UNUSED_EXPRESSION") m.version
     val c = a.contacts().firstOrNull { it.index == index } ?: return run { m.screen = Screen.Chats }
@@ -179,6 +179,16 @@ fun Chat(m: Model, index: UInt, ask: String? = null) {
     var pinMenu by remember(index) { mutableStateOf(false) }
     val listState = rememberLazyListState()
     val scope = rememberCoroutineScope()
+    // ADR-071/ADR-064: a jump target carries the same short lime frame,
+    // whether it came from search, the pin bar or a reminder.
+    var jumpMark by remember(index, target) { mutableStateOf(target?.key) }
+    var pendingTarget by remember(index, target) { mutableStateOf(target) }
+    LaunchedEffect(jumpMark) {
+        if (jumpMark != null) {
+            kotlinx.coroutines.delay(1200)
+            jumpMark = null
+        }
+    }
     // The draft comes back when the chat opens again, also after a lock.
     var text by remember(index) {
         val saved = runCatching { a.draft(index) }.getOrDefault("")
@@ -312,12 +322,36 @@ fun Chat(m: Model, index: UInt, ask: String? = null) {
         val shown = query?.takeIf { it.isNotBlank() }?.let { q ->
             all.filter { !it.value.system && it.value.text.contains(q.trim(), ignoreCase = true) }
         } ?: all
+        // A Notes hit is in global search even when this filter hides it:
+        // opening it must show the row it means to highlight.
+        LaunchedEffect(pendingTarget, noteFilter, messages.size) {
+            val wanted = pendingTarget
+            if (!c.notes || wanted == null || noteFilter == "all") return@LaunchedEffect
+            val inHistory = messages.any { sameMessageKey(messageKeyOf(it), wanted.key) }
+            val inShown = all.any { sameMessageKey(messageKeyOf(it.value), wanted.key) }
+            if (inHistory && !inShown) noteFilter = "all"
+        }
+        LaunchedEffect(pendingTarget, noteFilter, shown.size) {
+            val wanted = pendingTarget ?: return@LaunchedEffect
+            val pos = targetPosition(shown.asReversed(), wanted)
+            if (pos >= 0) {
+                listState.animateScrollToItem(pos)
+                pendingTarget = null
+            } else if (messages.none { sameMessageKey(messageKeyOf(it), wanted.key) }) {
+                pendingTarget = null
+            }
+        }
         // ADR-064: the pinned message over the list; a tap scrolls to it.
         pin?.let { pin ->
             val pos = shown.asReversed().indexOfFirst {
-                it.value.id == pin.key.id && it.value.mine == pin.key.mine && it.value.at == pin.key.at
+                sameMessageKey(messageKeyOf(it.value), pin.key)
             }
-            val jump = { if (pos >= 0) scope.launch { listState.animateScrollToItem(pos) } }
+            val jump = {
+                if (pos >= 0) {
+                    jumpMark = pin.key
+                    scope.launch { listState.animateScrollToItem(pos) }
+                }
+            }
             PinBar(pin, parse = { a.parseMarkdown(it) }, onLongPress = { jump(); pinMenu = true }) { jump() }
         }
         LazyColumn(
@@ -328,7 +362,7 @@ fun Chat(m: Model, index: UInt, ask: String? = null) {
             contentPadding = PaddingValues(vertical = 12.dp),
         ) {
             items(shown.asReversed()) { (_, msg) ->
-                val key = MessageKey(msg.id, msg.mine, msg.at, msg.authorKey)
+                val key = messageKeyOf(msg)
                 val act: (String) -> Unit = { what ->
                     when (what) {
                         "answer" -> compose = Compose(key, false, msg.text.lineSequence().first())
@@ -376,8 +410,9 @@ fun Chat(m: Model, index: UInt, ask: String? = null) {
                     runCatching { a.downloadFile(index, key) }.onFailure { m.note = it.message ?: "$it" }
                     m.changed()
                 }
-                val marked = msg.id?.let { Picked(it, msg.mine) in picked.orEmpty() } ?: false
-                Bubble(msg, c.rich, act, canPin = canPin, pinned = pin?.key == key, openMenu = pinMenu && pin?.key == key, menuShown = { pinMenu = false }, download = download, view = { viewing = msg.fileId }, star = if (c.notes) ({ runCatching { a.toggleStar(key) }.onFailure { m.note = it.message ?: "$it" }; m.changed() }) else null, picking = picked != null, marked = marked, formatted = m.showFormatting && query == null, parse = { a.parseMarkdown(it) }, askPack = !msg.mine && msg.fileName == null && a.missingEmojiPack(msg.text) != null, answer = { line -> runCatching { a.send(index, line) }.onFailure { m.note = it.message ?: "$it" }; m.changed() }, secret = { code, value -> runCatching { a.sendSecret(index, code, value) }.onFailure { m.note = it.message ?: "$it" }; m.changed() }) { keep ->
+                val jumping = jumpMark?.let { sameMessageKey(key, it) } == true
+                val marked = jumping || (msg.id?.let { Picked(it, msg.mine) in picked.orEmpty() } ?: false)
+                Bubble(msg, c.rich, act, canPin = canPin, pinned = pin?.key?.let { sameMessageKey(it, key) } == true, openMenu = pinMenu && pin?.key?.let { sameMessageKey(it, key) } == true, menuShown = { pinMenu = false }, download = download, view = { viewing = msg.fileId }, star = if (c.notes) ({ runCatching { a.toggleStar(key) }.onFailure { m.note = it.message ?: "$it" }; m.changed() }) else null, picking = picked != null, marked = marked, formatted = m.showFormatting && query == null, parse = { a.parseMarkdown(it) }, askPack = !msg.mine && msg.fileName == null && a.missingEmojiPack(msg.text) != null, answer = { line -> runCatching { a.send(index, line) }.onFailure { m.note = it.message ?: "$it" }; m.changed() }, secret = { code, value -> runCatching { a.sendSecret(index, code, value) }.onFailure { m.note = it.message ?: "$it" }; m.changed() }) { keep ->
                     val id = msg.fileId
                     if (id != null) if (keep) {
                         saving = id
@@ -450,9 +485,12 @@ fun Chat(m: Model, index: UInt, ask: String? = null) {
         ) { l ->
             val key = l.message ?: return@LaterStrip
             val pos = shown.asReversed().indexOfFirst {
-                it.value.id == key.id && it.value.mine == key.mine && it.value.at == key.at
+                sameMessageKey(messageKeyOf(it.value), key)
             }
-            if (pos >= 0) scope.launch { listState.animateScrollToItem(pos) }
+            if (pos >= 0) {
+                jumpMark = key
+                scope.launch { listState.animateScrollToItem(pos) }
+            }
         }
         compose?.let { cm ->
             Row(Modifier.fillMaxWidth().padding(start = 12.dp, end = 4.dp, top = 6.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -598,6 +636,32 @@ fun Chat(m: Model, index: UInt, ask: String? = null) {
 }
 
 internal const val DELETE_HERE = "Delete the selected messages here on this device? The others, and your other devices, keep theirs. What is still on its way stays. This cannot be undone."
+
+/** The stable key of a message view; rows move as older messages expire. */
+internal fun messageKeyOf(msg: MessageView) = MessageKey(msg.id, msg.mine, msg.at, msg.authorKey)
+
+/** MessageKey is a generated data class; its ByteArray author needs content equality. */
+internal fun sameMessageKey(a: MessageKey, b: MessageKey): Boolean {
+    val x = a.author
+    val y = b.author
+    val author = when {
+        x == null && y == null -> true
+        x == null || y == null -> false
+        else -> x.contentEquals(y)
+    }
+    return a.id == b.id && a.mine == b.mine && a.at == b.at && author
+}
+
+/** Position in the reversed, perhaps filtered feed. The row is only a hint:
+ * it is used after the stable key matches there, then the key decides. */
+internal fun targetPosition(feed: List<IndexedValue<MessageView>>, target: JumpTarget): Int {
+    val row = target.row?.toInt()
+    if (row != null) {
+        val at = feed.indexOfFirst { it.index == row }
+        if (at >= 0 && sameMessageKey(messageKeyOf(feed[at].value), target.key)) return at
+    }
+    return feed.indexOfFirst { sameMessageKey(messageKeyOf(it.value), target.key) }
+}
 
 /** Instead of the input while picking: how many, Delete here, Cancel. */
 @Composable

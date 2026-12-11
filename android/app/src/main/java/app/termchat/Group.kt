@@ -32,7 +32,7 @@ import app.termchat.engine.Picked
 
 /** One small private group (ADR-027): like a chat, with members and an admin. */
 @Composable
-fun Group(m: Model, index: UInt) {
+fun Group(m: Model, index: UInt, target: JumpTarget? = null) {
     val a = m.account ?: return
     @Suppress("UNUSED_EXPRESSION") m.version
     val g = a.groups().firstOrNull { it.index == index } ?: return run { m.screen = Screen.Chats }
@@ -113,18 +113,40 @@ fun Group(m: Model, index: UInt) {
         // opens its thread.
         val listState = rememberLazyListState()
         val scope = rememberCoroutineScope()
+        // ADR-071/ADR-064: search, pin and reminder jumps share one short lime frame.
+        var jumpMark by remember(index, target) { mutableStateOf(target?.key) }
+        var pendingTarget by remember(index, target) { mutableStateOf(target) }
+        LaunchedEffect(jumpMark) {
+            if (jumpMark != null) {
+                kotlinx.coroutines.delay(1200)
+                jumpMark = null
+            }
+        }
+        val feed = messages.withIndex().filter { !it.value.inThread }.asReversed()
+        LaunchedEffect(pendingTarget, feed.size) {
+            val wanted = pendingTarget ?: return@LaunchedEffect
+            val pos = targetPosition(feed, wanted)
+            if (pos >= 0) {
+                listState.animateScrollToItem(pos)
+                pendingTarget = null
+            } else if (messages.none { sameMessageKey(messageKeyOf(it), wanted.key) }) {
+                pendingTarget = null
+            }
+        }
         groupPin?.let { pin ->
             // A thread answer: tap and long press both open its thread.
             val jump: (Boolean) -> Unit = jump@{ menu ->
                 pin.threadRoot?.let { root ->
-                    m.screen = Screen.Thread(index, root)
+                    m.screen = Screen.Thread(index, root, target = JumpTarget(pin.key))
                     return@jump
                 }
-                val feed = messages.filter { !it.inThread }.asReversed()
                 val pos = feed.indexOfFirst {
-                    it.id == pin.key.id && it.mine == pin.key.mine && it.at == pin.key.at
+                    sameMessageKey(messageKeyOf(it.value), pin.key)
                 }
-                if (pos >= 0) scope.launch { listState.animateScrollToItem(pos) }
+                if (pos >= 0) {
+                    jumpMark = pin.key
+                    scope.launch { listState.animateScrollToItem(pos) }
+                }
                 pinMenu = menu
             }
             PinBar(pin, parse = { runCatching { a.parseMarkdownInGroup(index, it) }.getOrNull() }, onLongPress = { jump(true) }) { jump(false) }
@@ -137,9 +159,10 @@ fun Group(m: Model, index: UInt) {
             contentPadding = PaddingValues(vertical = 12.dp),
         ) {
             // W2: a thread's answers live in the thread, not in the group's list.
-            items(messages.filter { !it.inThread }.asReversed()) { msg ->
-                val key = MessageKey(msg.id, msg.mine, msg.at, msg.authorKey)
-                Bubble(msg, true, canPin = canPinGroup, pinned = groupPin?.key == key, openMenu = pinMenu && groupPin?.key == key, menuShown = { pinMenu = false }, act = { what ->
+            items(feed) { (_, msg) ->
+                val key = messageKeyOf(msg)
+                val jumping = jumpMark?.let { sameMessageKey(key, it) } == true
+                Bubble(msg, true, canPin = canPinGroup, pinned = groupPin?.key?.let { sameMessageKey(it, key) } == true, openMenu = pinMenu && groupPin?.key?.let { sameMessageKey(it, key) } == true, menuShown = { pinMenu = false }, act = { what ->
                     when (what) {
                         // W2: an answer in a group goes into the message's thread; a document keeps a plain answer.
                         "answer" -> {
@@ -221,7 +244,7 @@ fun Group(m: Model, index: UInt) {
                             m.changed()
                         }
                     }
-                }, group = true, view = { viewing = msg.fileId }, picking = picked != null, marked = msg.id?.let { Picked(it, msg.mine) in picked.orEmpty() } ?: false, formatted = m.showFormatting, parse = { runCatching { a.parseMarkdownInGroup(index, it) }.getOrNull() }, askPack = !msg.mine && msg.fileName == null && a.missingEmojiPack(msg.text) != null, openThread = msg.threadRoot?.let { root -> { m.screen = Screen.Thread(index, root) } }) { keep ->
+                }, group = true, view = { viewing = msg.fileId }, picking = picked != null, marked = jumping || (msg.id?.let { Picked(it, msg.mine) in picked.orEmpty() } ?: false), formatted = m.showFormatting, parse = { runCatching { a.parseMarkdownInGroup(index, it) }.getOrNull() }, askPack = !msg.mine && msg.fileName == null && a.missingEmojiPack(msg.text) != null, openThread = msg.threadRoot?.let { root -> { m.screen = Screen.Thread(index, root) } }) { keep ->
                     val id = msg.fileId
                     if (id != null) if (keep) {
                         saving = id
@@ -243,10 +266,12 @@ fun Group(m: Model, index: UInt) {
             },
         ) { l ->
             val key = l.message ?: return@LaterStrip
-            l.threadRoot?.let { root -> m.screen = Screen.Thread(index, root); return@LaterStrip }
-            val feed = messages.filter { !it.inThread }.asReversed()
-            val pos = feed.indexOfFirst { it.id == key.id && it.mine == key.mine && it.at == key.at }
-            if (pos >= 0) scope.launch { listState.animateScrollToItem(pos) }
+            l.threadRoot?.let { root -> m.screen = Screen.Thread(index, root, target = JumpTarget(key)); return@LaterStrip }
+            val pos = feed.indexOfFirst { sameMessageKey(messageKeyOf(it.value), key) }
+            if (pos >= 0) {
+                jumpMark = key
+                scope.launch { listState.animateScrollToItem(pos) }
+            }
         }
         compose?.let { (_, edit, label) ->
             Row(Modifier.fillMaxWidth().padding(start = 12.dp, end = 4.dp, top = 6.dp), verticalAlignment = Alignment.CenterVertically) {
