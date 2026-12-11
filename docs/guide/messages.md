@@ -187,7 +187,11 @@ To delete only some messages on this device, pick them: in the terminal **Shift+
 
 ## Search
 
-**Ctrl+S** in the terminal, ⋮ → **Search** on Android, and **Ctrl+F** (**Cmd+F** on a Mac), ⋮ → **Search** or **Search** in a group in the desktop app. Results show as you type. The desktop app also finds documents by name; **Esc** or **×** closes the search. Search runs on your device only.
+To search the open conversation: **Ctrl+S** in the terminal, ⋮ → **Search** on Android, and **Ctrl+F** (**Cmd+F** on a Mac), ⋮ → **Search** or **Search** in a group in the desktop app. Results show as you type; **Esc** or **×** closes the search.
+
+To search everything already on this device: **Ctrl+P**, then **f** in the terminal; ⋮ → **Search all chats** in the desktop app, or **Ctrl+F** (**Cmd+F** on a Mac) with no conversation open; ⋮ → **Search all chats** in the chat list on Android. It covers contacts, groups (answers in threads too) and Notes, newest first; when there are more, only the first 50 are shown. Choosing a hit opens it and marks it briefly; a thread answer opens its thread. Closing the list discards the query and results.
+
+Both searches look at message text and document names, never document contents. They do not find deleted messages, expired disappearing messages, or system rows. Search runs on your device only; the query and results are not saved or sent anywhere.
 
 ## Warnings in a chat
 
