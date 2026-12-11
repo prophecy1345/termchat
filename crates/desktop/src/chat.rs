@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 use eframe::egui::{self, Align, Align2, Color32, Layout, RichText, Stroke};
 use termchat_core::proto::{REACTIONS, Ref};
 use termchat_engine::data::{self, Contact, Group, Msg, MsgKey, Status, reaction_buckets};
-use termchat_engine::engine::ThreadIndex;
+use termchat_engine::engine::{Hit, HitChat, ThreadIndex, hit_row};
 use termchat_engine::engine::{IntroAnswer, NoteFilter, PendingIntro, note_shown};
 use termchat_engine::engine::{
     LATER, OLDER_APP, REACTION_NAMES, TIMERS, age, clean_text, find_reminded, now, span,
@@ -35,6 +35,8 @@ const MAX_TOASTS: usize = 4;
 /// Shown from an incognito invite asked for until it opens (ADR-014).
 /// How long a note stays on the status line.
 const NOTE_FOR: Duration = Duration::from_secs(6);
+/// How long a jump target keeps its accent stroke.
+const JUMP_MARK_FOR: Duration = Duration::from_millis(1200);
 
 pub(crate) const MAKING_IDENTITY: &str = "making a new identity; its invite opens in a moment";
 
@@ -199,6 +201,8 @@ pub struct Chat {
     /// ADR-064: the pinned message to scroll to once, or (`true`) whose
     /// menu to open once, then forget.
     pin_jump: Option<(MsgKey, bool)>,
+    /// The last jump target, marked briefly with the picked-message stroke.
+    jump_highlight: Option<(MsgKey, Instant)>,
     /// The open chat's threads, rebuilt when its messages change.
     threads: Option<ThreadIndex>,
     threads_dirty: bool,
@@ -301,6 +305,7 @@ impl Chat {
             compose: Compose::New,
             thread: None,
             pin_jump: None,
+            jump_highlight: None,
             threads: None,
             threads_dirty: true,
             threads_len: 0,
@@ -582,6 +587,7 @@ impl Chat {
         self.compose = Compose::New;
         self.picked = None;
         self.search = None;
+        self.jump_highlight = None;
         self.thread = None;
         self.threads = None;
         self.threads_dirty = true;
@@ -652,9 +658,21 @@ impl Chat {
                 error: String::new(),
             });
         }
+        if let Some((_, at)) = self.jump_highlight {
+            let age = at.elapsed();
+            if age >= JUMP_MARK_FOR {
+                self.jump_highlight = None;
+            } else {
+                ui.ctx().request_repaint_after(JUMP_MARK_FOR - age);
+            }
+        }
         let find = ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::F));
-        if find && (self.open.is_some() || self.open_group().is_some()) {
-            self.open_search();
+        if find && self.dialog.is_none() {
+            if self.open.is_some() || self.open_group().is_some() {
+                self.open_search();
+            } else {
+                self.dialog = Some(Dialog::search_all());
+            }
         }
         // Cmd+K (Ctrl+K): jump to a chat by name. F1, or Cmd+/ where the
         // layout has / on that key: the keyboard shortcuts.
@@ -1058,6 +1076,7 @@ impl Chat {
                             can_pin,
                             pinned,
                             jump,
+                            jump_highlight: self.jump_highlight.map(|(key, _)| key),
                         };
                         if let Some(act) = messages(ui, p, view) {
                             self.act(at, act);
@@ -1117,7 +1136,7 @@ impl Chat {
                 self.thread = Some(root);
                 self.focus_thread = true;
             }
-            self.pin_jump = Some((key, menu));
+            self.jump_to_message(key, menu);
         }
     }
 
@@ -1127,6 +1146,7 @@ impl Chat {
         let admin = group.is_admin();
         let mut next = None;
         let mut search = false;
+        let mut search_all = false;
         let mut mute_next = false;
         egui::Panel::top("chat-header")
             .frame(
@@ -1164,6 +1184,7 @@ impl Chat {
                             match group_menu(ui, p, group, admin, &profile, pack_item) {
                                 Some(Menu::Open(d)) => next = Some(d),
                                 Some(Menu::Search) => search = true,
+                                Some(Menu::SearchAll) => search_all = true,
                                 Some(Menu::Mute) => mute_next = true,
                                 _ => {}
                             }
@@ -1176,6 +1197,9 @@ impl Chat {
         }
         if search {
             self.open_search();
+        }
+        if search_all {
+            self.dialog = Some(Dialog::search_all());
         }
         if mute_next {
             self.engine.cycle_group_mute(g);
@@ -1363,6 +1387,7 @@ impl Chat {
                     can_pin: self.engine.can_pin_group(g),
                     pinned: self.engine.group_pin_view(g),
                     jump: self.pin_jump,
+                    jump_highlight: self.jump_highlight.map(|(key, _)| key),
                 };
                 messages(ui, p, view)
             })
@@ -1767,7 +1792,62 @@ impl Chat {
             self.thread = Some(root);
             self.focus_thread = true;
         }
-        self.pin_jump = Some((key, false));
+        self.jump_to_message(key, false);
+    }
+
+    /// Scrolls to `key` once and marks it briefly, as every message jump does.
+    pub(crate) fn jump_to_message(&mut self, key: MsgKey, menu: bool) {
+        self.pin_jump = Some((key, menu));
+        self.jump_highlight = Some((key, Instant::now()));
+    }
+
+    /// ADR-071: opens the hit's conversation at exactly its message. False:
+    /// the conversation or message is gone; nothing else is substituted.
+    pub(crate) fn open_search_hit(&mut self, hit: &Hit) -> bool {
+        match hit.chat {
+            HitChat::Contact(key) => {
+                let Some(i) = self
+                    .engine
+                    .data
+                    .contacts
+                    .iter()
+                    .take(self.engine.data.people())
+                    .position(|c| c.key == key)
+                else {
+                    return false;
+                };
+                let msgs = &self.engine.data.contacts[i].messages;
+                if hit_row(msgs, &hit.key, hit.row).is_none() {
+                    return false;
+                }
+                self.select(key);
+                self.jump_to_message(hit.key, false);
+                true
+            }
+            HitChat::Group(id) => {
+                let Some(g) = self.engine.data.groups.iter().position(|g| g.id == id) else {
+                    return false;
+                };
+                let msgs = &self.engine.data.groups[g].messages;
+                let Some(row) = hit_row(msgs, &hit.key, hit.row) else {
+                    return false;
+                };
+                let threads = self.engine.group_threads(g);
+                let root = threads
+                    .as_ref()
+                    .filter(|t| t.in_thread(row))
+                    .and_then(|t| t.root(row))
+                    .and_then(|root| msgs.get(root))
+                    .map(MsgKey::of);
+                self.select_group(g);
+                if let Some(root) = root {
+                    self.thread = Some(root);
+                    self.focus_thread = true;
+                }
+                self.jump_to_message(hit.key, false);
+                true
+            }
+        }
     }
 
     /// Instead of the input while picking: how many, Delete, Cancel.
@@ -1974,6 +2054,7 @@ impl Chat {
             Some(Menu::Search) => {
                 self.open_search();
             }
+            Some(Menu::SearchAll) => self.dialog = Some(Dialog::search_all()),
             Some(Menu::Pin) => {
                 self.engine.edit(i, |c| c.pinned = !c.pinned);
                 self.engine.resort();
@@ -2536,6 +2617,7 @@ impl Chat {
 enum Menu {
     Open(Dialog),
     Search,
+    SearchAll,
     Mute,
     Pin,
     Archive,
@@ -2577,6 +2659,7 @@ fn chat_menu(
     };
     menu_heading(ui, p, "CHAT", true);
     pick(ui, RichText::new("Search"), Menu::Search);
+    pick(ui, RichText::new("Search all chats"), Menu::SearchAll);
     pick(ui, RichText::new("Export"), Menu::Open(Dialog::Export));
     // ADR-046: Notes is no one to mute, name, pin, verify, block or delete.
     if c.notes {
@@ -2686,6 +2769,7 @@ fn group_menu(
         pick(ui, RichText::new("New event"), Menu::Open(event));
     }
     pick(ui, RichText::new("Search"), Menu::Search);
+    pick(ui, RichText::new("Search all chats"), Menu::SearchAll);
     pick(ui, RichText::new("Export"), Menu::Open(Dialog::Export));
     menu_heading(ui, p, "GROUP", false);
     pick(ui, RichText::new("Members"), Menu::Open(Dialog::Members));
@@ -2770,6 +2854,8 @@ struct View<'a> {
     pinned: Option<MsgKey>,
     /// ADR-064: scroll to the row with this key once, or open its menu.
     jump: Option<(MsgKey, bool)>,
+    /// The current jump target, while its accent stroke shows.
+    jump_highlight: Option<MsgKey>,
 }
 
 /// Our reaction to `m` in group `g`.
@@ -2886,6 +2972,9 @@ fn messages(ui: &mut egui::Ui, p: &Pal, v: View) -> Option<Act> {
             theirs: !m.mine,
         });
         let on = me.is_some_and(|r| v.picked.is_some_and(|p| p.contains(&r)));
+        let key = MsgKey::of(m);
+        let jump = v.jump.filter(|(k, _)| *k == key);
+        let highlighted = v.jump_highlight == Some(key);
         ui.with_layout(Layout::top_down(align), |ui| {
             ui.set_max_width(width * 0.7);
             let mut links = Vec::new();
@@ -2899,7 +2988,7 @@ fn messages(ui: &mut egui::Ui, p: &Pal, v: View) -> Option<Act> {
                 .map(|rect| ui.interact(rect, under_id, egui::Sense::click()));
             let bubble = egui::Frame::new()
                 .fill(if m.mine { p.mine } else { p.theirs })
-                .stroke(match on {
+                .stroke(match on || highlighted {
                     true => Stroke::new(2.0, p.accent),
                     false => Stroke::NONE,
                 })
@@ -3002,7 +3091,6 @@ fn messages(ui: &mut egui::Ui, p: &Pal, v: View) -> Option<Act> {
                     }
                 })
                 .response;
-            let jump = v.jump.filter(|(k, _)| *k == MsgKey::of(m));
             if jump.is_some_and(|(_, menu)| !menu) {
                 bubble.scroll_to_me(Some(Align::Center));
             }
@@ -3588,6 +3676,37 @@ mod tests {
         chat.engine.data.groups[0].messages.remove(0);
         chat.refresh_threads(false);
         assert!(chat.threads.as_ref().is_some_and(|t| t.is_empty()));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_search_hit_opens_its_thread_and_marks_the_target() {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let _rt = rt.enter();
+        let dir = std::env::temp_dir().join(format!("termchat-gui-search-{}", std::process::id()));
+        let setup = termchat_engine::Setup {
+            relay_url: "ws://127.0.0.1:9/",
+            onion_url: None,
+            tor: false,
+            nickname: "me",
+            password: "correct horse battery staple violin",
+        };
+        let mut engine = Engine::setup(&dir.join("state"), &setup).unwrap();
+        engine.create_group("team").unwrap();
+        engine.send_group(0, "root").unwrap();
+        engine.reply_group(0, 0, "answer needle").unwrap();
+        let hits = engine.search_all("needle", 50);
+        assert_eq!(hits.len(), 1);
+        let hit = hits[0].clone();
+        let mut chat = Chat::new(engine);
+        assert!(chat.open_search_hit(&hit));
+        let group = &chat.engine.data.groups[0];
+        assert_eq!(chat.group, Some(group.id));
+        assert_eq!(chat.thread, Some(MsgKey::of(&group.messages[0])));
+        assert_eq!(chat.pin_jump, Some((hit.key, false)));
+        assert_eq!(chat.jump_highlight.map(|(key, _)| key), Some(hit.key));
+        chat.engine.data.groups[0].messages[hit.row].deleted = true;
+        assert!(!chat.open_search_hit(&hit), "a gone hit is not substituted");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

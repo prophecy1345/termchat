@@ -4,7 +4,7 @@
 use eframe::egui::{self, RichText};
 use termchat_core::{fingerprint, safety_number};
 use termchat_engine::engine::{
-    AiFilePreview, clean_text, find_reminded, later_label, later_text, news,
+    AiFilePreview, Hit, clean_text, find_reminded, later_label, later_text, news,
 };
 use termchat_engine::icons::Icon;
 use termchat_engine::settings::{LOCK_CHOICES, Settings};
@@ -15,6 +15,8 @@ use crate::chat::{Chat, Pal};
 
 /// A message acted on from a dialog went meanwhile (it expired, or was deleted).
 const GONE: &str = "the message is gone";
+/// ADR-071: the first page of hits every client shows.
+const SEARCH_ALL_LIMIT: usize = 50;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Share {
@@ -57,6 +59,15 @@ pub enum Dialog {
     Jump {
         query: String,
         focus: bool,
+    },
+    /// ADR-071: search all visible history; `hits` are the snapshot of
+    /// `snapshot`, discarded with the dialog.
+    SearchAll {
+        query: String,
+        focus: bool,
+        snapshot: String,
+        hits: Vec<Hit>,
+        error: String,
     },
     /// Cmd+/: the keyboard shortcuts.
     Keys,
@@ -232,6 +243,17 @@ impl Dialog {
             base_url: String::new(),
             model: String::new(),
             key: Zeroizing::default(),
+            error: String::new(),
+        }
+    }
+
+    /// ADR-071: an empty all-chat search.
+    pub(crate) fn search_all() -> Self {
+        Self::SearchAll {
+            query: String::new(),
+            focus: true,
+            snapshot: String::new(),
+            hits: Vec::new(),
             error: String::new(),
         }
     }
@@ -567,6 +589,72 @@ impl Chat {
                     None => !ui.input(|i| i.key_pressed(egui::Key::Escape)),
                 }
             }
+            Dialog::SearchAll {
+                query,
+                focus,
+                snapshot,
+                hits,
+                error,
+            } => {
+                ui.heading("Search all chats");
+                let field = ui.add(
+                    egui::TextEdit::singleline(query)
+                        .hint_text("Messages and document names")
+                        .desired_width(f32::INFINITY),
+                );
+                // Once: asked every frame, egui drops what is typed.
+                if std::mem::take(focus) {
+                    field.request_focus();
+                }
+                if snapshot != query {
+                    *hits = self.engine.search_all(query, SEARCH_ALL_LIMIT);
+                    *snapshot = query.clone();
+                    error.clear();
+                }
+                error_line(ui, p, error);
+                if hits.len() == SEARCH_ALL_LIMIT {
+                    ui.label(
+                        RichText::new(format!(
+                            "Only the first {SEARCH_ALL_LIMIT} newest hits are shown"
+                        ))
+                        .color(p.dim),
+                    );
+                } else if hits.is_empty() && !query.trim().is_empty() {
+                    ui.label(RichText::new("nothing matches").color(p.dim));
+                }
+                let enter = ui.input(|i| i.key_pressed(egui::Key::Enter));
+                let mut pick = if enter { hits.first().cloned() } else { None };
+                egui::ScrollArea::vertical()
+                    .max_height(360.0)
+                    .show(ui, |ui| {
+                        for hit in hits.iter() {
+                            let head = match &hit.author {
+                                Some(author) => format!(
+                                    "{} · {} · {}",
+                                    hit.chat_name,
+                                    author,
+                                    termchat_engine::engine::utc_minute(hit.at)
+                                ),
+                                None => format!(
+                                    "{} · {}",
+                                    hit.chat_name,
+                                    termchat_engine::engine::utc_minute(hit.at)
+                                ),
+                            };
+                            let text = format!("{head}\n{}", hit.snippet);
+                            if ui.button(RichText::new(text).monospace()).clicked() {
+                                pick = Some(hit.clone());
+                            }
+                        }
+                    });
+                if let Some(hit) = pick {
+                    if self.open_search_hit(&hit) {
+                        return false;
+                    }
+                    *error = GONE.into();
+                }
+                true
+            }
             Dialog::Keys => {
                 ui.heading("Keyboard shortcuts");
                 let cmd = if cfg!(target_os = "macos") {
@@ -580,7 +668,10 @@ impl Chat {
                     .show(ui, |ui| {
                         for (keys, what) in [
                             (format!("{cmd}+K"), "go to a chat by name"),
-                            (format!("{cmd}+F"), "search the open chat"),
+                            (
+                                format!("{cmd}+F"),
+                                "search the open chat; with none open, search all chats",
+                            ),
                             ("Enter".into(), "send"),
                             ("Shift+Enter".into(), "new line"),
                             ("Esc".into(), "cancel an answer, an edit or a search"),
