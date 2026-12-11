@@ -3,6 +3,27 @@
 Shown inside termchat.app: Ctrl+P, n in the terminal, Settings → What's new in
 the desktop app.
 
+## 0.70.2
+
+Security fixes from an audit.
+
+- **A backup no longer opens what you write after restoring it.** A restored
+  account, the move to the phone-bound format on Android, and a password
+  change on the desktop and in the terminal now give your saved state a new
+  data key. An old backup or an old copy of the files, even with its
+  password, cannot read anything saved afterwards. Your documents and the
+  duress password keep working.
+- **Android: phone-bound state now turns on at the first unlock after your
+  first backup**, not right after the backup: the new key needs your
+  password.
+- **Android: a backup is added to the duress wipe list before it is
+  written**, so a crash in between cannot leave a copy the wipe misses.
+- **Android: a failed restore no longer loses the old state.**
+- **Tor bridges: lyrebird is updated to 0.10.1** with fixes in the Snowflake
+  transport's network libraries.
+- **Relay: every incoming frame counts against the limits**, including
+  malformed ones and pings.
+
 ## 0.70.1
 
 - The encryption library (vodozemac) is updated to 0.12.0. Nothing changes

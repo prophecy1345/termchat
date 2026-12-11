@@ -1,0 +1,1 @@
+Security fixes: a restored backup, the move to phone-bound state and a password change now give the saved state a new data key, so an old backup or copy cannot read what comes after. Phone-bound state turns on at the first unlock after your first backup. Backups join the duress wipe list before they are written. Tor bridges: lyrebird 0.10.1.
