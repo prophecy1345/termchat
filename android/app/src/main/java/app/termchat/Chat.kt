@@ -319,9 +319,12 @@ fun Chat(m: Model, index: UInt, ask: String? = null, target: JumpTarget? = null)
         }
         val kept = if (c.notes) runCatching { a.notesShown(noteFilter) }.getOrDefault(emptyList()).map { it.toInt() }.toSet() else null
         val all = messages.withIndex().toList().filter { kept == null || it.index in kept }
-        val shown = query?.takeIf { it.isNotBlank() }?.let { q ->
-            all.filter { !it.value.system && it.value.text.contains(q.trim(), ignoreCase = true) }
-        } ?: all
+        val matching = remember(index, query, m.version) {
+            query?.takeIf { it.isNotBlank() }?.let { q ->
+                runCatching { a.searchRows(index, q) }.getOrDefault(emptyList()).map { it.toInt() }.toSet()
+            }
+        }
+        val shown = matching?.let { rows -> all.filter { it.index in rows } } ?: all
         // A Notes hit is in global search even when this filter hides it:
         // opening it must show the row it means to highlight.
         LaunchedEffect(pendingTarget, noteFilter, messages.size) {

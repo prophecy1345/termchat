@@ -2185,6 +2185,15 @@ impl Account {
         self.with_group(group, |e, g| group_msg_views(e, g))
     }
 
+    /// ADR-071: rows matching `query` in one contact's visible history,
+    /// oldest first. The per-chat filter is transient, not an identity.
+    pub fn search_rows(&self, index: u32, query: String) -> Result<Vec<u32>> {
+        self.with(index, |e, i| {
+            engine::search_rows(&e.data.contacts[i].messages, &query)
+        })
+        .map(|rows| rows.into_iter().map(|row| row as u32).collect())
+    }
+
     /// ADR-071: a newest-first snapshot of the unlocked in-memory history.
     pub fn search_all(&self, query: String, limit: u32) -> Vec<SearchHitView> {
         self.lock()
@@ -3579,6 +3588,10 @@ mod tests {
             e.send(n, "needle in notes").unwrap();
             n
         };
+        let one = a.search_rows(n as u32, "NEEDLE".into()).unwrap();
+        assert_eq!(one.len(), 1);
+        assert!(a.search_rows(n as u32, "absent".into()).unwrap().is_empty());
+        assert!(a.search_rows(u32::MAX, "needle".into()).is_err());
         let hits = a.search_all("NEEDLE".into(), 50);
         assert_eq!(hits.len(), 1);
         match &hits[0].chat {
@@ -3593,6 +3606,7 @@ mod tests {
         }
         assert_eq!(hits[0].snippet, "needle in notes");
         let rows = a.messages(n as u32).unwrap().len();
+        assert_eq!(one, vec![rows as u32 - 1]);
         let target = a.find_message(hits.into_iter().next().unwrap()).unwrap();
         assert!(matches!(target.place, Place::Chat { index } if index as usize == n));
         assert_eq!(target.row as usize, rows - 1);

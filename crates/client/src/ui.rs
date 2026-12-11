@@ -2207,17 +2207,11 @@ fn popup_pane(
             let Some(c) = m.current() else { return };
             let muted = Style::new().fg(t.subtext0);
             let mut lines = vec![field(t, s, Some(s.cursor_chars()), 66), Line::from("")];
-            let q = s.trim().to_lowercase();
-            if !q.is_empty() {
-                // Newest first; the same text as on screen, lower-cased.
-                let found: Vec<_> = c
-                    .messages
-                    .iter()
-                    .rev()
-                    .filter(|msg| msg.status != Status::System)
-                    .filter(|msg| msg.text.to_lowercase().contains(&q))
-                    .collect();
-                for msg in found.iter().take(12) {
+            if !s.trim().is_empty() {
+                // Newest first; the shared matcher decides what is searchable.
+                let found = engine::search_rows(&c.messages, s);
+                for row in found.iter().rev().take(12) {
+                    let msg = &c.messages[*row];
                     let who = if msg.mine {
                         "you".to_string()
                     } else {

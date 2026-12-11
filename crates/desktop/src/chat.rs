@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 use eframe::egui::{self, Align, Align2, Color32, Layout, RichText, Stroke};
 use termchat_core::proto::{REACTIONS, Ref};
 use termchat_engine::data::{self, Contact, Group, Msg, MsgKey, Status, reaction_buckets};
-use termchat_engine::engine::{Hit, HitChat, ThreadIndex, hit_row};
+use termchat_engine::engine::{Hit, HitChat, ThreadIndex, hit_row, search_rows};
 use termchat_engine::engine::{IntroAnswer, NoteFilter, PendingIntro, note_shown};
 use termchat_engine::engine::{
     LATER, OLDER_APP, REACTION_NAMES, TIMERS, age, clean_text, find_reminded, now, span,
@@ -2875,7 +2875,12 @@ fn messages(ui: &mut egui::Ui, p: &Pal, v: View) -> Option<Act> {
     let mut act = None;
     let mut last_author = None;
     let formatted = v.show_formatting && v.query.is_none();
-    let query = v.query.unwrap_or_default().trim().to_lowercase();
+    let searching = v.query.is_some_and(|q| !q.trim().is_empty());
+    let matches = if searching {
+        search_rows(v.msgs, v.query.unwrap_or_default())
+    } else {
+        Vec::new()
+    };
     let mut found = 0;
     let order: Box<dyn Iterator<Item = usize>> = match v.rows {
         Some(rows) => Box::new(rows.iter().copied()),
@@ -2891,7 +2896,7 @@ fn messages(ui: &mut egui::Ui, p: &Pal, v: View) -> Option<Act> {
             continue;
         }
         // W2: a group's thread answers live in the thread; a search finds them all.
-        if query.is_empty() && !in_panel && v.threads.is_some_and(|t| t.in_thread(n)) {
+        if !searching && !in_panel && v.threads.is_some_and(|t| t.in_thread(n)) {
             continue;
         }
         let text = match &m.file {
@@ -2906,8 +2911,8 @@ fn messages(ui: &mut egui::Ui, p: &Pal, v: View) -> Option<Act> {
             }
             None => String::new(),
         };
-        if !query.is_empty() {
-            if m.status == Status::System || !text.to_lowercase().contains(&query) {
+        if searching {
+            if matches.binary_search(&n).is_err() {
                 continue;
             }
             found += 1;
@@ -3332,7 +3337,7 @@ fn messages(ui: &mut egui::Ui, p: &Pal, v: View) -> Option<Act> {
         });
         ui.add_space(4.0);
     }
-    if !query.is_empty() && found == 0 {
+    if searching && found == 0 {
         ui.vertical_centered(|ui| ui.label(RichText::new("Nothing found.").color(p.dim)));
     }
     act
@@ -3894,6 +3899,15 @@ mod tests {
         let shown = texts(&frame(&mut chat, &mut settings));
         assert!(
             shown.contains(source) && !shown.contains(rendered),
+            "{shown}"
+        );
+        chat.search = Some("notes".into());
+        let shown = texts(&frame(&mut chat, &mut settings));
+        assert!(shown.contains("notes.txt"), "{shown}");
+        chat.search = Some("5 B".into());
+        let shown = texts(&frame(&mut chat, &mut settings));
+        assert!(
+            !shown.contains("notes.txt · 5 B") && shown.contains("Nothing found."),
             "{shown}"
         );
         chat.search = None;
