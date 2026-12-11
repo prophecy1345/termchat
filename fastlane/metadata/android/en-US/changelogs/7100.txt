@@ -1,0 +1,1 @@
+Search all chats: find a word across contacts, groups (thread answers too) and Notes at once, newest first. Open it from the chat list menu. Choosing a hit opens its conversation at that message. Search runs on your device only; the query and results are not saved or sent. Documents are found by name; their contents are never searched.

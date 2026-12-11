@@ -2405,7 +2405,7 @@ dependencies = [
 
 [[package]]
 name = "termchat"
-version = "0.70.2"
+version = "0.71.0"
 dependencies = [
  "base64 0.22.1",
  "crossterm",
@@ -2428,7 +2428,7 @@ dependencies = [
 
 [[package]]
 name = "termchat-core"
-version = "0.70.2"
+version = "0.71.0"
 dependencies = [
  "argon2",
  "chacha20poly1305",
@@ -2444,7 +2444,7 @@ dependencies = [
 
 [[package]]
 name = "termchat-engine"
-version = "0.70.2"
+version = "0.71.0"
 dependencies = [
  "base64 0.22.1",
  "futures-util",
@@ -2483,7 +2483,7 @@ dependencies = [
 
 [[package]]
 name = "termchat-proto"
-version = "0.70.2"
+version = "0.71.0"
 dependencies = [
  "base64 0.22.1",
  "postcard",

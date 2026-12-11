@@ -3,6 +3,18 @@
 Shown inside termchat.app: Ctrl+P, n in the terminal, Settings → What's new in
 the desktop app.
 
+## 0.71.0
+
+- **Search all chats.** Find a word across contacts, groups (answers in
+  threads too) and Notes at once, newest first: Ctrl+P, then f in the
+  terminal; ⋮ → Search all chats in the desktop app, or Ctrl+F (Cmd+F on a
+  Mac) with no conversation open; ⋮ → Search all chats in the chat list on
+  Android. Choosing a hit opens its conversation at that message. Search
+  runs on your device only; the query and results are not saved or sent.
+  Upper and lower case do not matter; accents do.
+- **Search inside a conversation finds documents by name** in every app.
+  Document contents are never searched.
+
 ## 0.70.2
 
 Security fixes from an audit.
