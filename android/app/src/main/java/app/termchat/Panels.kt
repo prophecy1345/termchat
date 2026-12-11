@@ -262,18 +262,20 @@ fun Settings(m: Model, firstTab: Int = 0) = Panel(m, "Settings") {
         val tmp = File(context.cacheDir, "backup")
         m.slow({
             a.backup(tmp.absolutePath, pw, duress)
-            context.contentResolver.openOutputStream(uri, "wt")!!.use { o -> tmp.inputStream().use { it.copyTo(o) } }
+            // Listed for the duress wipe before a byte reaches the document: a
+            // crash after the copy must not leave a copy the wipe skips
+            // (audit 2026-12-11, finding 4).
             context.contentResolver.takePersistableUriPermission(
                 uri, Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION,
             )
+            m.rememberBackup(uri, backupId(tmp.readBytes()))
+            context.contentResolver.openOutputStream(uri, "wt")!!.use { o -> tmp.inputStream().use { it.copyTo(o) } }
             // Only now is it where the user chose: the reminder may go.
             a.backupSaved()
-            backupId(tmp.readBytes())
         }) { r ->
             tmp.delete()
             f2 = ""; f3 = ""; f4 = ""; f5 = ""
-            r.onSuccess { id ->
-                m.rememberBackup(uri, id)
+            r.onSuccess {
                 result = "Backup written. Move it off this phone, to storage you control: a wipe erases it only while it stays where you saved it, and a cloud keeps copies of its own." +
                     if (duress != null) "\nThe backup's duress password erases it on restore." else ""
                 form = null
