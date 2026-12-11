@@ -11,7 +11,7 @@ AutoName: termchat.app
 
 RepoType: git
 Repo: https://github.com/prophecy1345/termchat.git
-Binaries: 
+Binaries:
   https://github.com/prophecy1345/termchat/releases/download/v%v/termchat-v%v-android-arm64.apk
 
 Builds:
