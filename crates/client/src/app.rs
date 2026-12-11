@@ -10,8 +10,8 @@ use termchat_core::proto::{Ed25519Key, MAX_POLL_OPTIONS, REACTIONS, Ref};
 
 use crate::data::{self, Contact, Group, Msg, MsgKey};
 use crate::engine::{
-    self, Engine, Happened, IntroAnswer, NoteFilter, PendingIntro, Setup, ThreadIndex, Unlocked,
-    next_timer,
+    self, Engine, Happened, Hit, HitChat, IntroAnswer, NoteFilter, PendingIntro, Setup,
+    ThreadIndex, Unlocked, hit_row, next_timer,
 };
 use crate::form::{self, Action, Form, Kind};
 use crate::input::Input;
@@ -95,6 +95,28 @@ pub enum AdminChange {
     RemoveModerator,
 }
 
+/// ADR-071: the first page of hits every client shows.
+pub const SEARCH_ALL_LIMIT: usize = 50;
+
+/// ADR-071: an all-chat search snapshot. Input and snapshot are zeroized;
+/// both are dropped with the popup.
+#[derive(Default)]
+pub struct SearchAllState {
+    pub input: Input,
+    snapshot: Input,
+    pub hits: Vec<Hit>,
+    pub at: usize,
+}
+
+/// Refreshes the snapshot only after the query changed.
+fn refresh_search_all(engine: &Engine, state: &mut SearchAllState) {
+    if state.input != state.snapshot {
+        state.hits = engine.search_all(&state.input, SEARCH_ALL_LIMIT);
+        state.snapshot = state.input.clone();
+        state.at = 0;
+    }
+}
+
 pub enum Popup {
     /// A long text with a filter: the keys or the manual.
     Pager {
@@ -144,6 +166,8 @@ pub enum Popup {
     Incognito(Input),
     /// Searching the open chat's history, on this device only.
     Search(Input),
+    /// ADR-071: searching every visible chat, newest first.
+    SearchAll(SearchAllState),
     /// ADR-048: choose an address from a picked message to copy.
     Links {
         message: Ref,
@@ -728,6 +752,10 @@ impl App {
                         | Popup::Search(s)
                         | Popup::NewGroup(s),
                     ) => s.insert(&plain),
+                    Some(Popup::SearchAll(state)) => {
+                        state.input.insert(&plain);
+                        refresh_search_all(&m.engine, state);
+                    }
                     Some(Popup::GroupProfile { nick, .. }) => nick.insert(&plain),
                     Some(Popup::SetStatus { text, .. }) => text.insert(&plain),
                     Some(Popup::NewPoll(form)) => form.fields[form.at].insert(&plain),
@@ -946,6 +974,61 @@ impl Main {
         } else {
             self.thread = None;
             self.picked = Some(at);
+        }
+    }
+
+    /// ADR-071: opens the hit's conversation at exactly its message. False:
+    /// the conversation or message is gone; nothing else is substituted.
+    fn open_search_hit(&mut self, hit: &Hit) -> bool {
+        match hit.chat {
+            HitChat::Contact(key) => {
+                let Some(i) = self
+                    .engine
+                    .data
+                    .contacts
+                    .iter()
+                    .take(self.engine.data.people())
+                    .position(|c| c.key == key)
+                else {
+                    return false;
+                };
+                let msgs = &self.engine.data.contacts[i].messages;
+                let Some(row) = hit_row(msgs, &hit.key, hit.row) else {
+                    return false;
+                };
+                // Global search includes Notes hidden by the filter. Opening
+                // one must show it, or there is no message to highlight.
+                let show_all = self.engine.data.contacts[i].notes
+                    && !engine::note_shown(&msgs[row], &self.note_filter);
+                self.select(i);
+                if show_all {
+                    self.note_filter = NoteFilter::All;
+                }
+                self.picked = Some(row);
+                true
+            }
+            HitChat::Group(id) => {
+                let Some(g) = self.engine.data.groups.iter().position(|g| g.id == id) else {
+                    return false;
+                };
+                let msgs = &self.engine.data.groups[g].messages;
+                let Some(row) = hit_row(msgs, &hit.key, hit.row) else {
+                    return false;
+                };
+                let in_thread = self
+                    .engine
+                    .group_threads(g)
+                    .as_ref()
+                    .is_some_and(|t| t.in_thread(row));
+                let at = self.engine.data.people() + g;
+                self.select(at);
+                self.refresh_threads();
+                if in_thread {
+                    self.open_thread(row);
+                }
+                self.picked = Some(row);
+                true
+            }
         }
     }
 
@@ -1737,6 +1820,7 @@ impl Main {
         };
         let mut rows = vec![
             ('s', "settings".into()),
+            ('f', "search all chats".into()),
             ('q', "AI settings".into()),
             ('k', "keys".into()),
             ('m', "manual".into()),
@@ -2904,6 +2988,7 @@ impl Main {
                     let at = theme::index(&settings.theme);
                     Some(Popup::Settings { tab: 0, at })
                 }
+                Ok(Some('f')) => Some(Popup::SearchAll(SearchAllState::default())),
                 Ok(Some('q')) => Some(Popup::Settings { tab: 4, at: 0 }),
                 Ok(Some('k')) => Some(pager(Doc::Keys)),
                 Ok(Some('y')) => match self.group_index() {
@@ -3079,6 +3164,44 @@ impl Main {
                 true => None,
                 false => Some(Popup::Search(s)),
             },
+            // A snapshot per query. Up/Down, Enter and mouse rows choose a hit;
+            // typing refreshes the snapshot and drops the query with Esc.
+            Popup::SearchAll(mut state) if k.code != KeyCode::Esc => {
+                let open = match k.code {
+                    KeyCode::Up => {
+                        let n = state.hits.len().max(1);
+                        state.at = (state.at + n - 1) % n;
+                        None
+                    }
+                    KeyCode::Down => {
+                        let n = state.hits.len().max(1);
+                        state.at = (state.at + 1) % n;
+                        None
+                    }
+                    KeyCode::Enter => Some(state.at),
+                    KeyCode::F(n) if n >= ROW_KEY && n < ROW_KEY + SEARCH_ALL_LIMIT as u8 => {
+                        Some(usize::from(n - ROW_KEY))
+                    }
+                    _ => {
+                        state.input.on_key(k);
+                        refresh_search_all(&self.engine, &mut state);
+                        None
+                    }
+                };
+                let hit = open.and_then(|at| {
+                    let hit = state.hits.get(at).cloned()?;
+                    state.at = at;
+                    Some(hit)
+                });
+                match hit {
+                    Some(hit) if self.open_search_hit(&hit) => None,
+                    Some(_) => {
+                        self.status = "the message is gone".into();
+                        Some(Popup::SearchAll(state))
+                    }
+                    None => Some(Popup::SearchAll(state)),
+                }
+            }
             Popup::Incognito(mut s) if k.code != KeyCode::Esc => match s.on_key(k) {
                 true => {
                     // The invite pops up once its queue exists (ADR-023).
@@ -3673,6 +3796,7 @@ impl Main {
             | Popup::Rename(_)
             | Popup::Incognito(_)
             | Popup::Search(_)
+            | Popup::SearchAll(_)
             | Popup::GroupProfile { .. }
             | Popup::SetStatus { .. }
             | Popup::Bridges { .. } => None,
@@ -4151,6 +4275,99 @@ mod tests {
             &mut Settings::default(),
         );
         assert_eq!(main.engine.data.groups[0].messages[1].text, "fixed");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// ADR-071: a hit in a group thread opens that thread at the answer; a
+    /// message deleted since the snapshot is not substituted by another row.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn search_hit_opens_its_thread_and_rejects_a_gone_message() {
+        let dir = std::env::temp_dir().join(format!("termchat-search-hit-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap_or_default();
+        let setup = termchat_engine::Setup {
+            relay_url: "ws://127.0.0.1:9/",
+            onion_url: None,
+            tor: false,
+            nickname: "alice",
+            password: "correct horse battery staple violin",
+        };
+        let Ok(engine) = Engine::setup(&dir.join("state"), &setup) else {
+            panic!("setup");
+        };
+        let mut main = Main::new(engine, &dir);
+        assert!(main.engine.create_group("team").is_ok());
+        assert!(main.engine.send_group(0, "root").is_ok());
+        assert!(main.engine.reply_group(0, 0, "needle answer").is_ok());
+        let hit = main.engine.search_all("needle", SEARCH_ALL_LIMIT).remove(0);
+        assert!(matches!(hit.chat, HitChat::Group(_)));
+        assert!(
+            main.menu()
+                .iter()
+                .any(|(c, label)| *c == 'f' && label == "search all chats")
+        );
+        main.popup = Some(Popup::SearchAll(SearchAllState::default()));
+        let mut settings = Settings::default();
+        for c in "needle".chars() {
+            main.on_key(
+                KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE),
+                false,
+                &mut settings,
+            );
+        }
+        let Some(Popup::SearchAll(state)) = &main.popup else {
+            panic!("search closed while typing");
+        };
+        assert_eq!(&*state.input, "needle");
+        assert_eq!(state.hits.len(), 1);
+        main.on_key(
+            KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE),
+            false,
+            &mut settings,
+        );
+        assert!(main.popup.is_none());
+        assert_eq!(main.selected, main.engine.data.people());
+        assert_eq!(main.picked, Some(1));
+        assert!(main.thread.is_some(), "the answer's thread is open");
+        assert!(matches!(main.compose, Compose::Thread(_)));
+        main.engine.data.groups[0].messages[1].deleted = true;
+        assert!(!main.open_search_hit(&hit));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// ADR-071: Notes matches hidden by the active filter are found too. One
+    /// opens with the filter reset, otherwise there is no row to highlight.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_filtered_out_note_hit_opens_with_all_notes_shown() {
+        let dir = std::env::temp_dir().join(format!("termchat-search-note-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap_or_default();
+        let setup = termchat_engine::Setup {
+            relay_url: "ws://127.0.0.1:9/",
+            onion_url: None,
+            tor: false,
+            nickname: "alice",
+            password: "correct horse battery staple violin",
+        };
+        let Ok(engine) = Engine::setup(&dir.join("state"), &setup) else {
+            panic!("setup");
+        };
+        let mut main = Main::new(engine, &dir);
+        let Some(notes) = main.engine.notes() else {
+            panic!("no notes chat");
+        };
+        assert!(main.engine.send(notes, "plain needle").is_ok());
+        let hit = main.engine.search_all("needle", SEARCH_ALL_LIMIT).remove(0);
+        let row = main.engine.data.contacts[notes]
+            .messages
+            .iter()
+            .position(|m| m.text == "plain needle")
+            .unwrap_or_default();
+        main.note_filter = NoteFilter::Links;
+        assert!(main.open_search_hit(&hit));
+        assert_eq!(main.note_filter, NoteFilter::All);
+        assert_eq!(main.selected, notes);
+        assert_eq!(main.picked, Some(row));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

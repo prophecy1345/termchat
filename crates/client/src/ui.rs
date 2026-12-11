@@ -17,7 +17,7 @@ use termchat_core::{fingerprint, safety_number};
 
 use crate::app::{
     AdminChange, App, Compose, Doc, Main, NEW_EVENT_KEY, NEW_POLL_KEY, PollTarget, Popup, ROW_KEY,
-    Screen, Share, TAB_KEY, TABS, TOAST_KEY, Toast, Unlock,
+    SEARCH_ALL_LIMIT, Screen, Share, TAB_KEY, TABS, TOAST_KEY, Toast, Unlock,
 };
 use crate::data::{Contact, Status, reaction_buckets};
 use crate::engine;
@@ -2241,6 +2241,66 @@ fn popup_pane(
             }
             let buttons = [("esc close", false, esc)];
             window(f, t, h, "search this chat", lines, &buttons, 70, false);
+        }
+        Popup::SearchAll(state) => {
+            const W: usize = 66;
+            let muted = Style::new().fg(t.subtext0);
+            let mut lines = vec![
+                field(t, &state.input, Some(state.input.cursor_chars()), W),
+                Line::from(""),
+            ];
+            let len = state.hits.len();
+            // One line per hit. The slice follows the highlighted row, so all
+            // 50 stay reachable without a window taller than the terminal.
+            let visible = usize::from(f.area().height).saturating_sub(12).clamp(4, 12);
+            let start = match len > visible {
+                true => state.at.saturating_sub(visible / 2).min(len - visible),
+                false => 0,
+            };
+            let end = (start + visible).min(len);
+            for (row, hit) in state.hits.iter().enumerate().skip(start).take(end - start) {
+                let head = match &hit.author {
+                    Some(author) => format!("{} · {} · {}", hit.chat_name, author, age(hit.at)),
+                    None => format!("{} · {}", hit.chat_name, age(hit.at)),
+                };
+                let text = format!("{}  {}", fit(&head, 32), fit(&hit.snippet, 32));
+                let pad = W.saturating_sub(Span::raw(&text).width());
+                let style = match row == state.at {
+                    true => Style::new().bg(t.selection_bg).fg(t.text),
+                    false => Style::new(),
+                };
+                lines.push(Line::from(Span::styled(
+                    format!("{text}{}", " ".repeat(pad)),
+                    style,
+                )));
+            }
+            if len == SEARCH_ALL_LIMIT {
+                lines.push(Line::styled(
+                    format!("Only the first {SEARCH_ALL_LIMIT} newest hits are shown"),
+                    muted,
+                ));
+            } else if len == 0 && !state.input.trim().is_empty() {
+                lines.push(Line::styled("nothing found", muted));
+            } else if end < len {
+                lines.push(Line::styled(
+                    format!("{}-{} of {len}", start + 1, end),
+                    muted,
+                ));
+            }
+            let buttons = [
+                ("↑↓ choose", false, key(KeyCode::Up)),
+                ("↵ open", true, key(KeyCode::Enter)),
+                cancel,
+            ];
+            let body = window(f, t, h, "search all chats", lines, &buttons, 70, false);
+            for row in start..end {
+                click_row(
+                    h,
+                    body,
+                    2 + row - start,
+                    key(KeyCode::F(ROW_KEY + row as u8)),
+                );
+            }
         }
         Popup::Incognito(s) => {
             let lines = vec![
