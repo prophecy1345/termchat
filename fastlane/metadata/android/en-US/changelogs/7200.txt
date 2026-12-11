@@ -1,0 +1,1 @@
+@all in a group: the main admin and the other admins can write @all (or @here, the same: everyone) to reach every member, even those who muted the group. From anyone else it is plain text. Do not disturb still silences it. Mentions are no longer missed when several group messages arrive at once.

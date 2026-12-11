@@ -3,6 +3,15 @@
 Shown inside termchat.app: Ctrl+P, n in the terminal, Settings → What's new in
 the desktop app.
 
+## 0.72.0
+
+- **@all in a group.** The main admin and the other admins can write `@all`
+  (or `@here`, which means the same: everyone, not who is online) to reach
+  every member, even those who muted the group. From anyone else the word
+  is plain text. Do not disturb still silences it.
+- **Mentions are no longer missed** when several group messages arrive at
+  once: each message decides its own alert.
+
 ## 0.71.1
 
 - **Groups work again after restoring a backup.** Your group messages failed
