@@ -2886,6 +2886,17 @@ impl Engine {
                 ..
             } => {
                 let at = now();
+                let mention = !mine && muted(self.data.groups[g].muted_until) && {
+                    let ours: Vec<Ed25519Key> =
+                        (0..self.cores.len()).map(|s| self.key_of(s)).collect();
+                    group_mention_alert(
+                        &self.data.groups[g],
+                        &ours,
+                        &self.data.nickname,
+                        &sender,
+                        &text,
+                    )
+                };
                 let group = &mut self.data.groups[g];
                 if group
                     .messages
@@ -2921,7 +2932,9 @@ impl Engine {
                     group.unread += 1;
                 }
                 let gid = group.id;
-                self.happened.push(Happened::GroupAlert { group: gid });
+                if !muted(group.muted_until) || mention {
+                    self.happened.push(Happened::GroupAlert { group: gid });
+                }
             }
             Body::Poll {
                 id,
@@ -3119,7 +3132,9 @@ impl Engine {
                         group.unread += 1;
                     }
                     let id = group.id;
-                    self.happened.push(Happened::GroupAlert { group: id });
+                    if !muted(group.muted_until) {
+                        self.happened.push(Happened::GroupAlert { group: id });
+                    }
                 }
             }
             Body::GroupRoster { roster } if device == sender => self.take_roster(g, sender, roster),

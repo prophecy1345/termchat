@@ -167,7 +167,7 @@ Your own **do not disturb** silences everything: no sound, notification or toast
 
 **Ctrl+V** in the terminal, ⋮ → **Mute** in a chat or **Mute** in a group in the desktop app, ⋮ → **Mute** on Android: off → 1 hour → 1 day → always; each tap takes the next step, and the menu stays open until you pick. In the list a muted chat or group has a struck bell beside its name, in the terminal a dim **~** before its count. A muted chat makes no sound and no notification; its unread count still grows, and a new contact request always alerts. On Android, a wake-up that arrives while the app is locked cannot tell which chat it is for, so it still says "New message".
 
-**Mentions:** in a group, write `@` and someone's nickname (`@ann`) to reach them even if they muted the group: their app notices its own name in the text and alerts anyway (the desktop app and Android; the terminal has no group alerts). Nothing new is sent: a mention is plain text, and only the person's own app recognizes it.
+**Mentions:** in a group, write `@` and someone's nickname (`@ann`) to reach them even if they muted the group: their app notices its own name in the text and alerts anyway (the desktop app and Android; the terminal has no group alerts). The main admin and the other admins can write `@all` to reach everyone in a muted group; `@here` means the same “everyone”, not “who is online” — termchat has no online list. From anyone else those words are plain text. Nothing new is sent: a mention is plain text, and only the receiving app recognizes it.
 
 ## Export a chat
 

@@ -672,6 +672,29 @@ pub fn mentions(text: &str, nickname: &str) -> bool {
     })
 }
 
+/// Whether a group text names us, or everyone when an admin may say so
+/// (ADR-072). Decided once, when the text first enters the history.
+fn group_mention_alert(
+    group: &data::Group,
+    ours: &[Ed25519Key],
+    identity_nickname: &str,
+    sender: &Ed25519Key,
+    text: &str,
+) -> bool {
+    // ADR-067, section 7: the effective group base name is the only
+    // wake-up word; before a roster names us, our identity nickname.
+    let mut keys = group.members().iter().filter(|m| ours.contains(&m.ed25519));
+    let personal = match keys.next() {
+        Some(m) => group
+            .base_name_of(&m.ed25519)
+            .is_some_and(|name| mentions(text, &name)),
+        None => mentions(text, identity_nickname),
+    };
+    let wake_all =
+        group.admin_keys().contains(sender) && (mentions(text, "all") || mentions(text, "here"));
+    personal || wake_all
+}
+
 /// Drops messages `rows` that are not on their way; how many went.
 fn drop_rows(messages: &mut Vec<Msg>, rows: &[usize]) -> usize {
     let (before, mut row) = (messages.len(), 0);
@@ -2040,29 +2063,15 @@ impl Engine {
         self.quiet_muted(before);
     }
 
-    /// A muted chat or group still counts unread, without a sound or a
-    /// notification; a stranger's request is never muted, nor a group
-    /// message that mentions us by `@nickname` (PLAN Q3). Our "do not
-    /// disturb" (ADR-068) mutes every chat but those marked to notify, and
-    /// every group. From `before` on.
+    /// A muted chat still counts unread, without a sound or a notification;
+    /// a stranger's request is never muted. A group mute is applied where
+    /// each row is accepted, because one relay event can accept a batch;
+    /// mention exceptions are decided with that row (PLAN Q3, ADR-072). Our
+    /// "do not disturb" (ADR-068) mutes every chat but those marked to
+    /// notify, and every group. From `before` on.
     fn quiet_muted(&mut self, before: usize) {
-        let ours: Vec<Ed25519Key> = (0..self.cores.len()).map(|s| self.key_of(s)).collect();
         let dnd = self.dnd();
         let data = &self.data;
-        let mentioned = |g: &data::Group| {
-            let Some(last) = g.messages.last().filter(|m| !m.mine) else {
-                return false;
-            };
-            // ADR-067, section 7: the effective group base name is the only
-            // wake-up word; before a roster names us, our identity nickname.
-            let mut keys = g.members().iter().filter(|m| ours.contains(&m.ed25519));
-            match keys.next() {
-                Some(m) => g
-                    .base_name_of(&m.ed25519)
-                    .is_some_and(|name| mentions(&last.text, &name)),
-                None => mentions(&last.text, &data.nickname),
-            }
-        };
         let mut n = 0;
         self.happened.retain(|h| {
             n += 1;
@@ -2077,12 +2086,7 @@ impl Engine {
                         .contacts
                         .iter()
                         .any(|c| c.key == *key && (muted(c.muted_until) || (dnd && !c.dnd_notify))),
-                    Happened::GroupAlert { group } => {
-                        !dnd && !data
-                            .groups
-                            .iter()
-                            .any(|g| g.id == *group && muted(g.muted_until) && !mentioned(g))
-                    }
+                    Happened::GroupAlert { .. } => !dnd,
                     _ => true,
                 }
         });
@@ -6417,15 +6421,251 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// ADR-072, test 5: when one key unlocks a batch, each text decides its
+    /// own alert; the newest text cannot speak for the whole batch.
+    #[tokio::test]
+    async fn early_group_messages_are_filtered_one_by_one() {
+        for (name, texts, want) in [
+            ("mention-first", vec!["@me first", "plain later"], 1),
+            ("mention-last", vec!["plain first", "@me last"], 1),
+        ] {
+            let (mut e, dir) = offline(&format!("early-{name}"));
+            let mut sender = Client::default();
+            let identity = sender.identity();
+            let me = e.me();
+            let g = e.create_group("ops").unwrap();
+            let gid = e.data.groups[g].id;
+            {
+                let group = &mut e.data.groups[g];
+                let roster = group.roster.as_mut().unwrap();
+                roster.members.push(proto::RosterMember {
+                    ed25519: identity.ed25519,
+                    curve25519: identity.curve25519,
+                    nickname: "ann".into(),
+                    reader: [8; 16],
+                });
+                roster.members.push(proto::RosterMember {
+                    ed25519: me,
+                    curve25519: me,
+                    nickname: "me".into(),
+                    reader: [9; 16],
+                });
+                group.muted_until = Some(u64::MAX);
+            }
+            sender.group_start(gid, now()).unwrap();
+            let key = sender.group_key(&gid).unwrap().to_vec();
+            for (n, text) in texts.iter().enumerate() {
+                let body = Body::Message {
+                    id: n as u64 + 1,
+                    sent_at: now(),
+                    expires_in: None,
+                    reply_to: None,
+                    text: (*text).into(),
+                };
+                let bytes = sender.group_encrypt(gid, body).unwrap();
+                e.data.groups[g].early.push(bytes);
+            }
+            e.happened.clear();
+            e.group_key_from(
+                identity.ed25519,
+                Body::GroupKey {
+                    group: gid,
+                    key: proto::SecretBytes(key),
+                },
+            );
+            e.quiet_muted(0);
+            let alerts = e
+                .happened
+                .iter()
+                .filter(|h| matches!(h, Happened::GroupAlert { group } if *group == gid))
+                .count();
+            assert_eq!(alerts, want, "{name}");
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
+    fn mention_group(e: &mut Engine) -> (usize, Ed25519Key, Ed25519Key, Ed25519Key, Ed25519Key) {
+        let (main, helper, moderator, ordinary) = ([1; 32], [2; 32], [3; 32], [4; 32]);
+        let me = e.me();
+        let gid = [7; 16];
+        let members = [main, helper, moderator, ordinary, me];
+        let roster_members = members
+            .iter()
+            .enumerate()
+            .map(|(n, key)| proto::RosterMember {
+                ed25519: *key,
+                curve25519: *key,
+                nickname: if *key == me {
+                    "me".into()
+                } else {
+                    format!("m{n}")
+                },
+                reader: [(n + 1) as u8; 16],
+            })
+            .collect();
+        let admins = vec![main, helper];
+        let admin_list = proto::AdminList {
+            group: gid,
+            no: 1,
+            signer: main,
+            admins,
+            resign: None,
+            signature: [0; 64],
+        };
+        let moderator_list = proto::ModeratorList {
+            group: gid,
+            no: 1,
+            signer: main,
+            admin_signature: [0; 64],
+            moderators: vec![moderator],
+            signature: [0; 64],
+        };
+        e.data.groups.push(data::Group {
+            id: gid,
+            roster: Some(proto::Roster {
+                group: gid,
+                no: 1,
+                admin: main,
+                name: "ops".into(),
+                members: roster_members,
+                expires_in: None,
+                signature: [0; 64],
+            }),
+            admins: vec![admin_list],
+            moderators: vec![moderator_list],
+            muted_until: Some(u64::MAX),
+            ..Default::default()
+        });
+        (e.data.groups.len() - 1, main, helper, moderator, ordinary)
+    }
+
+    fn group_body_alerts(e: &mut Engine, g: usize, device: Ed25519Key, body: Body) -> bool {
+        e.happened.clear();
+        e.group_body(g, device, body);
+        e.quiet_muted(0);
+        let gid = e.data.groups[g].id;
+        e.happened
+            .iter()
+            .any(|h| matches!(h, Happened::GroupAlert { group } if *group == gid))
+    }
+
+    fn say_group(e: &mut Engine, g: usize, device: Ed25519Key, id: u64, text: &str) -> bool {
+        group_body_alerts(
+            e,
+            g,
+            device,
+            Body::Message {
+                id,
+                sent_at: now(),
+                expires_in: None,
+                reply_to: None,
+                text: text.into(),
+            },
+        )
+    }
+
+    /// ADR-072, test 2: only the main admin and helper admins wake everyone;
+    /// the word keeps the nickname boundary rule.
+    #[tokio::test]
+    async fn wake_all_breaks_mute_only_for_admins() {
+        let (mut e, dir) = offline("wake-all-admins");
+        let (g, main, helper, moderator, ordinary) = mention_group(&mut e);
+        assert_eq!(e.data.groups[g].moderator_keys(), [moderator]);
+        let mut id = 0;
+        for (who, text) in [
+            (main, "@all look"),
+            (main, "@HERE look"),
+            (helper, "@all look"),
+            (helper, "@here look"),
+        ] {
+            id += 1;
+            assert!(say_group(&mut e, g, who, id, text), "{text}");
+        }
+        for who in [ordinary, moderator] {
+            id += 1;
+            assert!(!say_group(&mut e, g, who, id, "@all look"));
+        }
+        let other = [5; 32];
+        let me = e.me();
+        e.data.groups[g].member_devices.push((
+            me,
+            proto::DeviceList {
+                identity: me,
+                no: 1,
+                devices: vec![
+                    proto::Device {
+                        ed25519: me,
+                        curve25519: me,
+                        proof: [0; 64],
+                    },
+                    proto::Device {
+                        ed25519: other,
+                        curve25519: other,
+                        proof: [0; 64],
+                    },
+                ],
+                signature: [0; 64],
+            },
+            vec![(other, [6; 16])],
+        ));
+        id += 1;
+        assert!(!say_group(&mut e, g, other, id, "@me look"));
+        for text in [
+            "@allison look",
+            "@all2 look",
+            "@here2 look",
+            "@all-access look",
+        ] {
+            id += 1;
+            assert!(!say_group(&mut e, g, main, id, text), "{text}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// ADR-072, test 4: do not disturb beats every mention; polls and events
+    /// never use the mention exception, while unread still counts.
+    #[tokio::test]
+    async fn do_not_disturb_suppresses_every_group_mention() {
+        let (mut e, dir) = offline("group-mention-dnd");
+        let (g, main, _, _, ordinary) = mention_group(&mut e);
+        e.set_status_enabled(true);
+        e.set_my_status(true, None, Some(now() + 60)).unwrap();
+        let unread = e.data.groups[g].unread;
+        assert!(!say_group(&mut e, g, ordinary, 1, "@me look"));
+        assert!(!say_group(&mut e, g, main, 2, "@all look"));
+        assert_eq!(e.data.groups[g].unread, unread + 2);
+
+        e.clear_my_status().unwrap();
+        let poll = Body::Poll {
+            id: 3,
+            sent_at: now(),
+            expires_in: None,
+            question: "@all vote".into(),
+            options: vec!["yes".into(), "no".into()],
+            multi: false,
+        };
+        assert!(!group_body_alerts(&mut e, g, main, poll));
+        let event = Body::Event {
+            id: 4,
+            sent_at: now(),
+            expires_in: None,
+            title: "@all meet".into(),
+            starts_at: now() + 3600,
+            duration: None,
+            place: None,
+        };
+        assert!(!group_body_alerts(&mut e, g, main, event));
+        assert_eq!(e.data.groups[g].unread, unread + 4);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[tokio::test]
     async fn muted_chats_and_groups_stay_quiet() {
         let (mut e, dir) = offline("mute");
         e.data.push_person(contact(1, "loud"));
         e.data.push_person(contact(2, "quiet"));
-        let g = e.create_group("ops").unwrap();
+        let (g, _, _, _, ordinary) = mention_group(&mut e);
         e.data.contacts[1].muted_until = Some(u64::MAX);
-        e.data.groups[g].muted_until = next_mute(None);
-        let group = e.data.groups[g].id;
         let loud = Happened::Alert {
             key: [1; 32],
             request: false,
@@ -6440,7 +6680,6 @@ mod tests {
                 key: [2; 32],
                 request: true,
             },
-            Happened::GroupAlert { group },
         ];
         e.quiet_muted(0);
         assert_eq!(
@@ -6462,19 +6701,10 @@ mod tests {
         e.quiet_muted(0);
         assert_eq!(e.happened.len(), 1, "an expired mute is off");
 
-        // PLAN Q3: a message that says @me gets through the group's mute.
-        let said = |text: &str| {
-            let mut m = data::Msg::default();
-            m.text = text.into();
-            m.status = Status::Received;
-            m
-        };
-        for (text, heard) in [("@me look", 1), ("@meadow look", 0), ("look", 0)] {
-            e.data.groups[g].messages.push(said(text));
-            e.happened = vec![Happened::GroupAlert { group }];
-            e.quiet_muted(0);
-            assert_eq!(e.happened.len(), heard, "{text}");
-        }
+        assert!(!say_group(&mut e, g, ordinary, 1, "look"));
+        e.data.groups[g].muted_until = None;
+        assert!(say_group(&mut e, g, ordinary, 2, "look"));
+        e.data.groups[g].muted_until = Some(u64::MAX);
 
         let hour = next_mute(None).unwrap() - now();
         assert!((3599..=3600).contains(&hour));
