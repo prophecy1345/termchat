@@ -4411,10 +4411,16 @@ mod tests {
         }
         press(&mut main, ctrl('d'));
         press(&mut main, plain(KeyCode::Tab));
+        // Between the clock before and after: a second may pass in between.
+        let before = termchat_engine::engine::now();
         press(&mut main, plain(KeyCode::Enter));
+        let after = termchat_engine::engine::now();
         let w = main.engine.my_status().expect("saved");
         assert!(w.dnd && w.text.as_deref() == Some("away"));
-        assert_eq!(w.until, Some(termchat_engine::engine::now() + 3600));
+        assert!(
+            w.until
+                .is_some_and(|u| (before + 3600..=after + 3600).contains(&u))
+        );
         assert!(main.popup.is_none(), "saved closes");
 
         // Reopened: the current values, Ctrl+X clears.
