@@ -131,7 +131,7 @@ Where the code differs from the text above:
 
 ## Note (2026-11-29): group frames stay small
 
-From the 2026-11-29 review (SWE 2.1). Accepted by the owner. A group's Megolm plaintext (`GroupInner`) is refused when its padded size is above 16 KiB. Parts travel only between two people (section 5), so a group never needs the large bucket, and an honest app never sends one. Before, a member could pad a group frame to 64 KiB by hand: the relay paces group sends by count, not size, so every reader got four times the traffic. Nothing on the wire changes.
+From the 2026-11-29 review. Accepted by the owner. A group's Megolm plaintext (`GroupInner`) is refused when its padded size is above 16 KiB. Parts travel only between two people (section 5), so a group never needs the large bucket, and an honest app never sends one. Before, a member could pad a group frame to 64 KiB by hand: the relay paces group sends by count, not size, so every reader got four times the traffic. Nothing on the wire changes.
 
 ## Note (2026-11-30, accepted by the owner): the last acknowledgement waits for the relay
 

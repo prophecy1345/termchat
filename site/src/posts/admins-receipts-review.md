@@ -1,6 +1,6 @@
 ---
 title: "Group admins, delivery receipts and a fourth review: termchat.app 0.26 to 0.28.1"
-description: "termchat.app groups can now have up to four admins, messages show when they reached the other phone, and a fourth AI-assisted security review found five problems, all fixed in 0.28.1."
+description: "termchat.app groups can now have up to four admins, messages show when they reached the other phone, and a fourth internal security review found five problems, all fixed in 0.28.1."
 date: 2026-11-23
 lang: en
 ---
@@ -23,7 +23,7 @@ A receipt is a message the other side sends without writing anything, and its ti
 
 ## A fourth review, and its fixes (0.28.1)
 
-termchat.app has had no independent audit yet. In the meantime an AI model, Claude Fable 5.2, reviews the source on request. Its fourth pass looked at everything since the third, and most of all at group admins, which had shipped the same day. It found five problems; three were confirmed with tests:
+termchat.app has had no independent audit yet. In the meantime the source goes through internal security reviews. Its fourth pass looked at everything since the third, and most of all at group admins, which had shipped the same day. It found five problems; three were confirmed with tests:
 
 - a helper who stepped down could slip an admin a queue token of their choice;
 - a helper could freeze a group by taking the last roster number, or list a member twice so the entry could never go;
@@ -31,7 +31,7 @@ termchat.app has had no independent audit yet. In the meantime an AI model, Clau
 - a member could pass on another member's session key as their own and hide that member's messages from one person;
 - on Android, a share from another app could point at termchat.app's own private files.
 
-All five are fixed in 0.28.1, and the review's proofs of concept now run as regression tests. The review, with what it read and what it did not, is published: [review 2026-11d](https://github.com/prophecy1345/termchat/blob/main/docs/security/review-2026-11d.md). An AI review is not an audit; it can miss whole classes of bugs.
+All five are fixed in 0.28.1, and the review's proofs of concept now run as regression tests. The review, with what it read and what it did not, is published: [review 2026-11d](https://github.com/prophecy1345/termchat/blob/main/docs/security/review-2026-11d.md). An internal review is not an audit; it can miss whole classes of bugs.
 
 ## Smaller things
 

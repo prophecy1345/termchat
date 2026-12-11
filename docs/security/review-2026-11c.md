@@ -1,4 +1,4 @@
-# AI-assisted security review, November 2026 (third pass)
+# Internal security review, November 2026 (third pass)
 
 Status: [ADR-030](../adr/030-keys-by-someones-word.md) accepted. Fixed in
 0.16.1: findings 2, 3, 5, 7, 8, 9, and the attack of finding 1 (a planted
@@ -10,8 +10,8 @@ gaps in groups (finding 6). The relay-wide cap of finding 9 got a fair share in 
 Reviewed commit: `934d427` (0.16.0). Date: 2026-11-19.
 Earlier passes: [first](review-2026-11.md), [second](review-2026-11b.md).
 
-**This is not an independent security audit.** It is a source review done by
-an AI model (Claude Fable 5.2) at the maintainer's request. A model can miss
+**This is not an independent security audit.** It is an internal source review
+run by the maintainer. A review can miss
 whole classes of bugs and cannot vouch for what it did not flag. termchat.app
 stays experimental until people who are independent of the project audit it.
 

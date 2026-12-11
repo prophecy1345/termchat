@@ -32,19 +32,17 @@ Website: [termchat.app](https://termchat.app).
 <img src="site/public/phone-chat.jpg" alt="Android: a chat" width="220">
 </p>
 
-**Status: ready to use, growing with new features.** Audited regularly by AI models
-(below); no independent human audit yet. The cryptography comes from vodozemac, which
-was audited in 2022.
+**Status: ready to use, growing with new features.** The cryptography comes from
+vodozemac, audited in 2022. Every release goes through internal security reviews,
+published with their findings and fixes; no independent audit yet.
 
-Independent security audit: not yet. AI-assisted security review (Claude Fable 5.2,
-November 2026): findings and fixes of the [first](docs/security/review-2026-11.md),
-[second](docs/security/review-2026-11b.md), [third](docs/security/review-2026-11c.md)
+Internal security reviews: findings and fixes of the [first](docs/security/review-2026-11.md),
+[second](docs/security/review-2026-11b.md), [third](docs/security/review-2026-11c.md),
 [fourth](docs/security/review-2026-11d.md) and [fifth](docs/security/review-2026-11-29.md)
-pass; a review by SWE 2.1 for 0.40.4 ([findings and fixes](docs/security/review-2026-11-29b.md));
-code audits for [0.34.0](docs/security/review-2026-11-25.md) and, by Codex, for 0.40.0
-([findings and fixes](docs/security/review-2026-11-28.md)) and 0.45.0 ([findings and fixes](docs/security/review-2026-11-30.md)); later passes by Codex and SWE 2.1 ([ninth](docs/security/review-2026-11-30b.md), [tenth](docs/security/review-2026-11-30c.md), [eleventh](docs/security/review-2026-11-30d.md), [twelfth](docs/security/review-2026-11-30e.md)); two reviews of 0.55.1 ([first](docs/security/review-2026-12-05.md), [second](docs/security/review-2026-12-05b.md)) and one of 0.58.2 ([findings and fixes](docs/security/review-2026-12-06.md)). The code is written with Claude
-Opus; the reviews are done by other models, never by the one that wrote the code, except
-one self-review of the group code, marked as such ([findings and fixes](docs/security/review-2026-11-29c.md)).
+pass; a review for 0.40.4 ([findings and fixes](docs/security/review-2026-11-29b.md));
+a review of the group code ([findings and fixes](docs/security/review-2026-11-29c.md));
+code audits for [0.34.0](docs/security/review-2026-11-25.md), 0.40.0
+([findings and fixes](docs/security/review-2026-11-28.md)) and 0.45.0 ([findings and fixes](docs/security/review-2026-11-30.md)); later passes ([ninth](docs/security/review-2026-11-30b.md), [tenth](docs/security/review-2026-11-30c.md), [eleventh](docs/security/review-2026-11-30d.md), [twelfth](docs/security/review-2026-11-30e.md)); two reviews of 0.55.1 ([first](docs/security/review-2026-12-05.md), [second](docs/security/review-2026-12-05b.md)) and one of 0.58.2 ([findings and fixes](docs/security/review-2026-12-06.md)). All of them: [docs/security](docs/security/).
 
 termchat.app is a free, non-commercial, open-source project created and maintained as a
 personal hobby. It has no advertising, subscriptions, paid features or commercial

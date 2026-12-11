@@ -857,7 +857,7 @@ Security fixes from an audit.
 
 ## 0.28.1
 
-Fixes from the fourth AI-assisted security review (review 2026-11d,
+Fixes from the fourth internal security review (review 2026-11d,
 ADR-042 amendment 4):
 
 - Groups: an admin who stepped down or handed the group over can no

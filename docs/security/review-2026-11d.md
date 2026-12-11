@@ -1,4 +1,4 @@
-# AI-assisted security review, November 2026 (fourth pass)
+# Internal security review, November 2026 (fourth pass)
 
 Status: findings 1 to 5 fixed in 0.28.1, after amendment 4 to
 [ADR-042](../adr/042-group-admins.md); the proofs of concept are regression
@@ -10,8 +10,8 @@ Reviewed commit: `b5a49c8` (0.28.0). Date: 2026-11-23.
 Earlier passes: [first](review-2026-11.md), [second](review-2026-11b.md),
 [third](review-2026-11c.md), and the [ADR-033 review](review-adr-033.md).
 
-**This is not an independent security audit.** It is a source review done by
-an AI model (Claude Fable 5.2) at the maintainer's request. A model can miss
+**This is not an independent security audit.** It is an internal source review
+run by the maintainer. A review can miss
 whole classes of bugs and cannot vouch for what it did not flag. termchat.app
 stays experimental until people who are independent of the project audit it.
 

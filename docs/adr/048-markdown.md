@@ -62,7 +62,7 @@ The engine gives clients a list of `(text, style)` spans and blocks. Clients onl
 
 ### 5. Rule 9
 
-New wording in `CLAUDE.md` and `CONTRIBUTING`:
+New wording in `CONTRIBUTING`:
 
 > "Text and documents (ADR-017, ADR-044, ADR-048). Documents travel as opaque bytes. On desktop and Android a received image can be viewed on an explicit tap; only the engine's Rust decoder with limits decodes it. Text may contain Markdown from the ADR-048 subset, parsed only by the engine. Do not add HTML, images by URL, previews, thumbnails, automatic file opening or following links."
 

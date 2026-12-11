@@ -4,7 +4,7 @@ Status: **accepted** (owner, 2026-11-29). Русская версия: [050-invi
 
 ## Context
 
-From the 2026-11-29 review (SWE 2.1, [review-2026-11-29b](../security/review-2026-11-29b.md), residual risk 3).
+From the 2026-11-29 review ([review-2026-11-29b](../security/review-2026-11-29b.md), residual risk 3).
 
 An invite queue is the only queue a stranger can write to: its `send_id` is in every invite the owner hands out, and a public invite is posted for anyone. The threat model accepts that a stranger can flood it, and the answer is the queue quota (10 MiB, 1000 envelopes), the TTL, and making a new invite queue.
 

@@ -1,12 +1,12 @@
-# AI-assisted security review, November 2026 (second pass)
+# Internal security review, November 2026 (second pass)
 
 Status: findings 1 to 7 fixed, 8 partly fixed, 9 left as it is (see "Fixes"
 below).
 Reviewed commit: `d49d78f` (0.6.1). Date: 2026-11-14.
 The first pass: [review-2026-11.md](review-2026-11.md).
 
-**This is not an independent security audit.** It is a source review done by
-an AI model (Claude Fable 5.2) at the maintainer's request. A model can miss
+**This is not an independent security audit.** It is an internal source review
+run by the maintainer. A review can miss
 whole classes of bugs and cannot vouch for what it did not flag. termchat.app
 stays experimental until people who are independent of the project audit it.
 

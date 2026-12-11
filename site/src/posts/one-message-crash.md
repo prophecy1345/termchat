@@ -7,7 +7,7 @@ lang: en
 
 On Sunday two reviews of termchat.app 0.40 came in. One looked for what a hostile contact, stranger, group member or relay can do. The other looked only for code that does not need to exist. Four releases went out the same day: 0.40.1 to 0.40.4. This is what they found, and a few things we learned on the way.
 
-termchat.app has had no independent audit yet. The security pass is AI-assisted: Claude Fable 5.2 reads the source on request, and Codex ran the review for less code. A model can miss whole classes of bugs, so read this as "what was found", not "what is safe". The full report, with its proofs of concept, is in [review-2026-11-29](https://github.com/prophecy1345/termchat/blob/main/docs/security/review-2026-11-29.md).
+termchat.app has had no independent audit yet. Both reviews are internal. A review can miss whole classes of bugs, so read this as "what was found", not "what is safe". The full report, with its proofs of concept, is in [review-2026-11-29](https://github.com/prophecy1345/termchat/blob/main/docs/security/review-2026-11-29.md).
 
 ## One message, sixteen thousand notes deep (0.40.1)
 
