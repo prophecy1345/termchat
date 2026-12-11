@@ -288,3 +288,37 @@ The confidentiality benefit depends on migrating existing state, not on a user d
 - Android: a small `StateKeyStore` class, StrongBox fallback, alias deletion on every wipe, instrumentation/emulator checks.
 - Documents: threat model and Android guide in both languages, `CHANGELOG.md` under `## Unreleased` in the implementation phase.
 - No relay change and no new dependency.
+
+## Amendment 1: a fresh DEK where a copy could know the old one (proposed, 2026-12-11)
+
+Status: **Proposed**. Source: security audit 2026-12-11, finding 1 ([review-2026-12-11.md](../security/review-2026-12-11.md)).
+
+### Problem
+
+The DEK of a state file never changes today. Three paths hand it to a copy that the platform key does not protect:
+
+1. **Restore.** `restore` writes the backup's own bytes as the state, so the restored state keeps the backup's DEK. Migration (section 5, step 2) keeps that DEK too. Anyone with the backup file and its password can therefore read every later snapshot of `state`, version 2 included, without Keystore.
+2. **Migration.** A copy of the version-1 file taken before migration can still be brute-forced offline (that is the gap ADR-070 closes only from migration on). Its password gives the DEK, and the DEK opens every later version-2 body.
+3. **Password change in version 1** (desktop, terminal, and Android before its first backup). `rekey` re-wraps the same DEK. An old copy plus the old password still opens the current file, so changing a leaked password does not protect what is written after the change.
+
+Section 7 keeps the DEK in version 2 on purpose, and that stays: an old version-2 snapshot already needs the platform key, so it gives no offline path.
+
+### Decision (proposed)
+
+1. **New core operation, no new cryptography.** `store::fresh_dek(key, password)`: a new random 32-byte DEK, the real slot re-wrapped under the password exactly as `rekey` does, the duress slot copied unchanged (it wraps the duress marker, not the DEK, so the unknown duress password is not needed). The caller then seals the body under the new key as for any save. Same primitives and layout as ADR-003; only the moment a DEK is created changes.
+2. **Restore** (all platforms): the restored state is written under a fresh DEK, not as the backup's bytes. The backup file itself is unchanged and still opens with its password. The duress slot of the backup carries over, so its duress password keeps working on the restored state, as today.
+3. **Migration to version 2** takes a fresh DEK in step 2. It needs the password, so migration runs only where the password is in hand: at unlock and at restore. "Migration happens immediately after `backup`" (section 5) becomes "at the next unlock after the first backup". Until then the file stays version 1, as it does today before a backup.
+4. **Password change in version 1** also takes a fresh DEK; the body is rewritten anyway in version 1, so the commit is still the one atomic state write. Version 2 is unchanged (section 7).
+5. **Spool records keep opening.** Large-document spools (ADR-047) are sealed per record under the DEK of their time. They are not re-sealed: that would mean rewriting up to gigabytes with a crash window. Instead the state body keeps the replaced DEKs in a list, encrypted under the current DEK like everything else in the body. `open_record` tries the current DEK, then the listed ones. A listed key is dropped once no spool file written before its replacement remains. This adds nothing an attacker could use: whoever can read the body already reads the documents' references and the state, and the old DEK only opens records that the old copy could open anyway.
+6. **Not changed:** backup format, version-2 format, duress semantics, the relay and the protocol.
+
+### Tests
+
+- Restore: the restored state does not open with the backup's DEK; a later snapshot of `state` (version 1 and version 2) does not open with it; the backup's duress password still wipes.
+- Migration: the version-2 body does not open with the version-1 DEK; a document received before migration still opens after it, also after a restart.
+- Version-1 password change: the file after the change does not open with the old DEK; a held document still opens.
+- Crash windows: a failure before the state rename leaves the old file opening with the old password.
+
+### Cost
+
+Small: one core function, the key list in the engine's data, three call sites. No new dependency and no format version.
