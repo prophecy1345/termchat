@@ -513,20 +513,26 @@ pub struct MessageKey {
     pub author: Option<Vec<u8>>,
 }
 
-/// Where message `k` is in `msgs` now.
-fn row(msgs: &[Msg], k: MessageKey) -> std::result::Result<usize, String> {
+/// The engine key of a cross-FFI key; a malformed author key means it is gone.
+fn engine_key(k: &MessageKey) -> std::result::Result<MsgKey, String> {
     let author = k
         .author
-        .map(|a| <[u8; 32]>::try_from(a.as_slice()))
+        .as_deref()
+        .map(<[u8; 32]>::try_from)
         .transpose()
         .map_err(|_| String::from("the message is gone"))?;
-    let key = MsgKey {
+    Ok(MsgKey {
         id: k.id,
         mine: k.mine,
         at: k.at,
         author,
-    };
-    key.row(msgs)
+    })
+}
+
+/// Where message `k` is in `msgs` now.
+fn row(msgs: &[Msg], k: MessageKey) -> std::result::Result<usize, String> {
+    engine_key(&k)?
+        .row(msgs)
         .ok_or_else(|| String::from("the message is gone"))
 }
 
@@ -633,6 +639,75 @@ pub struct PinView {
     /// It is a thread's reply: tapping opens the thread at it (ADR-064).
     pub thread_root: Option<MessageKey>,
     pub text: String,
+}
+
+/// ADR-071: the stable identifier of the conversation a hit belongs to.
+#[derive(uniffi::Enum)]
+pub enum SearchHitChat {
+    Contact { fingerprint: String },
+    Group { id: String },
+}
+
+/// ADR-071: one display-ready hit in the snapshot. `row` is only a hint.
+#[derive(uniffi::Record)]
+pub struct SearchHitView {
+    pub chat: SearchHitChat,
+    pub chat_name: String,
+    pub key: MessageKey,
+    pub row: u32,
+    pub at: u64,
+    pub snippet: String,
+    /// Display-ready author in a group; none in a one-to-one chat or Notes.
+    pub author: Option<String>,
+}
+
+/// ADR-071: where a hit is now, resolved by its stable key under the lock.
+#[derive(uniffi::Record)]
+pub struct MessageTargetView {
+    pub place: Place,
+    pub row: u32,
+    /// The hit answers in this group thread: open the thread at the row.
+    pub thread_root: Option<MessageKey>,
+}
+
+fn search_hit_view(hit: engine::Hit) -> SearchHitView {
+    let chat = match hit.chat {
+        engine::HitChat::Contact(key) => SearchHitChat::Contact {
+            fingerprint: termchat_core::fingerprint(&key),
+        },
+        engine::HitChat::Group(id) => SearchHitChat::Group { id: hex(&id) },
+    };
+    SearchHitView {
+        chat,
+        chat_name: hit.chat_name,
+        key: view_key(hit.key),
+        row: u32::try_from(hit.row).unwrap_or(u32::MAX),
+        at: hit.at,
+        snippet: hit.snippet,
+        author: hit.author,
+    }
+}
+
+/// The current target of `key` in `msgs`; `hint` is trusted only after the
+/// key comparison. `thread_root` is set only for an answer inside a thread.
+fn message_target(
+    msgs: &[Msg],
+    threads: Option<&engine::ThreadIndex>,
+    key: &MsgKey,
+    hint: usize,
+    place: Place,
+) -> Option<MessageTargetView> {
+    let row = engine::hit_row(msgs, key, hint)?;
+    let in_thread = threads.is_some_and(|t| t.in_thread(row));
+    let thread_root = threads
+        .and_then(|t| t.root(row))
+        .filter(|_| in_thread)
+        .map(|root| msg_key(&msgs[root]));
+    Some(MessageTargetView {
+        place,
+        row: u32::try_from(row).unwrap_or(u32::MAX),
+        thread_root,
+    })
 }
 
 #[derive(uniffi::Record)]
@@ -1301,13 +1376,17 @@ fn secret_code(m: &Msg, later: &[Msg]) -> String {
     if answered { String::new() } else { code }
 }
 
-fn msg_key(m: &Msg) -> MessageKey {
+fn view_key(key: MsgKey) -> MessageKey {
     MessageKey {
-        id: m.id,
-        mine: m.mine,
-        at: m.at,
-        author: m.author.map(Vec::from),
+        id: key.id,
+        mine: key.mine,
+        at: key.at,
+        author: key.author.map(Vec::from),
     }
+}
+
+fn msg_key(m: &Msg) -> MessageKey {
+    view_key(MsgKey::of(m))
 }
 
 /// One message for the app; `group` when it is a group's (ADR-027).
@@ -2104,6 +2183,58 @@ impl Account {
 
     pub fn group_messages(&self, group: u32) -> Result<Vec<MessageView>> {
         self.with_group(group, |e, g| group_msg_views(e, g))
+    }
+
+    /// ADR-071: a newest-first snapshot of the unlocked in-memory history.
+    pub fn search_all(&self, query: String, limit: u32) -> Vec<SearchHitView> {
+        self.lock()
+            .search_all(&query, limit as usize)
+            .into_iter()
+            .map(search_hit_view)
+            .collect()
+    }
+
+    /// ADR-071: resolve a hit again when it is chosen. Its conversation id
+    /// and message key are stable; its snapshot row is only a hint.
+    pub fn find_message(&self, hit: SearchHitView) -> Result<MessageTargetView> {
+        let key = engine_key(&hit.key)?;
+        let hint = usize::try_from(hit.row).unwrap_or(usize::MAX);
+        let e = self.lock();
+        let gone = || String::from("the message is gone");
+        match hit.chat {
+            SearchHitChat::Contact { fingerprint } => {
+                let i = e
+                    .data
+                    .contacts
+                    .iter()
+                    .take(e.data.people())
+                    .position(|c| termchat_core::fingerprint(&c.key) == fingerprint)
+                    .ok_or_else(gone)?;
+                let place = Place::Chat { index: i as u32 };
+                message_target(&e.data.contacts[i].messages, None, &key, hint, place)
+                    .ok_or_else(gone)
+                    .map_err(Into::into)
+            }
+            SearchHitChat::Group { id } => {
+                let g = e
+                    .data
+                    .groups
+                    .iter()
+                    .position(|g| hex(&g.id) == id)
+                    .ok_or_else(gone)?;
+                let threads = e.group_threads(g);
+                let place = Place::Group { index: g as u32 };
+                message_target(
+                    &e.data.groups[g].messages,
+                    threads.as_ref(),
+                    &key,
+                    hint,
+                    place,
+                )
+                .ok_or_else(gone)
+                .map_err(Into::into)
+            }
+        }
     }
 
     pub fn group_thread_messages(&self, group: u32, msg: MessageKey) -> Result<Vec<MessageView>> {
@@ -3359,10 +3490,9 @@ mod tests {
         assert_eq!(answers(&theirs, &later[..1], false).len(), 2);
     }
 
-    #[test]
-    fn thread_views_carry_the_engine_index_without_kotlin_work() {
+    /// Three messages in one group thread: root, our answer, their answer.
+    fn thread_msgs() -> Vec<Msg> {
         use termchat_core::proto::Ref;
-        use termchat_engine::engine::threads;
 
         let msg = |id, mine, at, reply_to| {
             let mut m = Msg::default();
@@ -3397,6 +3527,85 @@ mod tests {
             ),
         ];
         termchat_engine::data::bind_quotes(&mut msgs);
+        msgs
+    }
+
+    #[test]
+    fn a_message_target_checks_the_key_at_the_hint() {
+        use termchat_engine::engine::threads;
+
+        let mut msgs = thread_msgs();
+        let index = threads(&msgs);
+        let key = MsgKey::of(&msgs[2]);
+        // The hint names another row: it is only a hint, never a substitute.
+        let target =
+            message_target(&msgs, Some(&index), &key, 1, Place::Group { index: 4 }).unwrap();
+        assert!(matches!(target.place, Place::Group { index: 4 }));
+        assert_eq!(target.row, 2);
+        assert_eq!(target.thread_root.map(|k| k.id), Some(Some(1)));
+        // A root is a main-feed target: it carries no thread key.
+        let root = message_target(
+            &msgs,
+            Some(&index),
+            &MsgKey::of(&msgs[0]),
+            0,
+            Place::Group { index: 4 },
+        )
+        .unwrap();
+        assert_eq!(root.row, 0);
+        assert!(root.thread_root.is_none());
+        msgs[2].deleted = true;
+        assert!(message_target(&msgs, Some(&index), &key, 2, Place::Group { index: 4 }).is_none());
+    }
+
+    #[test]
+    fn search_all_returns_hits_and_resolves_their_target() {
+        let dir = std::env::temp_dir().join(format!("termchat-ffi-search-{}", std::process::id()));
+        let a = setup(
+            dir.display().to_string(),
+            "ws://localhost:1/".into(),
+            None,
+            false,
+            "ffi".into(),
+            "correct horse battery staple 42".into(),
+            Arc::new(Quiet),
+            wrapper(),
+        )
+        .unwrap();
+        a.poll.abort();
+        let n = {
+            let mut e = a.lock();
+            let n = e.notes().unwrap();
+            e.send(n, "needle in notes").unwrap();
+            n
+        };
+        let hits = a.search_all("NEEDLE".into(), 50);
+        assert_eq!(hits.len(), 1);
+        match &hits[0].chat {
+            SearchHitChat::Contact { fingerprint } => {
+                let expected = {
+                    let e = a.lock();
+                    termchat_core::fingerprint(&e.data.contacts[n].key)
+                };
+                assert_eq!(fingerprint, &expected);
+            }
+            SearchHitChat::Group { .. } => panic!("notes are a contact"),
+        }
+        assert_eq!(hits[0].snippet, "needle in notes");
+        let rows = a.messages(n as u32).unwrap().len();
+        let target = a.find_message(hits.into_iter().next().unwrap()).unwrap();
+        assert!(matches!(target.place, Place::Chat { index } if index as usize == n));
+        assert_eq!(target.row as usize, rows - 1);
+        assert!(target.thread_root.is_none());
+        drop(a);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn thread_views_carry_the_engine_index_without_kotlin_work() {
+        use termchat_engine::engine::threads;
+
+        let msgs = thread_msgs();
         let index = threads(&msgs);
         let quotes = quote_rows(&msgs);
         let root = msg_view(&msgs[0], 0, &msgs, &quotes, None, [0; 32], Some(&index));
