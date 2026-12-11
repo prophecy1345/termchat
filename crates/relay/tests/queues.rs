@@ -635,6 +635,8 @@ async fn a_malformed_frame_costs_the_ip_budget() {
     .await;
     let mut a = Ws::new(&url).await;
     a.0.send(Message::Binary(vec![0xff].into())).await.unwrap();
+    // The relay closes `a` after charging it: wait, or `b` may come first.
+    while let Some(Ok(_)) = tokio::time::timeout(WAIT, a.0.next()).await.unwrap() {}
     let mut b = Ws::raw(&url).await;
     assert_eq!(b.recv().await, err(None, ErrorCode::RateLimited));
 }
