@@ -48,12 +48,15 @@ mod receipts;
 #[path = "status.rs"]
 mod status;
 pub use status::{STATUS_DURATIONS, status_label, status_text};
+#[path = "search.rs"]
+mod search;
 #[path = "threads.rs"]
 mod threads;
 use crate::relay::jitter;
 use crate::{Bridges, Dial, Error, Event, Relay, parse_version, password};
 pub use group::GroupScriptError;
 pub use packs::PackInstall;
+pub use search::{Hit, HitChat, hit_row, search_rows};
 use subtle::ConstantTimeEq;
 pub use threads::{ThreadIndex, ThreadSummary, threadable, threads};
 
