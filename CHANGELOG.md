@@ -3,6 +3,11 @@
 Shown inside termchat.app: Ctrl+P, n in the terminal, Settings → What's new in
 the desktop app.
 
+## 0.70.1
+
+- The encryption library (vodozemac) is updated to 0.12.0. Nothing changes
+  in how the app looks or works; your saved state and sessions carry over.
+
 ## 0.70.0
 
 - **Android: received images are decoded in a separate isolated process.**
