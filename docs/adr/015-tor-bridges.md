@@ -98,11 +98,13 @@ Facts that shape the decision (checked 2026-10-19):
 
 ## At implementation (2026-10-19)
 
-- **Source and signature.** lyrebird 0.8.1 is a git submodule in
-  `third_party/lyrebird`, at commit `0b10edbb`. Its tag is signed by
-  Shelikhoo <shelikhoo@torproject.org>, checked with the key that the Tor
-  Project's GitLab publishes for that account.
-- **Build.** `scripts/build-lyrebird.sh` uses Go `go1.27.2` (pinned with
+- **Source and signature.** lyrebird 0.10.1 is a git submodule in
+  `third_party/lyrebird`, at commit `0332f937`. Its tag is signed by
+  Cecylia Bocovich <cohosh@torproject.org> (key `5A618CE8 40883942 BAF1334F
+  009DE379 FD9B7B90`), checked with the key that the Tor Project's GitLab
+  publishes for that account. (Until 0.70.1: 0.8.1 at `0b10edbb`, signed by
+  Shelikhoo; moved for the Pion DTLS and STUN fixes, audit 2026-12-11.)
+- **Build.** `scripts/build-lyrebird.sh` uses Go `go1.27.5` (pinned with
   `GOTOOLCHAIN`), `-trimpath`, no VCS stamp or build id. Two builds gave the
   same bytes.
   - On Android it links against bionic (cgo, with the NDK's clang). A static

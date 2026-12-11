@@ -23,6 +23,6 @@ fi
 # and 0.32): on any proxy error fetch from the source instead. go.sum still
 # checks every module's hash, so nothing else can come in.
 GOPROXY=${GOPROXY:-https://proxy.golang.org|direct} \
-GOTOOLCHAIN=go1.27.2 GOFLAGS=-mod=readonly CGO_ENABLED=$cgo GOOS=$1 GOARCH=$2 \
+GOTOOLCHAIN=go1.27.5 GOFLAGS=-mod=readonly CGO_ENABLED=$cgo GOOS=$1 GOARCH=$2 \
     go build -trimpath -buildvcs=false -ldflags="-s -w -buildid= -checklinkname=0" \
     -o "$out" ./cmd/lyrebird

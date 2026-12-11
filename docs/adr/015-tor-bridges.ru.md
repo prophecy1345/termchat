@@ -55,8 +55,8 @@ termchat подключается к onion-сервису relay через Arti 
 
 ## При реализации (2026-10-19)
 
-- **Исходники и подпись.** lyrebird 0.8.1 подключён git-подмодулем в `third_party/lyrebird`, коммит `0b10edbb`. Тег подписан Shelikhoo <shelikhoo@torproject.org>; подпись проверена ключом, который GitLab Tor Project публикует для этого аккаунта.
-- **Сборка.** `scripts/build-lyrebird.sh` использует Go `go1.27.2` (закреплён через `GOTOOLCHAIN`), `-trimpath`, без отметки VCS и build id. Две сборки дали одинаковые байты.
+- **Исходники и подпись.** lyrebird 0.10.1 подключён git-подмодулем в `third_party/lyrebird`, коммит `0332f937`. Тег подписан Cecylia Bocovich <cohosh@torproject.org> (ключ `5A618CE8 40883942 BAF1334F 009DE379 FD9B7B90`); подпись проверена ключом, который GitLab Tor Project публикует для этого аккаунта. (До 0.70.1: 0.8.1, коммит `0b10edbb`, подпись Shelikhoo; обновлено ради исправлений Pion DTLS и STUN, аудит 2026-12-11.)
+- **Сборка.** `scripts/build-lyrebird.sh` использует Go `go1.27.5` (закреплён через `GOTOOLCHAIN`), `-trimpath`, без отметки VCS и build id. Две сборки дали одинаковые байты.
   - На Android программа линкуется с bionic (cgo, через clang из NDK): статический бинарник на Go не находит там DNS-сервер, а webtunnel и snowflake без DNS не работают.
   - `-checklinkname=0` нужен зависимости `anet` из snowflake при Go 1.23 и новее.
 - **Размер.** Около 17 МБ без сжатия для каждой платформы.
