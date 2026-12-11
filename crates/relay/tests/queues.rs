@@ -621,6 +621,54 @@ async fn an_ip_over_its_bytes_cannot_reconnect() {
     assert_eq!(b.recv().await, err(None, ErrorCode::RateLimited));
 }
 
+/// Audit 2026-12-11, finding 5: a frame that does not decode is paid for
+/// before it closes the connection, so the IP cannot retry for free.
+#[tokio::test]
+async fn a_malformed_frame_costs_the_ip_budget() {
+    let url = start(Limits {
+        bytes_per_ip: Rate {
+            burst: 1.5,
+            per_sec: 0.001,
+        },
+        ..Limits::default()
+    })
+    .await;
+    let mut a = Ws::new(&url).await;
+    a.0.send(Message::Binary(vec![0xff].into())).await.unwrap();
+    let mut b = Ws::raw(&url).await;
+    assert_eq!(b.recv().await, err(None, ErrorCode::RateLimited));
+}
+
+/// Audit 2026-12-11, finding 5: pings count as frames like any other.
+#[tokio::test]
+async fn a_ping_flood_closes_the_connection() {
+    let url = start(Limits {
+        frames_per_connection: Rate {
+            burst: 3.0,
+            per_sec: 0.001,
+        },
+        ..Limits::default()
+    })
+    .await;
+    let mut w = Ws::new(&url).await;
+    for _ in 0..5 {
+        w.0.send(Message::Ping(Vec::new().into())).await.unwrap();
+    }
+    let ended = loop {
+        match tokio::time::timeout(WAIT, w.0.next()).await.unwrap() {
+            Some(Ok(Message::Ping(_) | Message::Pong(_))) => {}
+            Some(Ok(Message::Binary(b))) => {
+                assert_eq!(
+                    ServerFrame::decode(&b).unwrap(),
+                    err(None, ErrorCode::RateLimited)
+                );
+            }
+            _ => break true,
+        }
+    };
+    assert!(ended);
+}
+
 /// ADR-060: a connection that keeps sending to queues that do not exist goes.
 #[tokio::test]
 async fn sends_to_unknown_queues_close_the_connection() {

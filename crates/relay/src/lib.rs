@@ -669,10 +669,11 @@ async fn serve_client(
                 conn.asleep.store(false, Ordering::Relaxed);
                 match msg {
                     Some(Ok(Message::Binary(bytes))) => {
-                        let size = bytes.len();
+                        // Paid before decoding: a malformed frame costs the
+                        // budget too (audit 2026-12-11, finding 5).
+                        charge(shared, &mut mine, origin, bytes.len())?;
                         let frame = ClientFrame::decode(&bytes).map_err(ErrorCode::from)?;
-                        let (replies, backlog) =
-                            handle(shared, conn, &mut mine, origin, frame, size)?;
+                        let (replies, backlog) = handle(shared, conn, &mut mine, origin, frame)?;
                         for reply in replies {
                             send(shared, ws, &reply).await?;
                         }
@@ -681,7 +682,9 @@ async fn serve_client(
                             sent_up_to.insert(q, up_to);
                         }
                     }
-                    Some(Ok(Message::Ping(_) | Message::Pong(_))) => {}
+                    Some(Ok(Message::Ping(b) | Message::Pong(b))) => {
+                        charge(shared, &mut mine, origin, b.len())?;
+                    }
                     Some(Ok(Message::Text(_))) => return Err(ErrorCode::Malformed),
                     Some(Ok(Message::Close(_)) | Err(_)) | None => return Ok(()),
                 }
@@ -733,29 +736,50 @@ async fn send_backlog(shared: &Shared, ws: &mut WebSocket, q: QueueId) -> Result
     Ok(sent_up_to)
 }
 
-/// Handles one frame after `Hello`. `Err` closes the connection.
-fn handle(
+/// Takes one frame of `size` bytes, data or control, from the connection's
+/// and the IP's budgets. `Err` closes the connection.
+fn charge(
     shared: &Shared,
-    conn: &Arc<Conn>,
     mine: &mut ConnLimits,
     origin: Origin,
-    frame: ClientFrame,
     size: usize,
-) -> Result<(Vec<ServerFrame>, Backlog), ErrorCode> {
+) -> Result<(), ErrorCode> {
     let limits = &shared.config.limits;
     let now = Instant::now();
     // Flooding frames closes the connection.
     if !mine.frames.take(limits.frames_per_connection, now) {
         return Err(ErrorCode::RateLimited);
     }
+    let mut relay = shared.lock();
+    relay.stats.ingress[via(origin)] += size as u64;
     if !mine
         .bytes
         .take_n(limits.bytes_per_connection, size as f64, now)
     {
-        let mut relay = shared.lock();
-        relay.stats.ingress[via(origin)] += size as u64;
         return Err(over_budget(&mut relay, origin));
     }
+    if let Origin::Ip(ip) = origin
+        && !relay
+            .ingress
+            .entry(ip)
+            .or_insert_with(|| Bucket::full(limits.bytes_per_ip, now))
+            .take_n(limits.bytes_per_ip, size as f64, now)
+    {
+        return Err(over_budget(&mut relay, origin));
+    }
+    Ok(())
+}
+
+/// Handles one frame after `Hello`, already paid for. `Err` closes the connection.
+fn handle(
+    shared: &Shared,
+    conn: &Arc<Conn>,
+    mine: &mut ConnLimits,
+    origin: Origin,
+    frame: ClientFrame,
+) -> Result<(Vec<ServerFrame>, Backlog), ErrorCode> {
+    let limits = &shared.config.limits;
+    let now = Instant::now();
     // Checked before the lock: Equi-X takes this connection's time, not the relay's.
     let paid = match &frame {
         ClientFrame::CreateQueueSolved {
@@ -767,16 +791,6 @@ fn handle(
     };
     let mut relay = shared.lock();
     let relay = &mut *relay;
-    relay.stats.ingress[via(origin)] += size as u64;
-    if let Origin::Ip(ip) = origin
-        && !relay
-            .ingress
-            .entry(ip)
-            .or_insert_with(|| Bucket::full(limits.bytes_per_ip, now))
-            .take_n(limits.bytes_per_ip, size as f64, now)
-    {
-        return Err(over_budget(relay, origin));
-    }
     let unknown = |client_id| Ok((vec![error(client_id, ErrorCode::UnknownQueue)], None));
     // The owner's frames: a wrong token gets the same answer as no queue.
     let owned = |relay: &Relay, recv_id: &QueueId, token: &QueueToken| -> Result<bool, ErrorCode> {
@@ -1433,7 +1447,9 @@ async fn write(ws: &mut WebSocket, msg: Message, timeout: Duration) -> Result<()
 }
 
 async fn recv(ws: &mut WebSocket) -> Result<ClientFrame, ErrorCode> {
-    loop {
+    // Before Hello there is no budget yet: a few control frames, no more
+    // (audit 2026-12-11, finding 5).
+    for _ in 0..HELLO_CONTROL_FRAMES {
         match ws.recv().await {
             Some(Ok(Message::Binary(bytes))) => {
                 return ClientFrame::decode(&bytes).map_err(ErrorCode::from);
@@ -1442,7 +1458,10 @@ async fn recv(ws: &mut WebSocket) -> Result<ClientFrame, ErrorCode> {
             _ => return Err(ErrorCode::Malformed),
         }
     }
+    Err(ErrorCode::RateLimited)
 }
+
+const HELLO_CONTROL_FRAMES: usize = 8;
 
 #[cfg(test)]
 mod tests {
