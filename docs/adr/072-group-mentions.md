@@ -1,6 +1,6 @@
 # ADR-072: `@all` and mention labels in a group
 
-Status: **proposed**. Date: 2026-12-11. Русская версия: [072-group-mentions.ru.md](072-group-mentions.ru.md). PLAN.md K6. Builds on [ADR-025](025-replies-edits-reactions.md) (`Understands` and unknown kinds), [ADR-027](027-small-private-groups.md) (private groups, Megolm, no history for a newcomer), [ADR-028](028-second-device.md) (devices), [ADR-030](030-keys-by-someones-word.md) (unknown kinds and unreadable messages), [ADR-042](042-group-admins.md) (admins and moderators), [ADR-065](065-group-moderation-log.md) (the local moderation log), [ADR-067](067-group-nicknames.md) (effective group names, mention matching and catch-up registers), [ADR-068](068-status.md) (do not disturb) and [ADR-069](069-group-emoji-pack.md) (a shared register written by the main admin). The relay protocol does not change.
+Status: **accepted on 2026-12-11**. Date: 2026-12-11. Русская версия: [072-group-mentions.ru.md](072-group-mentions.ru.md). PLAN.md K6. Builds on [ADR-025](025-replies-edits-reactions.md) (`Understands` and unknown kinds), [ADR-027](027-small-private-groups.md) (private groups, Megolm, no history for a newcomer), [ADR-028](028-second-device.md) (devices), [ADR-030](030-keys-by-someones-word.md) (unknown kinds and unreadable messages), [ADR-042](042-group-admins.md) (admins and moderators), [ADR-065](065-group-moderation-log.md) (the local moderation log), [ADR-067](067-group-nicknames.md) (effective group names, mention matching and catch-up registers), [ADR-068](068-status.md) (do not disturb) and [ADR-069](069-group-emoji-pack.md) (a shared register written by the main admin). The relay protocol does not change.
 
 ## Context
 
@@ -27,9 +27,9 @@ There is no presence in termchat. Mattermost's distinction between `@here` (peop
 
 ### 1. `@all`; `@here` is only a synonym
 
-Proposed: recognise **both `@all` and `@here`**, with exactly the same meaning: every current member of the group. `@all` is the canonical word in the guides. `@here` is accepted because people coming from Slack and Mattermost will type it; making it silent would surprise them. It does **not** mean “online now”, because termchat has no presence.
+Recognise **both `@all` and `@here`**, with exactly the same meaning: every current member of the group. `@all` is the canonical word in the guides. `@here` is accepted because people coming from Slack and Mattermost will type it; making it silent would surprise them. It does **not** mean “online now”, because termchat has no presence.
 
-If the owner prefers one word, `@all` is the one to keep. The rest of this ADR is unchanged.
+The owner chose both words on 2026-12-11; `@all` remains the canonical one in the guides.
 
 The words are plain text. Nothing about them is added to the message wire format. Recognition is local to the receiving client and uses the same rule as `mentions` for nicknames:
 
@@ -170,7 +170,7 @@ Existing implementation finding, recorded here rather than hidden: `Engine::quie
 
 A newcomer receives no old group history (ADR-027), but labels are current shared state, like the group pack. When a device first appears in the roster or in a member's signed device list, the main admin sends one direct copy of the current non-empty register next to the first Megolm key share. The copy keeps the original `seq`, `device` and complete `labels` value.
 
-`Group.labels_sent` follows the `profiles_sent`/`packs_sent` pattern: one copy per receiving device, serde-defaulted, cleared when that device leaves. Rotations, moves, reconnects and restarts do not resend the same state. Any device of the main admin that holds the register may send it; each sending device keeps its own `labels_sent`, so two online devices of one main admin can each send at most one copy. A copy is accepted only from the member who is the main admin in the receiver's accepted state. Before any broadcast write exists, a copy may create the register or replace an earlier catch-up copy only by the strict `(seq, device)` order. A locally authored write and a write received inside Megolm have broadcast provenance; only a one-to-one copy has catch-up provenance. A copy cannot replace a register already learned from a broadcast write. Once a broadcast write exists, later writes are accepted only inside Megolm.
+`Group.labels_sent` follows the `profiles_sent`/`packs_sent` pattern: one copy per receiving device, serde-defaulted, cleared when that device leaves. Rotations, moves, reconnects and restarts do not resend the same state. ADR-073's `reshare_after_restart` also removes the restarted device from `labels_sent`, together with `shared`, `profiles_sent` and `packs_sent`, so a restored device receives the register again with the reshared key. Any device of the main admin that holds the register may send it; each sending device keeps its own `labels_sent`, so two online devices of one main admin can each send at most one copy. A copy is accepted only from the member who is the main admin in the receiver's accepted state. Before any broadcast write exists, a copy may create the register or replace an earlier catch-up copy only by the strict `(seq, device)` order. A locally authored write and a write received inside Megolm have broadcast provenance; only a one-to-one copy has catch-up provenance. A copy cannot replace a register already learned from a broadcast write. Once a broadcast write exists, later writes are accepted only inside Megolm.
 
 A known contact below `GROUP_LABELS_LEVEL` is not sent a direct copy, and that skip does not mark the device as sent. Members whose level is unknown receive it. If the contact's known level later reaches 17, the main admin sends the current non-empty register then, to each current device of that member that has not received it; otherwise an updated client could wait indefinitely for the next label change. If the main admin is offline, the newcomer starts with no labels; the next broadcast write corrects that. The direct path can give different newcomers different first states, but the main admin can already write the shared state, and the 24-hour sequence bound limits poisoning. This is the same catch-up trade-off as ADR-069, with a much smaller payload.
 
@@ -215,7 +215,7 @@ Mentions are part of ordinary conversation, so there is no feature switch and no
 - There is no autocomplete and no mention highlight in the first implementation. If highlighting is wanted later, the engine should return mention spans so the TUI, desktop and Android do not grow three different parsers.
 - After saving, the same status-line pattern as the group pack can say how many members are known to use an older app and how many are unknown. It must not block the save.
 
-The update adds no persistent element to the chat list or main screen. Its only new control is **Mention labels** inside the existing member menu for the main admin; mentions themselves are part of ordinary conversation rather than optional complexity.
+The owner accepts this rule-18 decision: mention labels are part of ordinary conversation, not optional complexity. The update adds no persistent element to the chat list or main screen. Its only new control is **Mention labels** inside the existing member menu for the main admin.
 
 ### 11. Older clients
 
@@ -254,7 +254,7 @@ The change adds one plaintext variant inside existing Megolm and Olm sessions. v
 5. Several early messages decrypted after one key arrival are filtered per message, so an earlier mention is not lost and a later mention does not keep unrelated alerts.
 6. A write from a non-admin, helper admin, moderator, former main admin, non-member or mismatched `group`/`device` is dropped; malformed input does not replace the register or panic.
 7. Repeats, stale `(seq, device)`, concurrent writes by two devices of the main admin, future-dated writes beyond 24 hours, a lost echo requeued once, rollback through `labels_undo` and `labels_heard`, replacement of an unsent write by a newer save, backup restore and handover converge as specified.
-8. A newcomer and a newly linked device receive the current register once; copies cannot replace broadcast state, a later copy can replace an earlier catch-up copy only by `(seq, device)`, an exact broadcast repeat upgrades provenance, copies are not resent after rotation or reconnection, and they are not sent to a contact known to be below level 17 until that contact's level rises to it.
+8. A newcomer and a newly linked device receive the current register once; copies cannot replace broadcast state, a later copy can replace an earlier catch-up copy only by `(seq, device)`, an exact broadcast repeat upgrades provenance, copies are not resent after rotation or reconnection, a restarted device is removed from `labels_sent` with `shared`/`profiles_sent`/`packs_sent` and receives the copy again, and copies are not sent to a contact known to be below level 17 until that contact's level rises to it.
 9. Removal from the group makes the key ineffective while outside; rejoining restores it only if the shared register still names it.
 10. Moderation rows appear once per verified member addition/removal, never for catch-up copies or rejected writes, and survive redelivery only once; the control write itself adds no feed row, unread count or alert.
 11. Old state files open unchanged; old clients continue group operation; `UNDERSTANDS` rises only after the apps are ready.
@@ -263,6 +263,7 @@ The change adds one plaintext variant inside existing Megolm and Olm sessions. v
 ## Consequences and limits
 
 - `@all` is powerful but not exact under an admin-role race. The plaintext rule is deliberately preferred over role metadata in every message.
+- The character before `@` is not examined, exactly as in nickname mentions today: `me@all.example` written by an admin wakes the group. This keeps one boundary rule, but an email-like string can be a wake word.
 - A non-admin cannot remove a shared label from themselves in this version. This is a deliberate simplification; misuse is corrected by the main admin, member removal, mute or report paths.
 - The first interface edits one member at a time. Removing a label from every member can take several saves in a large group; a group-wide editor is deliberately left out of the first slice.
 - Labels can collide with nicknames after the fact. The fingerprint suffix warns people, but mention matching remains ambiguous, as it already is for duplicate nicknames.
@@ -274,7 +275,7 @@ The change adds one plaintext variant inside existing Megolm and Olm sessions. v
 
 ## Rejected alternatives
 
-- **Only `@all`, no `@here` synonym.** Cleaner, but silently failing a word people bring from Slack/Mattermost is worse for the K6 use case. The owner can still choose it; `@all` is canonical either way.
+- **Only `@all`, no `@here` synonym.** Cleaner, but silently failing a word people bring from Slack/Mattermost is worse for the K6 use case. The owner rejected this on 2026-12-11; `@all` is canonical either way.
 - **Presence-based `@here`.** Requires online/last-seen metadata rejected by PLAN.md.
 - **Unrestricted `@all` for every member.** Any member could repeatedly wake a muted group; restricting it to admins keeps the power with at most four already trusted people.
 - **Labels in `Roster` or `AdminList`.** Those signed formats cannot be extended compatibly because postcard is positional, and membership truth would be re-signed for presentational metadata.
@@ -285,11 +286,13 @@ The change adds one plaintext variant inside existing Megolm and Olm sessions. v
 
 ## Questions for the owner
 
-1. Keep `@here` as a synonym of `@all`? Proposal: yes, with `@all` canonical.
-2. Is main admin plus helper admins the right author set for wake-all? Proposal: yes; moderators no.
-3. May any member use an existing label? Proposal: yes.
-4. Is no self-removal from labels acceptable in the first version? Proposal: yes.
-5. Should implementation be split into (a) wake-all and per-message alert correctness, then (b) labels? Proposal: yes.
+The owner answered yes to all five questions on 2026-12-11:
+
+1. `@here` remains a synonym of `@all`, with `@all` canonical.
+2. Main admin plus helper admins are the author set for wake-all; moderators are not.
+3. Any member may use an existing label.
+4. There is no self-removal from labels in the first version.
+5. Implementation is split into (a) wake-all and per-message alert correctness, then (b) labels.
 
 ## Rough implementation estimate
 
