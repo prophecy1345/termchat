@@ -153,29 +153,35 @@ async fn three_people_talk_in_a_group_and_strangers_read_each_other() {
     .await;
     e[1].accept_group(0).unwrap();
     e[2].accept_group(0).unwrap();
+    let (admin, bob, carol) = (e[0].me(), e[1].me(), e[2].me());
+    let added = |x: &Engine, member| {
+        x.data.groups.first().map_or(0, |g| {
+            g.modlog
+                .iter()
+                .filter(|row| {
+                    matches!(
+                        row.event,
+                        ModLogEvent::Added { by: Some(by), member: m, .. }
+                            if by == admin && m == member
+                    )
+                })
+                .count()
+        })
+    };
+    // ADR-065: the admin logs its own adds only once the roster echoes back,
+    // after its local roster already counts three.
     pump(&mut e, |e| {
         e.iter().all(|x| {
             x.data
                 .groups
                 .first()
                 .is_some_and(|g| g.members().len() == 3)
-        })
+        }) && added(&e[0], bob) == 1
+            && added(&e[0], carol) == 1
+            && added(&e[1], carol) == 1
     })
     .await;
     assert_eq!(e[1].data.groups[0].name(), "weekend");
-    let added = |x: &Engine, member| {
-        x.data.groups[0]
-            .modlog
-            .iter()
-            .filter(|row| {
-                matches!(
-                    row.event,
-                    ModLogEvent::Added { by: Some(by), member: m, .. }
-                        if by == e[0].me() && m == member
-                )
-            })
-            .count()
-    };
     assert_eq!(added(&e[0], e[1].me()), 1, "bob's add exactly once");
     assert_eq!(added(&e[0], e[2].me()), 1, "carol's add exactly once");
     assert_eq!(added(&e[1], e[2].me()), 1, "bob saw carol join");
