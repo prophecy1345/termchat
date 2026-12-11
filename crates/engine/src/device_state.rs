@@ -125,17 +125,14 @@ impl Engine {
     }
 
     /// Migrates once when eligible. Failure deliberately does not block the
-    /// account: the file remains portable version 1 and a later save/unlock
+    /// account: the file remains portable version 1 and the next unlock
     /// tries again, as ADR-070 requires.
-    pub(crate) fn migrate_device_if_ready(&mut self) {
-        // One failed try per unlock: a broken Keystore must not cost a full
-        // state read and a platform call on every save.
-        if !self.device_failed && self.try_migrate_device().is_err() {
-            self.device_failed = true;
-        }
+    pub(crate) fn migrate_device_if_ready(&mut self, password: &[u8]) {
+        // One try per unlock; a failure is retried at the next one.
+        let _ = self.try_migrate_device(password);
     }
 
-    fn try_migrate_device(&mut self) -> Result<(), String> {
+    fn try_migrate_device(&mut self, password: &[u8]) -> Result<(), String> {
         if self.device.is_none()
             || store::key_version(&self.key) != 1
             || !self.migration_ready()
@@ -143,12 +140,11 @@ impl Engine {
         {
             return Ok(());
         }
-        let bytes = std::fs::read(&self.path).map_err(|e| e.to_string())?;
-        if store::state_version(&bytes).map_err(|e| e.to_string())? != 1 {
-            return Ok(());
-        }
-        let plain = store::open_body(&self.key, &bytes).map_err(|e| e.to_string())?;
-        let (key, file) = store::migrate_to_device(&self.key, &plain).map_err(|e| e.to_string())?;
+        // Amendment 1: a fresh DEK, so a version-1 copy from before cannot
+        // open the version-2 body; older spool records keep their key.
+        let fresh = store::fresh_dek(&self.key, password).map_err(|e| e.to_string())?;
+        let key = store::device_key(&fresh).map_err(|e| e.to_string())?;
+        let file = self.sealed(&key)?;
         // The side file first: before the state rename the old version-1
         // state still opens and the extra file is harmless; after it, the
         // slots it needs are already there.

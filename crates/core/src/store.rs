@@ -67,6 +67,9 @@ pub struct FileKey {
     /// an offline password oracle, so they must not be written to `state`.
     slots: Zeroizing<Vec<u8>>,
     dek: Zeroizing<Vec<u8>>,
+    /// DEKs replaced by `fresh_dek`, kept in the body only so older spool
+    /// records still open (ADR-070 amendment 1). Never seal with them.
+    previous: Vec<Zeroizing<Vec<u8>>>,
     /// Slot holding the DEK; the other one is free for a duress password.
     real: usize,
     params: KdfParams,
@@ -98,6 +101,7 @@ pub fn create(password: &[u8], params: KdfParams) -> Result<FileKey, Error> {
         header,
         slots: Zeroizing::new([slots[0].as_slice(), slots[1].as_slice()].concat()),
         dek,
+        previous: Vec::new(),
         real,
         params,
     })
@@ -152,6 +156,32 @@ pub fn rekey(key: &mut FileKey, password: &[u8]) -> Result<(), Error> {
     }
     put_slot(key, key.real, &slot);
     Ok(())
+}
+
+/// ADR-070 amendment 1: a new random DEK under `password` in the real slot,
+/// the duress slot as it was (it wraps the duress marker, not the DEK). The
+/// old DEK moves to `previous` so older spool records still open. The caller
+/// must save afterwards: the body is sealed under the new DEK from then on.
+pub fn fresh_dek(key: &FileKey, password: &[u8]) -> Result<FileKey, Error> {
+    let mut fresh = key.clone();
+    fresh.previous.push(key.dek.clone());
+    fresh.dek = Zeroizing::new(random::<32>()?.to_vec());
+    rekey(&mut fresh, password)?;
+    Ok(fresh)
+}
+
+/// Drops the replaced DEKs: for a key with no spool records sealed before it.
+pub fn forget_previous(key: &mut FileKey) {
+    key.previous.clear();
+}
+
+/// The replaced DEKs, written inside the state body (ADR-070 amendment 1).
+pub(crate) fn previous(key: &FileKey) -> &[Zeroizing<Vec<u8>>] {
+    &key.previous
+}
+
+pub(crate) fn set_previous(key: &mut FileKey, previous: Vec<Zeroizing<Vec<u8>>>) {
+    key.previous = previous;
 }
 
 /// Whether `password` is the duress password: a new main password must not be.
@@ -211,21 +241,26 @@ pub fn seal_record(key: &FileKey, aad: &[u8], plaintext: &[u8]) -> Result<Vec<u8
     Ok([nonce.as_slice(), &body].concat())
 }
 
+/// Tries the current DEK, then the replaced ones (ADR-070 amendment 1).
 pub fn open_record(key: &FileKey, aad: &[u8], record: &[u8]) -> Result<Zeroizing<Vec<u8>>, Error> {
     if record.len() < RECORD_OVERHEAD {
         return Err(Error::CorruptState);
     }
     let (nonce, body) = record.split_at(NONCE);
-    aead(key.dek.as_slice())?
-        .decrypt(
+    let aad = [RECORD_AAD, aad].concat();
+    for dek in std::iter::once(&key.dek).chain(&key.previous) {
+        let opened = aead(dek.as_slice())?.decrypt(
             &XNonce::from(arr(nonce)),
             Payload {
                 msg: body,
-                aad: &[RECORD_AAD, aad].concat(),
+                aad: &aad,
             },
-        )
-        .map(Zeroizing::new)
-        .map_err(|_| Error::CorruptState)
+        );
+        if let Ok(plain) = opened {
+            return Ok(Zeroizing::new(plain));
+        }
+    }
+    Err(Error::CorruptState)
 }
 
 /// The first slot's salt: random per file, so it tells one backup from another
@@ -351,6 +386,7 @@ fn open_with_slots(
                 header: header.to_vec(),
                 slots: Zeroizing::new(slots.to_vec()),
                 dek,
+                previous: Vec::new(),
                 real,
                 params,
             };
@@ -406,10 +442,12 @@ pub fn open_body(key: &FileKey, file: &[u8]) -> Result<Zeroizing<Vec<u8>>, Error
         .map_err(|_| Error::CorruptState)
 }
 
-/// ADR-070: move the real slots out of a version-1 key and re-encrypt the
-/// same plaintext once under a public version-2 header. The DEK and the real
-/// slots do not change; only their storage location does.
-pub fn migrate_to_device(key: &FileKey, plaintext: &[u8]) -> Result<(FileKey, Vec<u8>), Error> {
+/// ADR-070: the version-2 key for a version-1 one: random public
+/// placeholder slots in the header; the real slots and the DEK move as they
+/// are. The caller passes a key from `fresh_dek`, so a copy from before the
+/// migration does not know that DEK (amendment 1), and seals the body under
+/// the result.
+pub fn device_key(key: &FileKey) -> Result<FileKey, Error> {
     if key_version(key) != FORMAT_V1 {
         return Err(Error::CorruptState);
     }
@@ -421,13 +459,19 @@ pub fn migrate_to_device(key: &FileKey, plaintext: &[u8]) -> Result<(FileKey, Ve
     }
     header.extend_from_slice(&placeholders[0]);
     header.extend_from_slice(&placeholders[1]);
-    let migrated = FileKey {
+    Ok(FileKey {
         header,
         slots: key.slots.clone(),
         dek: key.dek.clone(),
+        previous: key.previous.clone(),
         real: key.real,
         params: key.params,
-    };
+    })
+}
+
+/// `device_key` and the same plaintext sealed once under it.
+pub fn migrate_to_device(key: &FileKey, plaintext: &[u8]) -> Result<(FileKey, Vec<u8>), Error> {
+    let migrated = device_key(key)?;
     let file = seal(&migrated, plaintext)?;
     Ok((migrated, file))
 }

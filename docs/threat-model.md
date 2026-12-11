@@ -17,7 +17,7 @@ Status: accepted (M0, 2026-10-15). Русская версия: [threat-model.ru
 | Party | What it sees |
 |---|---|
 | Internet provider, Wi-Fi, the network | That the client talks to a relay, when, and how much. Not the contents or the recipients: everything is inside TLS. With Tor on, that the client uses Tor; with Tor bridges (ADR-015), the disguised transport (obfs4, webtunnel, snowflake) instead, which a determined censor can sometimes recognise. |
-| Someone with the device's files, without the password | Nothing from the encrypted state file. On Android, file-copy protection of the state turns on after the first backup. While Tor bridges are on, the bridge lines in Arti's own folder (ADR-015), which Arti keeps in the clear. |
+| Someone with the device's files, without the password | Nothing from the encrypted state file. On Android, file-copy protection of the state turns on at the first unlock after the first backup. While Tor bridges are on, the bridge lines in Arti's own folder (ADR-015), which Arti keeps in the clear. |
 | Relay operator (or whoever seizes the server) | Queues, not people (ADR-023): random queue IDs, when each is written to and read, message size rounded up to a bucket, and the queue of undelivered ciphertext. No user keys, no senders, no recipients by name. Which queues belong together only by a shared connection, IP address or timing: the client keeps a connection per contact, and with Tor a circuit per contact, so the first two are hidden; timing is not. IP addresses of live connections (not written to disk by default). When someone wipes their account (not with the duress password), that their queues were deleted together (ADR-009). |
 | A contact | The conversation with them. |
 | The provider of an AI contact you added (optional, ADR-059) | Everything sent in that AI chat, in plain text to it: what you type, a message you forward there, a file you confirm, and with each request up to the last 6 exchanges of that chat. Also your API key, the model, timing and sizes, and your IP address unless Tor is on. Not your other chats, contacts or keys, and not a file's name. The relay is not involved. Clearing memory or deleting the AI contact does not take back what the provider already has. |
@@ -305,13 +305,15 @@ that shows when someone was active, for as long as Prometheus keeps it.
   picker to a cloud folder is erased by a wipe only while the app still has
   access to it, and the provider may keep its own copies. Keep backups on
   storage you control.
-- **Android state on a rooted or compromised phone** (ADR-070). After the
-  first backup the state's password slots are encrypted by an Android
-  Keystore key, so a copy of the files alone is no password oracle. Someone
-  who can run code as the app on the phone itself (root, an exploit) can ask
-  Keystore once for those slots and then guess the password offline. Copies
-  made before the first backup, and the backup file itself, rest on the
-  password alone. If the phone loses the Keystore key, only a backup brings
+- **Android state on a rooted or compromised phone** (ADR-070). From the
+  first unlock after the first backup the state's password slots are
+  encrypted by an Android Keystore key, so a copy of the files alone is no
+  password oracle. Someone who can run code as the app on the phone itself
+  (root, an exploit) can ask Keystore once for those slots and then guess the
+  password offline. Copies made before that, and the backup file itself, rest
+  on the password alone; they open what they held then, not what is written
+  later: the state takes a fresh data key at that step and on a restore
+  (amendment 1). If the phone loses the Keystore key, only a backup brings
   the account back. Use a long password.
 - **Viewing an image** (ADR-044). On the desktop and Android a received image
   is decoded when you click View, by the engine's Rust decoder with limits

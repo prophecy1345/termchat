@@ -7210,6 +7210,7 @@ mod tests {
             data,
             dir.join(format!("state-{n}")),
             None,
+            None,
         )
         .unwrap();
         engine.memory_only = true;

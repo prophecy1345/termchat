@@ -317,8 +317,6 @@ pub struct Engine {
     key: FileKey,
     /// ADR-070: the platform wrapper of the real password slots, on Android.
     device: Option<Arc<dyn DeviceWrapper>>,
-    /// ADR-070 migration failed once since unlock; retried at the next unlock.
-    device_failed: bool,
     pub data: Data,
     /// Slot 0 is the main identity, slot `n` is `data.profiles[n - 1]` (ADR-014).
     cores: Vec<Arc<Mutex<Client>>>,
@@ -767,11 +765,18 @@ pub fn restore_with_device(
             // Even an older backup file whose flag predates the current
             // format is, by the fact of this restore, the owner's backup.
             data.backed_up = true;
+            // ADR-070 amendment 1: the state gets its own DEK, so the backup
+            // and its password do not open what is written after the restore.
+            // The duress slot carries over. A backup holds no documents, so
+            // no older key is needed.
+            let mut key = store::fresh_dek(&key, password).map_err(|e| e.to_string())?;
+            store::forget_previous(&mut key);
+            let file = core.save(&key, &app).map_err(|e| e.to_string())?;
             // ADR-003: the copy brought onto this device is erased with it.
             // Registered first: a failure here must leave the state as it was
             // (audit 2026-12-08, finding 1).
             data::remember_backup(state, backup, &bytes).map_err(|e| e.to_string())?;
-            data::write_atomic(state, &bytes).map_err(|e| e.to_string())?;
+            data::write_atomic(state, &file).map_err(|e| e.to_string())?;
             // ADR-070: a restore over lost device-bound state starts with a
             // fresh platform key. Only after the write: a key that was only
             // unavailable for a moment must still open the old file if the
@@ -779,7 +784,8 @@ pub fn restore_with_device(
             if let Some(device) = &device {
                 device.delete();
             }
-            Engine::open(core, key, data, state.to_owned(), device).map(Unlocked::Open)
+            Engine::open(core, key, data, state.to_owned(), device, Some(password))
+                .map(Unlocked::Open)
         }
     }
 }
@@ -965,7 +971,7 @@ impl Engine {
             levels_handed: true,
             ..Data::default()
         };
-        let mut engine = Self::open(Client::default(), key, data, path.to_owned(), device)?;
+        let mut engine = Self::open(Client::default(), key, data, path.to_owned(), device, None)?;
         if !engine.persist() {
             return Err(engine.take_note());
         }
@@ -996,7 +1002,8 @@ impl Engine {
             Err(e) => Err(e.text()),
             Ok((core, key, app)) => {
                 let data = Data::from_json(&app).map_err(|e| e.to_string())?;
-                Self::open(core, key, data, path.to_owned(), device).map(Unlocked::Open)
+                Self::open(core, key, data, path.to_owned(), device, Some(password))
+                    .map(Unlocked::Open)
             }
         }
     }
@@ -1007,6 +1014,7 @@ impl Engine {
         mut data: Data,
         path: PathBuf,
         device: Option<Arc<dyn DeviceWrapper>>,
+        password: Option<&[u8]>,
     ) -> Result<Box<Self>, String> {
         let core = Arc::new(Mutex::new(core));
         let (events_tx, events) = mpsc::channel(256);
@@ -1028,7 +1036,6 @@ impl Engine {
             core,
             key,
             device,
-            device_failed: false,
             data,
             cores,
             links: BTreeMap::new(),
@@ -1119,8 +1126,11 @@ impl Engine {
         }
         engine.start_links(true)?;
         // ADR-070: a backed-up, restored or linked Android state becomes
-        // device-bound here. Failure leaves portable version 1 for a later retry.
-        engine.migrate_device_if_ready();
+        // device-bound here, with the password in hand for a fresh DEK
+        // (amendment 1). Failure leaves portable version 1 for a later unlock.
+        if let Some(password) = password {
+            engine.migrate_device_if_ready(password);
+        }
         Ok(engine)
     }
 
@@ -1707,6 +1717,19 @@ impl Engine {
         }
     }
 
+    /// The whole state sealed under `key`, ready to write.
+    pub(crate) fn sealed(&self, key: &FileKey) -> Result<Vec<u8>, String> {
+        let states = self
+            .cores
+            .iter()
+            .skip(1)
+            .map(|c| c.lock().unwrap_or_else(PoisonError::into_inner).export())
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| e.to_string())?;
+        let app = self.data.to_json(&states).map_err(|e| e.to_string())?;
+        self.core().save(key, &app).map_err(|e| e.to_string())
+    }
+
     /// Must run after every change to the ratchet or the data.
     pub fn persist(&mut self) -> bool {
         if self.gone {
@@ -1726,14 +1749,7 @@ impl Engine {
             return true;
         }
         let saved = self
-            .cores
-            .iter()
-            .skip(1)
-            .map(|c| c.lock().unwrap_or_else(PoisonError::into_inner).export())
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(|e| e.to_string())
-            .and_then(|states| self.data.to_json(&states).map_err(|e| e.to_string()))
-            .and_then(|app| self.core().save(&self.key, &app).map_err(|e| e.to_string()))
+            .sealed(&self.key)
             .and_then(|bytes| data::write_atomic(&self.path, &bytes).map_err(|e| e.to_string()));
         self.save_failed = saved.is_err();
         match &saved {
@@ -1744,13 +1760,7 @@ impl Engine {
                 self.release_acks();
             }
         }
-        let ok = saved.is_ok();
-        if ok {
-            // Linking a device or confirming a backup can make the state
-            // eligible on any save; migration itself never blocks that save.
-            self.migrate_device_if_ready();
-        }
-        ok
+        saved.is_ok()
     }
 
     fn system(&mut self, i: usize, text: impl Into<String>) {
@@ -4635,8 +4645,16 @@ impl Engine {
         if termchat_core::opens_duress(&self.key, new.as_bytes()).map_err(|e| e.to_string())? {
             return Err("that is your duress password".into());
         }
-        let mut key = self.key.clone();
-        termchat_core::rekey(&mut key, new.as_bytes()).map_err(|e| e.to_string())?;
+        // ADR-070 amendment 1: in version 1 an old copy with the old password
+        // would still know the DEK, so it changes too. Version 2 keeps it: an
+        // old copy there needs the platform key anyway (section 7).
+        let key = if store::key_version(&self.key) == 1 {
+            store::fresh_dek(&self.key, new.as_bytes())
+        } else {
+            let mut key = self.key.clone();
+            termchat_core::rekey(&mut key, new.as_bytes()).map(|()| key)
+        }
+        .map_err(|e| e.to_string())?;
         self.save_under(key)
     }
 

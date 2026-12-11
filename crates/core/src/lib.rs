@@ -529,13 +529,13 @@ impl Client {
     /// Encrypted state file bytes, with the app's own data (settings, history)
     /// stored alongside. The caller writes them to disk atomically.
     pub fn save(&self, key: &FileKey, app: &str) -> Result<Vec<u8>, Error> {
-        store::seal(key, &self.state_json(app)?)
+        store::seal(key, &self.state_json(app, store::previous(key))?)
     }
 
     /// The crypto state alone, unencrypted: an extra identity kept inside the
     /// app data of the main one, which is sealed with it (ADR-014).
     pub fn export(&self) -> Result<Zeroizing<String>, Error> {
-        json_string(self.state_json("")?)
+        json_string(self.state_json("", &[])?)
     }
 
     pub fn import(json: &str) -> Result<Self, Error> {
@@ -543,9 +543,14 @@ impl Client {
         Ok(Self::from_state(state).0)
     }
 
-    fn state_json(&self, app: &str) -> Result<Zeroizing<Vec<u8>>, Error> {
+    fn state_json(
+        &self,
+        app: &str,
+        previous_keys: &[Zeroizing<Vec<u8>>],
+    ) -> Result<Zeroizing<Vec<u8>>, Error> {
         let state = StateRef {
             app,
+            previous_keys,
             account: self.account.pickle(),
             contacts: self
                 .contacts
@@ -591,10 +596,12 @@ impl Client {
     }
 
     fn load_parts(
-        key: FileKey,
+        mut key: FileKey,
         plain: Zeroizing<Vec<u8>>,
     ) -> Result<(Self, FileKey, Zeroizing<String>), Error> {
-        let state: State = serde_json::from_slice(&plain).map_err(|_| Error::CorruptState)?;
+        let mut state: State = serde_json::from_slice(&plain).map_err(|_| Error::CorruptState)?;
+        let previous = std::mem::take(&mut state.previous_keys);
+        store::set_previous(&mut key, previous.into_iter().map(Zeroizing::new).collect());
         let (client, app) = Self::from_state(state);
         Ok((client, key, app))
     }
@@ -910,11 +917,24 @@ struct ContactState {
     member: bool,
 }
 
+fn keys_as_bytes<S: serde::Serializer>(
+    keys: &[Zeroizing<Vec<u8>>],
+    s: S,
+) -> Result<S::Ok, S::Error> {
+    s.collect_seq(keys.iter().map(|k| k.as_slice()))
+}
+
 /// Written form of [`State`]: borrows the app data so the plaintext history
 /// is not copied once more on every save.
 #[derive(Serialize)]
 struct StateRef<'a> {
     app: &'a str,
+    /// ADR-070 amendment 1: replaced DEKs that older spool records need.
+    #[serde(
+        skip_serializing_if = "<[_]>::is_empty",
+        serialize_with = "keys_as_bytes"
+    )]
+    previous_keys: &'a [Zeroizing<Vec<u8>>],
     account: AccountPickle,
     contacts: Vec<ContactState>,
     seen: &'a [Seen],
@@ -925,6 +945,9 @@ struct StateRef<'a> {
 #[derive(Deserialize)]
 struct State {
     app: String,
+    /// Moved into `Zeroizing` as read; the buffers are not copied.
+    #[serde(default)]
+    previous_keys: Vec<Vec<u8>>,
     account: AccountPickle,
     contacts: Vec<ContactState>,
     /// Absent in files from before ADR-019.
