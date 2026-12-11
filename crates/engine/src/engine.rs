@@ -771,12 +771,14 @@ pub fn restore_with_device(
             // Registered first: a failure here must leave the state as it was
             // (audit 2026-12-08, finding 1).
             data::remember_backup(state, backup, &bytes).map_err(|e| e.to_string())?;
+            data::write_atomic(state, &bytes).map_err(|e| e.to_string())?;
             // ADR-070: a restore over lost device-bound state starts with a
-            // fresh platform key; the old one could not open anything.
+            // fresh platform key. Only after the write: a key that was only
+            // unavailable for a moment must still open the old file if the
+            // write fails (audit 2026-12-11, finding 3).
             if let Some(device) = &device {
                 device.delete();
             }
-            data::write_atomic(state, &bytes).map_err(|e| e.to_string())?;
             Engine::open(core, key, data, state.to_owned(), device).map(Unlocked::Open)
         }
     }

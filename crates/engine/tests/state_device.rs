@@ -318,3 +318,30 @@ async fn a_lost_device_key_offers_restore_but_a_wrong_password_does_not() {
     open(unlock(&d, PASSWORD, fresh).unwrap());
     let _ = std::fs::remove_dir_all(d);
 }
+
+/// Audit 2026-12-11, finding 3: the platform key goes only after the restored
+/// file is written. A key that was only out of reach for a moment still opens
+/// the old state when the write fails.
+#[tokio::test]
+async fn a_failed_restore_write_keeps_the_platform_key() {
+    let source = dir("restore-fail-source");
+    let target = dir("restore-fail-target");
+    let mut e = setup(&source, TestDevice::new(1));
+    e.backup(&source.join("backup"), PASSWORD, None).unwrap();
+    drop(e);
+    // A directory where the state file should be: the final rename fails.
+    std::fs::create_dir_all(state(&target).join("in-the-way")).unwrap();
+    let device = TestDevice::new(2);
+    assert!(
+        termchat_engine::engine::restore_with_device(
+            &state(&target),
+            &source.join("backup"),
+            PASSWORD.as_bytes(),
+            Some(device.clone()),
+        )
+        .is_err()
+    );
+    assert!(!device.deleted.load(Ordering::SeqCst));
+    let _ = std::fs::remove_dir_all(source);
+    let _ = std::fs::remove_dir_all(target);
+}
