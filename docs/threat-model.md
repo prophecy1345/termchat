@@ -136,6 +136,9 @@ that shows when someone was active, for as long as Prometheus keeps it.
   size is visible to its operator. Key shares come in bursts when someone
   joins or leaves, which shows membership changes. It cannot read the name,
   the member list or the messages, and does not know who the admin is.
+  The main admin assigns mention labels visible within the group (ADR-072),
+  and changes travel as ordinary encrypted group messages whose timing,
+  padded size and queue fan-out are all the relay sees.
   A nickname and icon a member chooses inside a group (ADR-067) are visible
   to every member of that group; roles come only from the signed admin and
   moderator lists, never from display names. The main admin can attach one
