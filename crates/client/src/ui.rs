@@ -785,6 +785,26 @@ fn chat_pane(
         if at.is_some_and(|at| m.engine.group_connecting(at)) {
             flag("connecting…".into(), t.yellow);
         }
+        // ADR-074: with one channel the header stays as it was.
+        if at.is_some_and(|gi| m.engine.channels_offered(gi)) {
+            let rows = m.channel_rows();
+            if let Some((_, c)) = rows.iter().find(|(f, _)| *f == m.feed) {
+                let name = match m.feed {
+                    termchat_engine::engine::GroupFeed::Former => clean(&c.name),
+                    _ => format!("#{}", clean(&c.name)),
+                };
+                flag(name, t.teal);
+            }
+            let elsewhere: usize = rows
+                .iter()
+                .filter(|(f, _)| *f != m.feed)
+                .map(|(_, c)| c.unread)
+                .sum();
+            if elsewhere > 0 {
+                flag(format!("{elsewhere} unread in other channels"), t.peach);
+            }
+            flag("Ctrl+R c channels".into(), t.overlay0);
+        }
         flag("Ctrl+R members".into(), t.overlay0);
     }
     if let Some(c) = chat {
@@ -924,9 +944,13 @@ fn chat_pane(
         (None, Some(index)) => msgs
             .iter()
             .enumerate()
-            .filter(|(n, _)| !index.in_thread(*n))
+            .filter(|(n, _)| !index.in_thread(*n) && m.in_feed(*n))
             .collect(),
-        (None, None) => msgs.iter().enumerate().collect(),
+        (None, None) => msgs
+            .iter()
+            .enumerate()
+            .filter(|(n, _)| m.in_feed(*n))
+            .collect(),
     };
     // Inside a thread a quote of its first message says nothing new.
     let thread_root = m
@@ -2748,6 +2772,11 @@ fn popup_pane(
                 buttons.push(("b Mention labels", false, key(KeyCode::Char('b'))));
             }
             buttons.push(("l moderation log", false, key(KeyCode::Char('l'))));
+            if m.group_index()
+                .is_some_and(|gi| m.engine.can_edit_channels(gi) || m.engine.channels_offered(gi))
+            {
+                buttons.push(("c channels", false, key(KeyCode::Char('c'))));
+            }
             if main {
                 buttons.push(("x remove", false, key(KeyCode::Char('x'))));
                 buttons.push(("m admin on/off", false, key(KeyCode::Char('m'))));
@@ -3218,6 +3247,79 @@ fn popup_pane(
                 ("esc stay", false, esc),
             ];
             window(f, t, h, "leave the group", lines, &buttons, 60, true);
+        }
+        Popup::Channels(at) => {
+            let Some(g) = m.current_group() else { return };
+            let Some(gi) = m.group_index() else { return };
+            let channels = m.channel_rows();
+            let at = (*at).min(channels.len().saturating_sub(1));
+            let rows: Vec<(char, String)> = channels
+                .iter()
+                .map(|(feed, c)| {
+                    let mut label = match feed {
+                        termchat_engine::engine::GroupFeed::Former => clean(&c.name),
+                        _ => format!("#{}", clean(&c.name)),
+                    };
+                    if c.unread > 0 {
+                        label.push_str(&format!("  {} unread", c.unread));
+                    }
+                    if crate::engine::muted(c.mute_until) {
+                        label.push_str("  muted");
+                    }
+                    if !c.former && !c.write_open {
+                        label.push_str("  sending…");
+                    }
+                    (if *feed == m.feed { '›' } else { '·' }, label)
+                })
+                .collect();
+            let mut lines = menu_rows(t, &rows, at, 44);
+            lines.push(Line::from(""));
+            let mut buttons: Vec<Button> = vec![
+                ("↵ open", true, key(KeyCode::Enter)),
+                ("m mute", false, key(KeyCode::Char('m'))),
+            ];
+            if m.engine.can_edit_channels(gi) {
+                buttons.push(("n new", false, key(KeyCode::Char('n'))));
+                let custom = channels.get(at).is_some_and(|(_, c)| !c.former && at > 0);
+                if custom {
+                    buttons.push(("e rename", false, key(KeyCode::Char('e'))));
+                    buttons.push(("u up", false, key(KeyCode::Char('u'))));
+                    buttons.push(("d down", false, key(KeyCode::Char('d'))));
+                    buttons.push(("x delete", false, key(KeyCode::Char('x'))));
+                }
+            }
+            buttons.push(("esc close", false, esc));
+            window(
+                f,
+                t,
+                h,
+                &format!("{} · channels", clean(g.name())),
+                lines,
+                &buttons,
+                52,
+                false,
+            );
+        }
+        Popup::ChannelName(id, s) => {
+            let lines = vec![
+                Line::from("Letters, digits, - and _; up to 24 characters."),
+                Line::from(""),
+                field(t, s, Some(s.cursor_chars()), 30),
+            ];
+            let buttons = [("↵ Save", true, key(KeyCode::Enter)), cancel];
+            let title = if id.is_some() {
+                "Rename channel"
+            } else {
+                "Create channel"
+            };
+            window(f, t, h, title, lines, &buttons, 40, false);
+        }
+        Popup::RemoveChannel(_) => {
+            let lines = plain(
+                "Remove this channel for everyone?\nIts messages stay readable under former channels on each device.",
+            );
+            let buttons = [("↵ Remove", true, key(KeyCode::Enter)), cancel];
+            window(f, t, h, "Delete channel", lines, &buttons, 50, true);
         }
         Popup::MentionLabels(_, s) => {
             let lines = vec![

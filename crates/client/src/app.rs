@@ -28,6 +28,7 @@ const RELEASES: &str = "https://github.com/prophecy1345/termchat/releases";
 /// How this copy was installed decides how to update it (ADR-010).
 /// Shown from an incognito invite asked for until it opens (ADR-014).
 const MAKING_IDENTITY: &str = "making a new identity; its invite opens in a moment";
+const FORMER_READ_ONLY: &str = "former channels are read-only; Ctrl+R, c to pick a channel";
 
 fn update_command() -> Option<&'static str> {
     // Homebrew runs it through a symlink into its Cellar.
@@ -215,6 +216,12 @@ pub enum Popup {
     },
     /// The open group's members, with the highlighted row.
     Members(usize),
+    /// ADR-074: the open group's channels, with the highlighted row.
+    Channels(usize),
+    /// ADR-074: a new channel's name (`None`) or a new name for one.
+    ChannelName(Option<[u8; 16]>, Input),
+    /// ADR-074: remove this channel for everyone?
+    RemoveChannel([u8; 16]),
     /// ADR-067: our own nickname and icon in the open group. An empty
     /// nickname is the roster one; the letter is no icon.
     GroupProfile {
@@ -409,6 +416,8 @@ pub struct Main {
     /// What was typed in the last closed thread, for when it opens again.
     thread_draft: Option<(MsgKey, Input)>,
     pub threads: Option<ThreadIndex>,
+    /// ADR-074: the open group's channel, `#general` unless one was chosen.
+    pub feed: engine::GroupFeed,
     pub idle: Idle,
     path: PathBuf,
     /// Everything was erased; the app returns to the first-run screen with this note.
@@ -749,6 +758,7 @@ impl App {
                     Some(
                         Popup::Add(s)
                         | Popup::MentionLabels(_, s)
+                        | Popup::ChannelName(_, s)
                         | Popup::Rename(s)
                         | Popup::Incognito(s)
                         | Popup::Search(s)
@@ -872,6 +882,7 @@ impl Main {
             group_input: None,
             thread_draft: None,
             threads: None,
+            feed: engine::GroupFeed::default(),
             idle: Idle::default(),
             path: path.to_owned(),
             wiped: None,
@@ -970,6 +981,12 @@ impl Main {
             self.status = "the pinned message is gone".into();
             return;
         };
+        if let Some(g) = self.group_index() {
+            let feed = self.feed_of(g, at);
+            if feed != self.feed {
+                self.switch_feed(feed);
+            }
+        }
         let in_thread = self.threads.as_ref().is_some_and(|t| t.in_thread(at));
         if in_thread {
             self.open_thread(at);
@@ -1024,6 +1041,10 @@ impl Main {
                     .is_some_and(|t| t.in_thread(row));
                 let at = self.engine.data.people() + g;
                 self.select(at);
+                let feed = self.feed_of(g, row);
+                if feed != self.feed {
+                    self.switch_feed(feed);
+                }
                 self.refresh_threads();
                 if in_thread {
                     self.open_thread(row);
@@ -1075,10 +1096,11 @@ impl Main {
         self.refresh_threads();
         // An open group feed is read as it comes (ADR-074).
         if let Some(g) = self.group_index() {
-            let _ = self.engine.open_group_feed(
-                g,
-                engine::GroupFeed::Channel(termchat_core::proto::GENERAL_CHANNEL),
-            );
+            if self.engine.open_group_feed(g, self.feed).is_err() {
+                // The open channel was removed: back to #general (ADR-074, section 7).
+                self.switch_feed(engine::GroupFeed::default());
+                self.status = "the channel is no longer available".into();
+            }
         } else {
             self.engine.close_group_feed();
         }
@@ -1200,14 +1222,64 @@ impl Main {
             (None, Compose::Edit(_)) => String::new(),
             (None, _) => self.input.to_string(),
         };
-        if let Some(draft) = self.draft_slot() {
+        if let Some(g) = self.group_index() {
+            // ADR-074: one draft per channel; the former view takes none.
+            if let Some(channel) = self.feed.channel() {
+                self.engine.data.groups[g].set_channel_draft(channel, text);
+            }
+        } else if let Some(draft) = self.draft_slot() {
             *draft = text;
         }
     }
 
     fn load_draft(&mut self) {
-        let text = self.draft_slot().map(|d| d.clone()).unwrap_or_default();
+        let text = match self.group_index() {
+            Some(g) => self.feed.channel().map_or_else(String::new, |channel| {
+                self.engine.data.groups[g]
+                    .channel_draft(&channel)
+                    .to_owned()
+            }),
+            None => self.draft_slot().map(|d| d.clone()).unwrap_or_default(),
+        };
         self.input = Input::from(text.as_str());
+    }
+
+    /// ADR-074: opens another feed of the open group. The typed text stays
+    /// with its channel; a thread or an answer in progress ends.
+    pub fn switch_feed(&mut self, feed: engine::GroupFeed) {
+        let Some(g) = self.group_index() else { return };
+        self.close_thread();
+        self.stash_draft();
+        self.feed = feed;
+        self.compose = Compose::New;
+        self.picked = None;
+        self.scroll = 0;
+        self.load_draft();
+        let _ = self.engine.open_group_feed(g, feed);
+    }
+
+    /// The feed a group row lives in.
+    fn feed_of(&self, g: usize, row: usize) -> engine::GroupFeed {
+        let group = &self.engine.data.groups[g];
+        match group.messages.get(row).map(|m| m.channel) {
+            Some(c) if !group.channel_known(&c) => engine::GroupFeed::Former,
+            Some(c) => engine::GroupFeed::Channel(c),
+            None => self.feed,
+        }
+    }
+
+    /// ADR-074: the open group's channel list: active channels, `#general`
+    /// first, then one row for former channels when they have history.
+    pub fn channel_rows(&self) -> Vec<(engine::GroupFeed, engine::ChannelInfo)> {
+        self.group_index()
+            .map(|g| self.engine.channel_rows(g))
+            .unwrap_or_default()
+    }
+
+    /// ADR-074: whether row `n` of the open chat is in the open feed.
+    pub fn in_feed(&self, n: usize) -> bool {
+        self.current_group()
+            .is_none_or(|g| g.messages.get(n).is_some_and(|m| self.feed.shows(g, m)))
     }
 
     fn on_relay(&mut self, ev: RelayEvent) {
@@ -1442,6 +1514,7 @@ impl Main {
             (None, None) => (0..all.len()).collect(),
         };
         rows.into_iter()
+            .filter(|&n| self.thread.is_some() || self.in_feed(n))
             .filter(|&n| {
                 let m = &all[n];
                 // A document (ADR-043) has no id but can be saved as a pack (ADR-061).
@@ -1741,12 +1814,12 @@ impl Main {
         self.marked.clear();
         self.close_thread();
         self.compose = Compose::New;
+        if moved {
+            self.feed = engine::GroupFeed::default();
+        }
         match i.checked_sub(n) {
             Some(g) => {
-                let _ = self.engine.open_group_feed(
-                    g,
-                    engine::GroupFeed::Channel(termchat_core::proto::GENERAL_CHANNEL),
-                );
+                let _ = self.engine.open_group_feed(g, self.feed);
             }
             None => self.engine.data.contacts[i].unread = 0,
         }
@@ -2476,7 +2549,10 @@ impl Main {
         let group = self.group_index();
         let gone = "the message you answer is gone; Esc to write without it";
         let sent = match (self.compose, group) {
-            (Compose::New, Some(g)) => self.engine.send_group(g, &text),
+            (Compose::New, Some(g)) => match self.feed.channel() {
+                Some(channel) => self.engine.send_group_in_channel(g, channel, &text),
+                None => Err(FORMER_READ_ONLY.into()),
+            },
             (Compose::New, None) => self.engine.send(i, &text),
             (Compose::Reply(r), g) => match (self.locate(r), g) {
                 (Some(at), Some(g)) => self.engine.reply_group(g, at, &text),
@@ -2722,7 +2798,14 @@ impl Main {
                         .filter(|s| !s.is_empty())
                         .map(str::to_owned)
                         .collect();
-                    match self.engine.poll(g, &form.fields[0], options, form.multi) {
+                    let channel = self.feed.channel().unwrap_or_default();
+                    match self.engine.poll_in_channel(
+                        g,
+                        channel,
+                        &form.fields[0],
+                        options,
+                        form.multi,
+                    ) {
                         Ok(_) => None,
                         Err(e) => {
                             form.error = e;
@@ -2770,8 +2853,9 @@ impl Main {
                     let done =
                         engine::event_time::parse_event_time(&form.fields[1]).and_then(|at| {
                             self.engine
-                                .event(
+                                .event_in_channel(
                                     g,
+                                    self.feed.channel().unwrap_or_default(),
                                     &form.fields[0],
                                     at,
                                     duration,
@@ -3320,6 +3404,11 @@ impl Main {
                     KeyCode::Down => Some(Popup::Members((at + 1).min(n.saturating_sub(1)))),
                     KeyCode::Char('a') if admin => Some(Popup::InviteToGroup(0)),
                     KeyCode::Char('l') => Some(Popup::ModLog(0)),
+                    KeyCode::Char('c')
+                        if self.engine.can_edit_channels(g) || self.engine.channels_offered(g) =>
+                    {
+                        Some(Popup::Channels(0))
+                    }
                     KeyCode::Char('x') if main => other.map(Popup::RemoveMember),
                     KeyCode::Char('m') if main => other.map(|k| {
                         let what = if admins.contains(&k) {
@@ -3587,6 +3676,101 @@ impl Main {
                 }
                 None
             }
+            Popup::Channels(at) => {
+                let Some(g) = self.group_index() else { return };
+                let rows = self.channel_rows();
+                let n = rows.len();
+                let at = at.min(n.saturating_sub(1));
+                let admin = self.engine.can_edit_channels(g);
+                // Custom channels only: #general and the former row stay put.
+                let custom = match rows.get(at) {
+                    Some((engine::GroupFeed::Channel(id), c)) if !c.former && at > 0 => Some(*id),
+                    _ => None,
+                };
+                let done = |r: Result<(), String>, s: &mut String| {
+                    if let Err(e) = r {
+                        *s = e;
+                    }
+                };
+                match k.code {
+                    KeyCode::Up => Some(Popup::Channels(at.saturating_sub(1))),
+                    KeyCode::Down => Some(Popup::Channels((at + 1).min(n.saturating_sub(1)))),
+                    KeyCode::Enter => {
+                        if let Some((feed, _)) = rows.get(at) {
+                            self.switch_feed(*feed);
+                        }
+                        None
+                    }
+                    KeyCode::Char('m') => {
+                        if let Some((engine::GroupFeed::Channel(id), _)) = rows.get(at) {
+                            match self.engine.cycle_channel_mute(g, *id) {
+                                Ok(until) => {
+                                    self.status =
+                                        format!("channel mute: {}", engine::mute_label(until))
+                                }
+                                Err(e) => self.status = e,
+                            }
+                        }
+                        Some(Popup::Channels(at))
+                    }
+                    KeyCode::Char('n') if admin => Some(Popup::ChannelName(None, Input::default())),
+                    KeyCode::Char('e') if admin => custom.map(|id| {
+                        let name = rows[at].1.name.as_str();
+                        Popup::ChannelName(Some(id), Input::from(name))
+                    }),
+                    KeyCode::Char('u') if admin => {
+                        if let Some(id) = custom {
+                            done(
+                                self.engine.move_group_channel(g, id, at.saturating_sub(2)),
+                                &mut self.status,
+                            );
+                        }
+                        Some(Popup::Channels(at.saturating_sub(1).max(1)))
+                    }
+                    KeyCode::Char('d') if admin => {
+                        if let Some(id) = custom {
+                            done(self.engine.move_group_channel(g, id, at), &mut self.status);
+                        }
+                        Some(Popup::Channels(at + 1))
+                    }
+                    KeyCode::Char('x') if admin => custom.map(Popup::RemoveChannel),
+                    KeyCode::Esc => None,
+                    _ => Some(Popup::Channels(at)),
+                }
+            }
+            Popup::ChannelName(id, mut input) => {
+                let Some(g) = self.group_index() else { return };
+                if k.code == KeyCode::Esc {
+                    Some(Popup::Channels(0))
+                } else if !input.on_key(k) {
+                    Some(Popup::ChannelName(id, input))
+                } else {
+                    let name = input.trim().to_owned();
+                    let done = match id {
+                        Some(id) => self.engine.rename_group_channel(g, id, &name),
+                        None => self.engine.create_group_channel(g, &name).map(|_| ()),
+                    };
+                    match done {
+                        Ok(()) => Some(Popup::Channels(0)),
+                        Err(e) => {
+                            self.status = e;
+                            Some(Popup::ChannelName(id, input))
+                        }
+                    }
+                }
+            }
+            Popup::RemoveChannel(id) => {
+                let Some(g) = self.group_index() else { return };
+                match k.code {
+                    KeyCode::Enter | KeyCode::Char('y') => {
+                        if let Err(e) = self.engine.remove_group_channel(g, id) {
+                            self.status = e;
+                        }
+                        Some(Popup::Channels(0))
+                    }
+                    _ => Some(Popup::Channels(0)),
+                }
+            }
             Popup::MentionLabels(who, mut input) => {
                 let Some(g) = self.group_index() else { return };
                 if k.code == KeyCode::Esc {
@@ -3680,7 +3864,12 @@ impl Main {
                     let s = engine::LATER[c as usize - '1' as usize];
                     let text = self.input.to_string();
                     let done = match self.group_index() {
-                        Some(g) => self.engine.send_group_later(g, &text, engine::now() + s),
+                        Some(g) => self.engine.send_group_later_in_channel(
+                            g,
+                            self.feed.channel().unwrap_or_default(),
+                            &text,
+                            engine::now() + s,
+                        ),
                         None => self
                             .engine
                             .send_later(self.selected, &text, engine::now() + s),
@@ -3845,7 +4034,9 @@ impl Main {
     fn submit_send_file(&mut self, f: &Form) -> Result<Popup, String> {
         let (name, bytes) = data::read_document(&form::expand(&f.fields[0]))?;
         if let Some(g) = self.group_index() {
-            self.engine.send_group_file(g, &name, bytes)?;
+            let channel = self.feed.channel().ok_or(FORMER_READ_ONLY)?;
+            self.engine
+                .send_group_file_in_channel(g, channel, &name, bytes)?;
         } else if self.current().is_some_and(|c| c.ai) {
             let preview = self.engine.prepare_ai_file(self.selected, &name, bytes)?;
             return Ok(Popup::AiFile {
@@ -4313,6 +4504,61 @@ mod tests {
             &mut Settings::default(),
         );
         assert_eq!(main.engine.data.groups[0].messages[1].text, "fixed");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// ADR-074: a channel shows only its own rows, keeps its own draft, and
+    /// a group with one channel offers no channel list.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_channel_filters_the_feed_and_keeps_its_draft() {
+        let dir = std::env::temp_dir().join(format!("termchat-channels-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap_or_default();
+        let setup = termchat_engine::Setup {
+            relay_url: "ws://127.0.0.1:9/",
+            onion_url: None,
+            tor: false,
+            nickname: "alice",
+            password: "correct horse battery staple violin",
+        };
+        let Ok(engine) = Engine::setup(&dir.join("state"), &setup) else {
+            panic!("setup");
+        };
+        let mut main = Main::new(engine, &dir);
+        assert!(main.engine.create_group("team").is_ok());
+        main.select(main.engine.data.people());
+        assert!(!main.engine.channels_offered(0));
+        let Ok(dev) = main.engine.create_group_channel(0, "dev") else {
+            panic!("create");
+        };
+        assert!(main.engine.channels_offered(0));
+        for (text, channel) in [("hello", [0; 16]), ("build broke", dev)] {
+            let mut msg = data::Msg::default();
+            msg.text = text.into();
+            msg.id = Some(text.len() as u64);
+            msg.channel = channel;
+            main.engine.data.groups[0].messages.push(msg);
+        }
+        let shown = |main: &Main| -> Vec<String> {
+            let msgs = &main.engine.data.groups[0].messages;
+            (0..msgs.len())
+                .filter(|&n| main.in_feed(n))
+                .map(|n| msgs[n].text.clone())
+                .collect()
+        };
+        assert_eq!(shown(&main), ["hello"]);
+        main.input = Input::from("half a thought");
+        main.switch_feed(engine::GroupFeed::Channel(dev));
+        assert_eq!(shown(&main), ["build broke"]);
+        assert!(main.input.is_empty());
+        main.switch_feed(engine::GroupFeed::default());
+        assert_eq!(&*main.input, "half a thought");
+        assert!(main.engine.remove_group_channel(0, dev).is_ok());
+        main.switch_feed(engine::GroupFeed::Former);
+        assert_eq!(shown(&main), ["build broke"]);
+        main.input = Input::from("text");
+        main.send();
+        assert_eq!(main.status, FORMER_READ_ONLY);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
