@@ -231,6 +231,7 @@ pub struct Chat {
     focus_thread: bool,
     /// Folded list sections: archived, contacts, groups.
     folded: [bool; 3],
+    folded_groups: std::collections::HashSet<[u8; 16]>,
     focus_search: bool,
     /// The setting: a system notification while the window is not in front.
     pub(crate) notify: bool,
@@ -324,6 +325,7 @@ impl Chat {
             focus_thread: false,
             focus_search: false,
             folded: [false; 3],
+            folded_groups: Default::default(),
             notify: false,
             sound_file: None,
             picked: None,
@@ -890,16 +892,61 @@ impl Chat {
                 });
                 let groups = if self.folded[2] { 0 } else { groups };
                 for g in 0..groups {
-                    if self.group_row(ui, p, g) {
-                        picked_group = Some(g);
+                    let rows = self.engine.channel_rows(g);
+                    let group = &self.engine.data.groups[g];
+                    let folded = (rows.len() > 1).then(|| self.folded_groups.contains(&group.id));
+                    if self.group_row(ui, p, g, folded) {
+                        match folded {
+                            None => picked_group = Some((g, GroupFeed::default())),
+                            Some(true) => {
+                                self.folded_groups.remove(&group.id);
+                            }
+                            Some(false) => {
+                                self.folded_groups.insert(group.id);
+                            }
+                        }
+                    }
+                    if folded == Some(false) {
+                        for (feed, c) in rows {
+                            let open = self.group == Some(group.id) && self.feed == feed;
+                            let muted = termchat_engine::engine::muted(group.muted_until)
+                                || termchat_engine::engine::muted(c.mute_until);
+                            let mut label = if c.former {
+                                "Earlier channels".into()
+                            } else {
+                                format!("#{}", termchat_engine::clean(&c.name))
+                            };
+                            if c.unread > 0 && !muted {
+                                label.push_str(&format!("  {}", c.unread));
+                            }
+                            let text = RichText::new(label).monospace().color(if muted {
+                                p.dim
+                            } else {
+                                p.text
+                            });
+                            let button = egui::Button::new(text).frame(open).fill(if open {
+                                p.surface
+                            } else {
+                                Color32::TRANSPARENT
+                            });
+                            ui.horizontal(|ui| {
+                                ui.add_space(38.0);
+                                if ui.add_sized([ui.available_width(), 24.0], button).clicked() {
+                                    picked_group = Some((g, feed));
+                                }
+                            });
+                        }
                     }
                 }
             });
         if let Some(k) = picked {
             self.select(k);
         }
-        if let Some(g) = picked_group {
+        if let Some((g, feed)) = picked_group {
             self.select_group(g);
+            if self.feed != feed {
+                self.switch_feed(feed);
+            }
         }
         ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
             ui.horizontal(|ui| {
@@ -1014,10 +1061,10 @@ impl Chat {
     }
 
     /// One group in the list; true if clicked.
-    fn group_row(&self, ui: &mut egui::Ui, p: &Pal, g: usize) -> bool {
+    fn group_row(&self, ui: &mut egui::Ui, p: &Pal, g: usize, folded: Option<bool>) -> bool {
         let group = &self.engine.data.groups[g];
         let name = termchat_engine::clean(group.name());
-        let fill = match self.group == Some(group.id) {
+        let fill = match self.group == Some(group.id) && folded != Some(false) {
             true => p.surface,
             false => Color32::TRANSPARENT,
         };
@@ -1033,7 +1080,18 @@ impl Chat {
                         let colour = if group.left { p.dim } else { p.text };
                         ui.horizontal(|ui| {
                             ui.spacing_mut().item_spacing.x = 6.0;
-                            ui.label(RichText::new(&name).monospace().color(colour));
+                            if let Some(folded) = folded {
+                                sprites::icon(
+                                    ui,
+                                    if folded { Icon::Folded } else { Icon::Unfolded },
+                                    1.0,
+                                    p.dim,
+                                );
+                            }
+                            ui.add(
+                                egui::Label::new(RichText::new(&name).monospace().color(colour))
+                                    .selectable(false),
+                            );
                             if termchat_engine::engine::muted(group.muted_until) {
                                 sprites::icon(ui, Icon::Muted, 1.0, p.dim).on_hover_text("muted");
                             }
@@ -4223,6 +4281,51 @@ mod tests {
         for want in ["Groups  1", "team", "SETTING UP…", "group hello"] {
             assert!(shown.contains(want), "{want} missing in:\n{shown}");
         }
+        assert!(!shown.contains("#general"));
+        let dev = chat.engine.create_group_channel(g, "dev").unwrap();
+        chat.engine.data.groups[g].add_channel_unread(dev);
+        let shown = texts(&frame(&mut chat, &mut settings));
+        assert!(
+            shown.contains("#general") && shown.contains("#dev  1"),
+            "{shown}"
+        );
+        let mut click = |chat: &mut Chat, label: &str| {
+            let out = frame(chat, &mut settings);
+            let pos = out
+                .shapes
+                .iter()
+                .find_map(|s| match &s.shape {
+                    egui::Shape::Text(t) if t.galley.text() == label => {
+                        Some(t.pos + egui::vec2(3., 4.))
+                    }
+                    _ => None,
+                })
+                .unwrap();
+            for pressed in [true, false] {
+                let events = vec![
+                    egui::Event::PointerMoved(pos),
+                    egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: Default::default(),
+                    },
+                ];
+                let _ = ctx.run_ui(
+                    egui::RawInput {
+                        events,
+                        ..Default::default()
+                    },
+                    |ui| {
+                        chat.ui(ui, &pal, &mut settings);
+                    },
+                );
+            }
+        };
+        click(&mut chat, "#dev  1");
+        assert_eq!(chat.feed, GroupFeed::Channel(dev));
+        click(&mut chat, "team");
+        assert!(!texts(&frame(&mut chat, &mut settings)).contains("#general"));
         let dialogs = [
             (
                 Dialog::NewGroup {
