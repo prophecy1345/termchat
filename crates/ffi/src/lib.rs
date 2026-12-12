@@ -68,8 +68,9 @@ pub enum Event {
     WipeAnyway { why: String },
     /// An incognito invite asked for earlier is ready (ADR-023).
     Invite { text: String },
-    /// A new message in group `index` (ADR-027).
-    GroupAlert { index: Option<u32> },
+    /// A new message in group `index` (ADR-027); `in_view`: in the channel
+    /// open now (ADR-074).
+    GroupAlert { index: Option<u32>, in_view: bool },
     /// PLAN Q4: a reminder came due there, muted or not; `at`: when it was
     /// due, so one already pointed out while locked is not again.
     Reminder { place: Option<Place>, at: u64 },
@@ -1715,7 +1716,8 @@ fn event(e: &Engine, h: Happened) -> Event {
         Happened::Wiped(note) => Event::Wiped { note },
         Happened::WipeAnyway(why) => Event::WipeAnyway { why },
         Happened::Invite(text) => Event::Invite { text },
-        Happened::GroupAlert { group } => Event::GroupAlert {
+        Happened::GroupAlert { group, in_view } => Event::GroupAlert {
+            in_view,
             index: e
                 .data
                 .groups

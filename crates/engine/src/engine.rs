@@ -135,6 +135,9 @@ pub fn later_label(l: &data::Later) -> String {
     match (l.remind, l.rung) {
         (true, true) => "reminder".into(),
         (true, false) => format!("remind {}", later_in(l.at)),
+        // Past due and still here: held, as for a removed channel (ADR-074;
+        // audit 2026-12-12, finding 14). Cancel takes it back.
+        _ if l.at <= now() => "due, not sent".into(),
         _ => later_in(l.at),
     }
 }
@@ -314,6 +317,9 @@ pub enum Happened {
     /// A new message in a group (ADR-027).
     GroupAlert {
         group: termchat_core::proto::GroupId,
+        /// It landed in the feed open now (ADR-074): an app in front stays
+        /// quiet only then (audit 2026-12-12, finding 13).
+        in_view: bool,
     },
     /// PLAN Q4: a reminder of ours in chat `key` came due, muted or not;
     /// `at`: when it was due (the latest, if several).
@@ -3380,6 +3386,7 @@ impl Engine {
         // Audit 2026-12-08, finding 3: what ran out goes before reminders ring.
         self.expire();
         self.send_due();
+        self.send_after_mute();
         if self.reclaim.is_some_and(|at| Instant::now() >= at) {
             self.reclaim = None;
             self.claiming.clear();
@@ -3934,18 +3941,22 @@ impl Engine {
                 let group = group.id;
                 self.happened.push(Happened::GroupReminder { group, at });
             }
-            let mut held = Vec::new();
-            while let Some(l) = next_due(&mut self.data.groups[g].later, t) {
-                if l.channel != proto::GENERAL_CHANNEL
-                    && !self.data.groups[g].left
-                    && !self.data.groups[g].channel_write_open(&l.channel)
-                {
-                    // ADR-074: a removed channel does not take the send. The
-                    // entry keeps its text and id for the user to take back
-                    // or cancel; it is not silently moved to `#general`.
-                    held.push(l);
-                    continue;
-                }
+            // ADR-074: a removed channel does not take the send. Its entry
+            // stays in `later`, on disk, with its text and id for the user to
+            // take back or cancel; it is not silently moved to `#general`.
+            // Audit 2026-12-12, finding 3: never taken out, so no save loses it.
+            loop {
+                let group = &self.data.groups[g];
+                let Some(n) = group.later.iter().position(|l| {
+                    !l.remind
+                        && l.at <= t
+                        && (l.channel == proto::GENERAL_CHANNEL
+                            || group.left
+                            || group.channel_write_open(&l.channel))
+                }) else {
+                    break;
+                };
+                let l = self.data.groups[g].later.remove(n);
                 match self.send_group_with_channel(g, &l.text, None, l.channel) {
                     Ok(_) => {}
                     // Not saved: it waits for the next try.
@@ -3958,9 +3969,6 @@ impl Engine {
                         dirty = true;
                     }
                 }
-            }
-            for l in held {
-                queue(&mut self.data.groups[g].later, l);
             }
         }
         if dirty {
@@ -4330,20 +4338,25 @@ impl Engine {
             return Err("the file is empty".into());
         }
         let file = FileMsg::new(name, bytes.len() as u32, Some(bytes), None)?;
-        self.queue_file(i, file);
-        Ok(())
+        self.queue_file(i, file)
     }
 
-    fn queue_file(&mut self, i: usize, file: FileMsg) {
+    /// Audit 2026-12-12, finding 6: a document the disk did not take is not
+    /// queued, as `send_text` does.
+    fn queue_file(&mut self, i: usize, file: FileMsg) -> Result<(), String> {
         let c = &self.data.contacts[i];
         let (key, expires_in) = (c.key, c.expires_in);
         let msg = Msg::outgoing_file(file, expires_in);
         self.data.contacts[i].messages.push(msg);
-        self.persist();
+        if !self.persist() {
+            self.data.contacts[i].messages.pop();
+            return Err("could not save the document before sending".into());
+        }
         match self.has_session(&key) {
             true => self.send_chunks(),
             false => self.claim(key),
         }
+        Ok(())
     }
 
     /// Chunks we may send now: on the parts' budget if `fast` (ADR-047).
@@ -6596,7 +6609,7 @@ mod tests {
             let alerts = e
                 .happened
                 .iter()
-                .filter(|h| matches!(h, Happened::GroupAlert { group } if *group == gid))
+                .filter(|h| matches!(h, Happened::GroupAlert { group, .. } if *group == gid))
                 .count();
             assert_eq!(alerts, want, "{name}");
             let _ = std::fs::remove_dir_all(&dir);
@@ -6665,7 +6678,7 @@ mod tests {
         let gid = e.data.groups[g].id;
         e.happened
             .iter()
-            .any(|h| matches!(h, Happened::GroupAlert { group } if *group == gid))
+            .any(|h| matches!(h, Happened::GroupAlert { group, .. } if *group == gid))
     }
 
     fn say_group(e: &mut Engine, g: usize, device: Ed25519Key, id: u64, text: &str) -> bool {
@@ -7335,5 +7348,37 @@ mod tests {
             ws_host("ws://evil.org/x.onion").as_deref(),
             Some("evil.org")
         );
+    }
+    #[tokio::test]
+    async fn a_removed_ai_key_that_is_not_saved_is_an_error() {
+        let (mut e, dir) = offline("audit-ai");
+        let i = e.add_ai("http://127.0.0.1:11434/v1", "example").unwrap();
+        e.replace_ai_key_at(i, "dummy".into()).unwrap();
+        e.broken_disk = true;
+        let result = e.remove_ai_key_at(i);
+        assert!(!e.ai_settings_at(i).unwrap().key_stored);
+        let Unlocked::Open(loaded) =
+            Engine::unlock(&dir.join("state"), b"correct horse battery staple violin").unwrap()
+        else {
+            panic!()
+        };
+        assert!(loaded.ai_settings_at(i).unwrap().key_stored);
+        assert!(result.is_err(), "reported success but key still stored");
+    }
+    #[tokio::test]
+    async fn a_document_that_is_not_saved_is_not_queued() {
+        let (mut e, _) = offline("audit-dm");
+        let mut c = contact(9, "offline");
+        c.theirs = Some(Addr {
+            relay_url: e.home(),
+            onion_url: None,
+            send_id: [1; 16],
+        });
+        e.data.push_person(c);
+        let i = e.index(&[9; 32]).unwrap();
+        e.broken_disk = true;
+        let r = e.send_file(i, "sample.bin", vec![1; 32]);
+        assert!(e.save_failed);
+        assert!(r.is_err(), "returned success without saving direct file");
     }
 }

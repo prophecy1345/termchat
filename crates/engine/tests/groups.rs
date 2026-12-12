@@ -1081,3 +1081,54 @@ async fn channel_pairs_reach_a_mixed_group_without_early_confirmation() {
     );
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+/// Audit 2026-12-12, finding 1. Tags no longer push each other out (see
+/// `channel_tags_wait_for_their_content`), but a reader's own relay pacing can
+/// still drop one tag frame while the content arrives; fixing that needs the
+/// channel in the content's frame, an ADR-074 follow-up.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "per-reader relay pacing can drop a tag: needs the ADR-074 follow-up"]
+async fn a_channel_burst_keeps_every_row_in_its_channel() {
+    let url = start_relay().await;
+    let dir = std::env::temp_dir().join(format!("termchat-audit-burst-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut e = trio_in_group(&dir, &url).await;
+    let dev = e[0].create_group_channel(0, "dev").unwrap();
+    pump(&mut e, |e| {
+        e.iter().all(|x| x.data.groups[0].channel_write_open(&dev))
+    })
+    .await;
+    settle(&mut e).await;
+    for n in 0..51 {
+        e[1].send_group_in_channel(0, dev, &format!("burst-{n}"))
+            .unwrap();
+    }
+    // The relay limits the group to one frame per second after its initial burst.
+    let until = Instant::now() + Duration::from_secs(170);
+    let received = |x: &Engine| {
+        x.data.groups[0]
+            .messages
+            .iter()
+            .filter(|m| m.text.starts_with("burst-"))
+            .count()
+    };
+    while Instant::now() < until && [0, 2].iter().any(|&j| received(&e[j]) < 51) {
+        settle(&mut e).await;
+        for j in [0, 2] {
+            for m in e[j].data.groups[0]
+                .messages
+                .iter()
+                .filter(|m| m.text.starts_with("burst-"))
+            {
+                assert_eq!(
+                    m.channel, dev,
+                    "reader {j} got {} in another channel",
+                    m.text
+                );
+            }
+        }
+    }
+    for j in [0, 2] {
+        assert_eq!(received(&e[j]), 51);
+    }
+}

@@ -3,6 +3,9 @@ use crate::ai::{Dial as AiDial, Endpoint, Preset, Request};
 use crate::data::{AiConfig, AiKey, new_ai_key};
 use zeroize::Zeroize;
 
+/// Audit 2026-12-12, finding 5: a change the disk did not take is not done.
+const AI_SAVE_FAILED: &str = "could not save the change; try again";
+
 pub struct AiPayload {
     pub name: String,
     pub size: u32,
@@ -155,7 +158,9 @@ impl Engine {
             model,
             key: None,
         });
-        self.persist();
+        if !self.persist() {
+            return Err(AI_SAVE_FAILED.into());
+        }
         Ok(index)
     }
 
@@ -189,7 +194,9 @@ impl Engine {
             self.data.ai_contacts[at].key = None;
             self.clear_ai_memory_at(index)?;
         }
-        self.persist();
+        if !self.persist() {
+            return Err(AI_SAVE_FAILED.into());
+        }
         Ok(another)
     }
 
@@ -206,7 +213,9 @@ impl Engine {
         if !enabled {
             self.cancel_ai_key(&key, "AI is disabled");
         }
-        self.persist();
+        if !self.persist() {
+            return Err(AI_SAVE_FAILED.into());
+        }
         if enabled {
             self.start_ai(index);
         }
@@ -222,14 +231,18 @@ impl Engine {
         key.zeroize();
         let at = self.ai_config_index(index).ok_or("no such AI contact")?;
         self.data.ai_contacts[at].key = Some(AiKey(trimmed));
-        self.persist();
+        if !self.persist() {
+            return Err(AI_SAVE_FAILED.into());
+        }
         Ok(())
     }
 
     pub fn remove_ai_key_at(&mut self, index: usize) -> Result<(), String> {
         let at = self.ai_config_index(index).ok_or("no such AI contact")?;
         self.data.ai_contacts[at].key = None;
-        self.persist();
+        if !self.persist() {
+            return Err(AI_SAVE_FAILED.into());
+        }
         Ok(())
     }
 
@@ -254,7 +267,9 @@ impl Engine {
                 }
             }
         }
-        self.persist();
+        if !self.persist() {
+            return Err(AI_SAVE_FAILED.into());
+        }
         Ok(())
     }
 
@@ -279,7 +294,9 @@ impl Engine {
             }
         }
         self.data.contacts.remove(index);
-        self.persist();
+        if !self.persist() {
+            return Err(AI_SAVE_FAILED.into());
+        }
         Ok(())
     }
 

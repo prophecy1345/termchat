@@ -470,7 +470,10 @@ mod tests {
                     key: [2; 32],
                     request: false,
                 },
-                Happened::GroupAlert { group },
+                Happened::GroupAlert {
+                    group,
+                    in_view: false,
+                },
             ]
         };
         e.set_status_enabled(true);

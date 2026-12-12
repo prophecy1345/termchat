@@ -441,7 +441,9 @@ impl Chat {
                 Happened::Alert { key, request } => self.alert(key, request, focused, sound),
                 Happened::Note(n) => self.status = n,
                 Happened::Notice(n) => self.dialog = Some(Dialog::Notice(n)),
-                Happened::GroupAlert { group } => self.group_alert(group, focused, sound),
+                Happened::GroupAlert { group, in_view } => {
+                    self.group_alert(group, in_view, focused, sound)
+                }
                 Happened::Reminder { key, .. } => self.reminder(Some(key), None, focused, sound),
                 Happened::GroupReminder { group, .. } => {
                     self.reminder(None, Some(group), focused, sound)
@@ -492,8 +494,9 @@ impl Chat {
     }
 
     /// A card and a sound for a group, with its name, never the text.
-    fn group_alert(&mut self, id: [u8; 16], focused: bool, sound: bool) {
-        if focused && self.group == Some(id) {
+    /// `in_view`: it landed in the open channel (ADR-074).
+    fn group_alert(&mut self, id: [u8; 16], in_view: bool, focused: bool, sound: bool) {
+        if focused && in_view && self.group == Some(id) {
             return;
         }
         let Some(g) = self.engine.data.groups.iter().find(|g| g.id == id) else {
@@ -589,11 +592,12 @@ impl Chat {
     }
 
     /// ADR-074: where new content for group `g` goes: the open channel, or
-    /// `#general` when the group is not open or the former view is.
-    pub(crate) fn write_channel(&self, g: usize) -> [u8; 16] {
+    /// `#general` when the group is not open. The former view takes none
+    /// (audit 2026-12-12, finding 7).
+    pub(crate) fn write_channel(&self, g: usize) -> Result<[u8; 16], String> {
         match self.open_group() == Some(g) {
-            true => self.feed.channel().unwrap_or_default(),
-            false => GENERAL_CHANNEL,
+            true => self.feed.channel().ok_or_else(|| FORMER_READ_ONLY.into()),
+            false => Ok(GENERAL_CHANNEL),
         }
     }
 
@@ -1916,7 +1920,13 @@ impl Chat {
                     .and_then(|t| t.root(row))
                     .and_then(|root| msgs.get(root))
                     .map(MsgKey::of);
+                let feed = self.engine.data.groups[g].feed_of(&msgs[row]);
                 self.select_group(g);
+                // Group, then channel, then thread: a channel switch closes
+                // the thread (audit 2026-12-12, finding 12).
+                if feed != self.feed {
+                    self.switch_feed(feed);
+                }
                 if let Some(root) = root {
                     self.thread = Some(root);
                     self.focus_thread = true;
@@ -2555,12 +2565,10 @@ impl Chat {
         {
             let done = match at {
                 Open::Chat(i) => self.engine.send_later(i, &self.input, at_time),
-                Open::Group(g) => self.engine.send_group_later_in_channel(
-                    g,
-                    self.feed.channel().unwrap_or_default(),
-                    &self.input,
-                    at_time,
-                ),
+                Open::Group(g) => self.write_channel(g).and_then(|channel| {
+                    self.engine
+                        .send_group_later_in_channel(g, channel, &self.input, at_time)
+                }),
             };
             match done {
                 Ok(()) => {
@@ -3767,11 +3775,11 @@ mod tests {
         let dev = engine.create_group_channel(0, "dev").unwrap();
         let mut chat = Chat::new(engine);
         chat.select_group(0);
-        assert_eq!(chat.write_channel(0), GENERAL_CHANNEL);
+        assert_eq!(chat.write_channel(0), Ok(GENERAL_CHANNEL));
         chat.input = "for general".into();
         chat.switch_feed(GroupFeed::Channel(dev));
         assert_eq!(chat.input, "");
-        assert_eq!(chat.write_channel(0), dev);
+        assert_eq!(chat.write_channel(0), Ok(dev));
         chat.input = "for dev".into();
         chat.switch_feed(GroupFeed::default());
         assert_eq!(chat.input, "for general");
@@ -3780,7 +3788,10 @@ mod tests {
         chat.engine.remove_group_channel(0, dev).unwrap();
         chat.switch_feed(GroupFeed::Former);
         assert_eq!(chat.input, "");
-        assert_eq!(chat.write_channel(0), GENERAL_CHANNEL);
+        assert!(
+            chat.write_channel(0).is_err(),
+            "former channels take nothing"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -4321,6 +4332,41 @@ mod tests {
 {shown}"
             );
         }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+    #[test]
+    fn a_search_hit_in_another_channel_keeps_its_thread() {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let _rt = rt.enter();
+        let dir = std::env::temp_dir().join(format!("termchat-gui-search-{}", std::process::id()));
+        let setup = termchat_engine::Setup {
+            relay_url: "ws://127.0.0.1:9/",
+            onion_url: None,
+            tor: false,
+            nickname: "me",
+            password: "correct horse battery staple violin",
+        };
+        let mut engine = Engine::setup(&dir.join("state"), &setup).unwrap();
+        engine.create_group("team").unwrap();
+        engine.send_group(0, "root").unwrap();
+        engine.reply_group(0, 0, "answer needle").unwrap();
+        let dev = engine.create_group_channel(0, "dev").unwrap();
+        for msg in &mut engine.data.groups[0].messages {
+            msg.channel = dev;
+        }
+        let hits = engine.search_all("needle", 50);
+        assert_eq!(hits.len(), 1);
+        let hit = hits[0].clone();
+        let mut chat = Chat::new(engine);
+        assert!(chat.open_search_hit(&hit));
+        assert_eq!(chat.feed, GroupFeed::Channel(dev));
+        let group = &chat.engine.data.groups[0];
+        assert_eq!(chat.group, Some(group.id));
+        assert_eq!(chat.thread, Some(MsgKey::of(&group.messages[0])));
+        assert_eq!(chat.pin_jump, Some((hit.key, false)));
+        assert_eq!(chat.jump_highlight.map(|(key, _)| key), Some(hit.key));
+        chat.engine.data.groups[0].messages[hit.row].deleted = true;
+        assert!(!chat.open_search_hit(&hit), "a gone hit is not substituted");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

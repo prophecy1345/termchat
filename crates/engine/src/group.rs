@@ -2,6 +2,7 @@
 //! admin's relay, Megolm sessions shared over Olm, a roster the admin signs.
 //! A child of `engine`, for its private state.
 
+use super::channels::MAX_TAGS_IN_FLIGHT;
 use super::*;
 use crate::data::{
     Ballot, Event as EventData, EventAnswer, EventView, FileMsg, Group, GroupInvite, GroupMoving,
@@ -1584,6 +1585,8 @@ impl Engine {
         let mut sent = false;
         // One save for every chunk encrypted here, before any goes out.
         let mut out = Vec::new();
+        // Audit 2026-12-12, finding 2: what a failed save must undo.
+        let mut undo = Vec::new();
         for g in 0..self.data.groups.len() {
             let group = &self.data.groups[g];
             let queued = |m: &Msg| m.mine && m.status == Status::Queued && m.file.is_some();
@@ -1597,6 +1600,7 @@ impl Engine {
             {
                 continue;
             }
+            let mut tags_in_flight = self.data.groups[g].tags_in_flight();
             let (channel, tag_waiting, tag_ready, started) = {
                 let msg = &self.data.groups[g].messages[m];
                 (
@@ -1621,13 +1625,21 @@ impl Engine {
                 // acceptance in memory until its last chunk: after a move or
                 // restart the next chunk in the new queue gets a fresh tag.
                 if !tag_ready {
-                    if tag_waiting || !self.send_channel_tag(g, m) {
-                        continue;
+                    // Receivers keep MAX_PENDING_CHANNEL_TAGS per device: a
+                    // tag sent too far ahead of its content would be dropped.
+                    if !tag_waiting
+                        && tags_in_flight < MAX_TAGS_IN_FLIGHT
+                        && self.send_channel_tag(g, m)
+                    {
+                        tags_in_flight += 1;
                     }
                     continue;
                 }
             }
             let (gid, expires_in) = (group.id, group.timer());
+            if let Some(f) = self.data.groups[g].messages[m].file.as_ref() {
+                undo.push((g, m, f.done, None));
+            }
             while self.chunk_budget.0 >= 1.0 {
                 let Some(f) = self.data.groups[g].messages[m].file.as_mut() else {
                     break;
@@ -1664,19 +1676,35 @@ impl Engine {
                 if last {
                     let msg = &mut self.data.groups[g].messages[m];
                     msg.status = Status::Sending(client_id);
-                    if let Some(f) = msg.file.as_mut() {
-                        f.data = None;
+                    // The bytes go before the save; a failed save puts them back.
+                    if let (Some(f), Some(u)) = (msg.file.as_mut(), undo.last_mut()) {
+                        u.3 = f.data.take();
                     }
                     break;
                 }
             }
         }
-        if sent && self.persist() {
-            for (g, frame) in out {
-                self.group_send_ciphertext(g, frame);
-            }
+        if !sent {
+            return false;
         }
-        sent
+        if !self.persist() {
+            // Nothing went out: the chunks are made again on the next try.
+            for (g, m, done, data) in undo {
+                let msg = &mut self.data.groups[g].messages[m];
+                msg.status = Status::Queued;
+                if let Some(f) = msg.file.as_mut() {
+                    f.done = done;
+                    if data.is_some() {
+                        f.data = data;
+                    }
+                }
+            }
+            return false;
+        }
+        for (g, frame) in out {
+            self.group_send_ciphertext(g, frame);
+        }
+        true
     }
 
     /// Name and bytes of received document `m` of group `g`, whole and not
@@ -2050,6 +2078,29 @@ impl Engine {
         false
     }
 
+    /// Audit 2026-12-12, finding 8: when our own mute runs out, what it held
+    /// goes, as it does when an admin lifts the mute.
+    pub(super) fn send_after_mute(&mut self) {
+        let (own, at) = (self.identity_key(), now());
+        for g in 0..self.data.groups.len() {
+            let group = &self.data.groups[g];
+            let ended = group
+                .mute_of(&own)
+                .and_then(|m| m.until)
+                .is_some_and(|until| until <= at);
+            if !ended || group.left {
+                continue;
+            }
+            let held = group
+                .messages
+                .iter()
+                .any(|m| m.mine && m.status == Status::Queued && m.file.is_none());
+            if held && self.group_link_up(g) {
+                self.flush_group(g);
+            }
+        }
+    }
+
     /// Sends what waits in group `g`, when its link is up.
     pub(super) fn flush_group(&mut self, g: usize) {
         let gid = self.data.groups[g].id;
@@ -2097,6 +2148,7 @@ impl Engine {
         let expires_in = self.data.groups[g].timer();
         let own_key = self.identity_key();
         let own_muted = Self::member_muted(&self.data.groups[g], &own_key, now());
+        let mut tags_in_flight = self.data.groups[g].tags_in_flight();
         for m in 0..self.data.groups[g].messages.len() {
             {
                 let msg = &self.data.groups[g].messages[m];
@@ -2133,8 +2185,13 @@ impl Engine {
                 // A newly created channel waits for its register's echo; a
                 // tag already sent waits for `Accepted` before content.
                 if !tag_ready {
-                    if tag_waiting || !self.send_channel_tag(g, m) {
-                        continue;
+                    // Receivers keep MAX_PENDING_CHANNEL_TAGS per device: a
+                    // tag sent too far ahead of its content would be dropped.
+                    if !tag_waiting
+                        && tags_in_flight < MAX_TAGS_IN_FLIGHT
+                        && self.send_channel_tag(g, m)
+                    {
+                        tags_in_flight += 1;
                     }
                     continue;
                 }
@@ -3309,9 +3366,8 @@ impl Engine {
                 if !self.group_feed_open(g, channel) {
                     self.data.groups[g].add_channel_unread(channel);
                 }
-                let gid = self.data.groups[g].id;
                 if !self.group_channel_muted(g, &channel) || mention {
-                    self.happened.push(Happened::GroupAlert { group: gid });
+                    self.push_group_alert(g, Some(channel));
                 }
             }
             Body::Poll {
@@ -3354,9 +3410,8 @@ impl Engine {
                 if !self.group_feed_open(g, channel) {
                     self.data.groups[g].add_channel_unread(channel);
                 }
-                let gid = self.data.groups[g].id;
                 if !self.group_channel_muted(g, &channel) {
-                    self.happened.push(Happened::GroupAlert { group: gid });
+                    self.push_group_alert(g, Some(channel));
                 }
             }
             Body::Event {
@@ -3403,9 +3458,8 @@ impl Engine {
                 if !self.group_feed_open(g, channel) {
                     self.data.groups[g].add_channel_unread(channel);
                 }
-                let gid = self.data.groups[g].id;
                 if !self.group_channel_muted(g, &channel) {
-                    self.happened.push(Happened::GroupAlert { group: gid });
+                    self.push_group_alert(g, Some(channel));
                 }
             }
             Body::Rsvp {
@@ -3438,7 +3492,11 @@ impl Engine {
                 }) == Ok(true)
                     && notify
                 {
-                    self.happened.push(Happened::GroupAlert { group: group.id });
+                    // shortcut: votes and answers alert as the group, not their channel.
+                    self.happened.push(Happened::GroupAlert {
+                        group: group.id,
+                        in_view: self.open_group == Some(group.id),
+                    });
                 }
             }
             Body::EventChange { id, seq, change } => {
@@ -3452,6 +3510,7 @@ impl Engine {
                 let mut applied = false;
                 let mut notify = false;
                 let mut author = None;
+                let mut changed_in = proto::GENERAL_CHANNEL;
                 {
                     let group = &mut self.data.groups[g];
                     if let Some(row) = group.event_row(sender, id, own, now())
@@ -3459,6 +3518,7 @@ impl Engine {
                     {
                         applied = event.apply_change(device, seq, &change);
                         let channel = group.messages[row].channel;
+                        changed_in = channel;
                         notify = applied
                             && !mine
                             && !muted(group.muted_until)
@@ -3469,8 +3529,7 @@ impl Engine {
                 if applied {
                     self.sync_event_reminders(g, id, author);
                     if notify {
-                        let gid = self.data.groups[g].id;
-                        self.happened.push(Happened::GroupAlert { group: gid });
+                        self.push_group_alert(g, Some(changed_in));
                     }
                 }
             }
@@ -3504,7 +3563,11 @@ impl Engine {
                 }) == Ok(true)
                     && notify
                 {
-                    self.happened.push(Happened::GroupAlert { group: group.id });
+                    // shortcut: votes and answers alert as the group, not their channel.
+                    self.happened.push(Happened::GroupAlert {
+                        group: group.id,
+                        in_view: self.open_group == Some(group.id),
+                    });
                 }
             }
             Body::PollClose { id } => {
@@ -3539,9 +3602,8 @@ impl Engine {
                     if !self.group_feed_open(g, channel) {
                         self.data.groups[g].add_channel_unread(channel);
                     }
-                    let id = self.data.groups[g].id;
                     if !self.group_channel_muted(g, &channel) {
-                        self.happened.push(Happened::GroupAlert { group: id });
+                        self.push_group_alert(g, Some(channel));
                     }
                 }
             }

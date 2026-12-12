@@ -418,11 +418,11 @@ impl Chat {
                         .filter(|opt| !opt.is_empty())
                         .map(str::to_owned)
                         .collect();
-                    let channel = self.write_channel(g);
-                    match self
-                        .engine
-                        .poll_in_channel(g, channel, question, options, *multi)
-                    {
+                    let made = self.write_channel(g).and_then(|channel| {
+                        self.engine
+                            .poll_in_channel(g, channel, question, options, *multi)
+                    });
+                    match made {
                         Ok(_) => return false,
                         Err(e) => *error = e,
                     }
@@ -492,17 +492,19 @@ impl Chat {
                                 };
                                 self.engine.change_event(g, row, at, duration)
                             }
-                            None => self
-                                .engine
-                                .event_in_channel(
-                                    g,
-                                    self.write_channel(g),
-                                    title,
-                                    at,
-                                    duration,
-                                    (!place.trim().is_empty()).then(|| place.trim().to_string()),
-                                )
-                                .map(|_| ()),
+                            None => self.write_channel(g).and_then(|channel| {
+                                self.engine
+                                    .event_in_channel(
+                                        g,
+                                        channel,
+                                        title,
+                                        at,
+                                        duration,
+                                        (!place.trim().is_empty())
+                                            .then(|| place.trim().to_string()),
+                                    )
+                                    .map(|_| ())
+                            }),
                         },
                     };
                     match result {
@@ -2989,7 +2991,7 @@ impl Chat {
                         data::read_document(&data::expand(path)).and_then(|(name, bytes)| {
                             match (group, open) {
                                 (Some(g), _) => {
-                                    let channel = self.write_channel(g);
+                                    let channel = self.write_channel(g)?;
                                     self.engine
                                         .send_group_file_in_channel(g, channel, &name, bytes)
                                 }

@@ -404,6 +404,9 @@ pub struct Main {
     pub status: String,
     /// The message picked with Shift+Up or Ctrl+N, by index (ADR-025).
     pub picked: Option<usize>,
+    /// `picked` and its message's key when last seen: rows move as older
+    /// messages expire (audit 2026-12-12, finding 4).
+    picked_key: Option<(usize, MsgKey)>,
     /// Messages marked with Space to delete on this device, by id: rows
     /// move as older messages expire.
     pub marked: Vec<Ref>,
@@ -875,6 +878,7 @@ impl Main {
             rang: false,
             status: String::new(),
             picked: None,
+            picked_key: None,
             marked: Vec::new(),
             note_filter: NoteFilter::All,
             compose: Compose::New,
@@ -1040,8 +1044,10 @@ impl Main {
                     .as_ref()
                     .is_some_and(|t| t.in_thread(row));
                 let at = self.engine.data.people() + g;
-                self.select(at);
-                let feed = self.feed_of(g, row);
+                let feed = self.engine.data.groups[g].feed_of(&msgs[row]);
+                // Opened in its own channel: #general's unread stays unread
+                // (audit 2026-12-12, finding 11).
+                self.select_in(at, feed);
                 if feed != self.feed {
                     self.switch_feed(feed);
                 }
@@ -1093,6 +1099,13 @@ impl Main {
 
     /// Takes in what the engine reported since the last call.
     fn absorb(&mut self) {
+        // The picked message moved, or went: follow it, never its old row.
+        if let Some((row, key)) = self.picked_key
+            && self.picked == Some(row)
+            && self.messages().get(row).map(MsgKey::of) != Some(key)
+        {
+            self.picked = key.row(self.messages());
+        }
         self.refresh_threads();
         // An open group feed is read as it comes (ADR-074).
         if let Some(g) = self.group_index() {
@@ -1151,6 +1164,7 @@ impl Main {
                 }
             }
         }
+        self.remember_pick();
     }
 
     /// Most recent first; the open chat stays open while rows move.
@@ -1261,11 +1275,10 @@ impl Main {
     /// The feed a group row lives in.
     fn feed_of(&self, g: usize, row: usize) -> engine::GroupFeed {
         let group = &self.engine.data.groups[g];
-        match group.messages.get(row).map(|m| m.channel) {
-            Some(c) if !group.channel_known(&c) => engine::GroupFeed::Former,
-            Some(c) => engine::GroupFeed::Channel(c),
-            None => self.feed,
-        }
+        group
+            .messages
+            .get(row)
+            .map_or(self.feed, |m| group.feed_of(m))
     }
 
     /// ADR-074: the open group's channel list: active channels, `#general`
@@ -1299,6 +1312,23 @@ impl Main {
     }
 
     fn on_key(&mut self, k: KeyEvent, ctrl: bool, settings: &mut Settings) {
+        self.on_key_inner(k, ctrl, settings);
+        self.remember_pick();
+    }
+
+    /// Where new content goes: the open channel. Former channels take none
+    /// (audit 2026-12-12, finding 7).
+    fn write_channel(&self) -> Result<[u8; 16], String> {
+        self.feed.channel().ok_or_else(|| FORMER_READ_ONLY.into())
+    }
+
+    fn remember_pick(&mut self) {
+        self.picked_key = self
+            .picked
+            .and_then(|row| Some((row, MsgKey::of(self.messages().get(row)?))));
+    }
+
+    fn on_key_inner(&mut self, k: KeyEvent, ctrl: bool, settings: &mut Settings) {
         // Seen by now; a new problem sets it again.
         self.status.clear();
         if let Some(popup) = self.popup.take() {
@@ -1800,6 +1830,11 @@ impl Main {
     }
 
     fn select(&mut self, i: usize) {
+        self.select_in(i, engine::GroupFeed::default());
+    }
+
+    /// Selects chat `i`; a group moved to opens at `feed`.
+    fn select_in(&mut self, i: usize, feed: engine::GroupFeed) {
         let n = self.engine.data.people();
         if i >= n + self.engine.data.groups.len() {
             return;
@@ -1815,7 +1850,7 @@ impl Main {
         self.close_thread();
         self.compose = Compose::New;
         if moved {
-            self.feed = engine::GroupFeed::default();
+            self.feed = feed;
         }
         match i.checked_sub(n) {
             Some(g) => {
@@ -2798,14 +2833,16 @@ impl Main {
                         .filter(|s| !s.is_empty())
                         .map(str::to_owned)
                         .collect();
-                    let channel = self.feed.channel().unwrap_or_default();
-                    match self.engine.poll_in_channel(
-                        g,
-                        channel,
-                        &form.fields[0],
-                        options,
-                        form.multi,
-                    ) {
+                    let made = self.write_channel().and_then(|channel| {
+                        self.engine.poll_in_channel(
+                            g,
+                            channel,
+                            &form.fields[0],
+                            options,
+                            form.multi,
+                        )
+                    });
+                    match made {
                         Ok(_) => None,
                         Err(e) => {
                             form.error = e;
@@ -2850,12 +2887,13 @@ impl Main {
                         }
                     };
                     let place = form.fields[3].trim();
+                    let channel = self.write_channel();
                     let done =
                         engine::event_time::parse_event_time(&form.fields[1]).and_then(|at| {
                             self.engine
                                 .event_in_channel(
                                     g,
-                                    self.feed.channel().unwrap_or_default(),
+                                    channel?,
                                     &form.fields[0],
                                     at,
                                     duration,
@@ -3864,12 +3902,14 @@ impl Main {
                     let s = engine::LATER[c as usize - '1' as usize];
                     let text = self.input.to_string();
                     let done = match self.group_index() {
-                        Some(g) => self.engine.send_group_later_in_channel(
-                            g,
-                            self.feed.channel().unwrap_or_default(),
-                            &text,
-                            engine::now() + s,
-                        ),
+                        Some(g) => self.write_channel().and_then(|channel| {
+                            self.engine.send_group_later_in_channel(
+                                g,
+                                channel,
+                                &text,
+                                engine::now() + s,
+                            )
+                        }),
                         None => self
                             .engine
                             .send_later(self.selected, &text, engine::now() + s),
@@ -4727,5 +4767,111 @@ mod tests {
     fn link_selection_uses_only_rendered_markdown_links() {
         let text = "`[code](code)` ![image](image) https://bare.example\n> [one](https://one)\n- [two](https://two)";
         assert_eq!(link_addresses(text), ["https://one", "https://two"]);
+    }
+    #[tokio::test(flavor = "multi_thread")]
+    async fn former_channels_take_no_later_send() {
+        let dir = std::env::temp_dir().join(format!("termchat-channels-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap_or_default();
+        let setup = termchat_engine::Setup {
+            relay_url: "ws://127.0.0.1:9/",
+            onion_url: None,
+            tor: false,
+            nickname: "alice",
+            password: "correct horse battery staple violin",
+        };
+        let Ok(engine) = Engine::setup(&dir.join("state"), &setup) else {
+            panic!("setup");
+        };
+        let mut main = Main::new(engine, &dir);
+        assert!(main.engine.create_group("team").is_ok());
+        main.select(main.engine.data.people());
+        assert!(!main.engine.channels_offered(0));
+        let Ok(dev) = main.engine.create_group_channel(0, "dev") else {
+            panic!("create");
+        };
+        assert!(main.engine.channels_offered(0));
+        for (text, channel) in [("hello", [0; 16]), ("build broke", dev)] {
+            let mut msg = data::Msg::default();
+            msg.text = text.into();
+            msg.id = Some(text.len() as u64);
+            msg.channel = channel;
+            main.engine.data.groups[0].messages.push(msg);
+        }
+        let shown = |main: &Main| -> Vec<String> {
+            let msgs = &main.engine.data.groups[0].messages;
+            (0..msgs.len())
+                .filter(|&n| main.in_feed(n))
+                .map(|n| msgs[n].text.clone())
+                .collect()
+        };
+        assert_eq!(shown(&main), ["hello"]);
+        main.input = Input::from("half a thought");
+        main.switch_feed(engine::GroupFeed::Channel(dev));
+        assert_eq!(shown(&main), ["build broke"]);
+        assert!(main.input.is_empty());
+        main.switch_feed(engine::GroupFeed::default());
+        assert_eq!(&*main.input, "half a thought");
+        assert!(main.engine.remove_group_channel(0, dev).is_ok());
+        main.switch_feed(engine::GroupFeed::Former);
+        assert_eq!(shown(&main), ["build broke"]);
+        main.input = Input::from("text");
+        main.send();
+        assert_eq!(main.status, FORMER_READ_ONLY);
+
+        main.input = Input::from("archive");
+        main.on_popup_key(
+            Popup::Later(0),
+            KeyEvent::new(KeyCode::Char('1'), KeyModifiers::NONE),
+            &mut Settings::default(),
+        );
+        assert!(
+            main.engine.data.groups[0].later.is_empty(),
+            "former should be read-only"
+        );
+    }
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_pick_follows_its_message_when_rows_move() {
+        let dir = std::env::temp_dir().join(format!("termchat-audit-pick-{}", std::process::id()));
+        let setup = termchat_engine::Setup {
+            relay_url: "ws://127.0.0.1:9/",
+            onion_url: None,
+            tor: false,
+            nickname: "alice",
+            password: "correct horse battery staple violin",
+        };
+        let engine = Engine::setup(&dir.join("state"), &setup).unwrap();
+        let mut main = Main::new(engine, &dir);
+        let g = main.engine.create_group("team").unwrap();
+        main.select(main.engine.data.people() + g);
+        for text in ["expires", "chosen", "different"] {
+            main.engine.send_group(g, text).unwrap();
+        }
+        let chosen = main.engine.data.groups[g]
+            .messages
+            .iter()
+            .position(|m| m.text == "chosen")
+            .unwrap();
+        let mut settings = Settings::default();
+        main.on_key(
+            KeyEvent::new(KeyCode::Up, KeyModifiers::SHIFT),
+            false,
+            &mut settings,
+        );
+        main.on_key(
+            KeyEvent::new(KeyCode::Up, KeyModifiers::NONE),
+            false,
+            &mut settings,
+        );
+        assert_eq!(main.picked, Some(chosen));
+        main.engine.data.groups[g].messages[chosen - 1].expires_at = Some(engine::now() - 1);
+        main.engine.tick();
+        main.absorb();
+        main.on_key(
+            KeyEvent::new(KeyCode::Char('e'), KeyModifiers::NONE),
+            false,
+            &mut settings,
+        );
+        assert_ne!(&*main.input, "different", "editing another message");
     }
 }

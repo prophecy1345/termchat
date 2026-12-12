@@ -273,8 +273,9 @@ impl Engine {
         {
             return Err("this contact has changed".into());
         }
+        // Not saved: the offer's drop removes its spool file.
+        self.queue_file(i, std::mem::take(&mut offer.file))?;
         offer.path = None;
-        self.queue_file(i, std::mem::take(&mut offer.file));
         Ok(())
     }
 

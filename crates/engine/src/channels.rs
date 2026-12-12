@@ -3,6 +3,9 @@ use data::{GroupChannelsWrite, ModLogEvent, PendingChannelTag};
 
 /// ADR-074: pending channel tags kept for one sending device.
 pub(crate) const MAX_PENDING_CHANNEL_TAGS: usize = 50;
+/// Tags a sender has out before their content: well under the receiver's
+/// `MAX_PENDING_CHANNEL_TAGS`, so a burst never pushes an unmatched tag out.
+pub(crate) const MAX_TAGS_IN_FLIGHT: usize = 8;
 /// ADR-074: a tag older than this never pairs with late content.
 pub(crate) const CHANNEL_TAG_TTL: u64 = 14 * 86_400;
 
@@ -211,6 +214,14 @@ impl data::Group {
     }
 
     /// The channel's draft to edit in place; `#general` keeps the group draft.
+    /// Rows whose channel tag is out and whose content is not yet sent.
+    pub(crate) fn tags_in_flight(&self) -> usize {
+        self.messages
+            .iter()
+            .filter(|m| m.channel_tag_waiting.is_some() || m.channel_tag_ready)
+            .count()
+    }
+
     pub fn channel_draft_slot(&mut self, channel: [u8; 16]) -> &mut String {
         if channel == proto::GENERAL_CHANNEL {
             return &mut self.draft;
@@ -564,6 +575,16 @@ impl Engine {
     }
 
     /// Whether rows in `channel` of group `g` arrive straight into the open feed.
+    /// A group alert for content in `channel` of group `g`.
+    pub(crate) fn push_group_alert(&mut self, g: usize, channel: Option<[u8; 16]>) {
+        let group = self.data.groups[g].id;
+        let in_view = match channel {
+            Some(channel) => self.group_feed_open(g, channel),
+            None => self.open_group == Some(group),
+        };
+        self.happened.push(Happened::GroupAlert { group, in_view });
+    }
+
     pub(crate) fn group_feed_open(&self, g: usize, channel: [u8; 16]) -> bool {
         let Some(group) = self.data.groups.get(g) else {
             return false;
@@ -1815,6 +1836,42 @@ mod tests {
                 .iter()
                 .any(|m| m.file.as_ref().is_some_and(|f| f.name == "unsaved.bin"))
         );
+        drop(e);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Audit 2026-12-12, finding 13: an alert says whether its message
+    /// landed in the feed open now, so another channel still alerts.
+    #[tokio::test]
+    async fn an_alert_knows_whether_its_channel_is_open() {
+        let (mut e, dir) = offline("alert-in-view");
+        let (g, main, ..) = channel_group(&mut e);
+        let dev = [1; 16];
+        hear_channels(&mut e, g, main, 1, vec![channel(1, "dev")]);
+        e.open_group_feed(g, GroupFeed::Channel(dev)).unwrap();
+        let in_view = |e: &mut Engine| {
+            let seen: Vec<bool> = std::mem::take(&mut e.happened)
+                .into_iter()
+                .filter_map(|h| match h {
+                    Happened::GroupAlert { in_view, .. } => Some(in_view),
+                    _ => None,
+                })
+                .collect();
+            seen
+        };
+        e.happened.clear();
+        e.group_body(g, main, text_body(40, None, "in general"));
+        assert_eq!(in_view(&mut e), vec![false]);
+        e.group_body(
+            g,
+            main,
+            Body::ChannelOf {
+                channel: dev,
+                target: proto::ChannelTarget::Message(41),
+            },
+        );
+        e.group_body(g, main, text_body(41, None, "in dev"));
+        assert_eq!(in_view(&mut e), vec![true]);
         drop(e);
         std::fs::remove_dir_all(dir).unwrap();
     }
@@ -3293,12 +3350,143 @@ mod tests {
         assert_eq!(
             e.happened
                 .iter()
-                .filter(|h| matches!(h, Happened::GroupAlert { group } if *group == gid))
+                .filter(|h| matches!(h, Happened::GroupAlert { group, .. } if *group == gid))
                 .count(),
             1,
             "only the one mention in the muted pre-key batch alerts"
         );
         drop(e);
         std::fs::remove_dir_all(dir).unwrap();
+    }
+    #[tokio::test]
+    async fn a_held_later_send_stays_on_disk() {
+        let (mut e, dir) = offline("audit-held");
+        let (g, main, ..) = channel_group(&mut e);
+        hear_channels(&mut e, g, main, 1, vec![channel(1, "dev")]);
+        e.send_group_later_in_channel(g, [1; 16], "keep me", now() + 3600)
+            .unwrap();
+        e.send_group_later(g, "send me", now() + 3700).unwrap();
+        hear_channels(&mut e, g, main, 2, vec![]);
+        e.data.groups[g].later[0].at = now() - 2;
+        e.data.groups[g].later[1].at = now() - 1;
+        assert!(e.persist());
+        e.send_due();
+        assert_eq!(e.data.groups[g].later[0].text, "keep me");
+        assert!(
+            e.data.groups[g]
+                .messages
+                .iter()
+                .any(|m| m.text == "send me")
+        );
+        let Unlocked::Open(reloaded) =
+            Engine::unlock(&dir.join("state"), b"correct horse battery staple violin").unwrap()
+        else {
+            panic!()
+        };
+        assert_eq!(
+            reloaded.data.groups[g].later.len(),
+            1,
+            "held text missing from disk"
+        );
+    }
+    #[tokio::test]
+    async fn a_failed_save_does_not_skip_a_file_chunk() {
+        let (mut e, _) = offline("audit-file");
+        let (g, ..) = channel_group(&mut e);
+        e.send_group_file(g, "one.bin", vec![3; 2 * proto::FILE_CHUNK])
+            .unwrap();
+        let link = fake_group_link(&mut e, g);
+        e.chunk_budget.0 = 1.0;
+        e.broken_disk = true;
+        e.send_group_chunks();
+        e.broken_disk = false;
+        assert_eq!(e.links[&link].relay.unanswered(), 0);
+        let m = &e.data.groups[g].messages[0];
+        assert_eq!(m.file.as_ref().unwrap().done, 0, "nothing went out");
+        assert_eq!(m.status, Status::Queued);
+        e.chunk_budget.0 = 1.0;
+        e.send_group_chunks();
+        let m = &e.data.groups[g].messages[0];
+        if let Status::Sending(client_id) = m.status {
+            e.on_group_frame(g, ServerFrame::Accepted { client_id });
+        }
+        assert_ne!(
+            e.data.groups[g].messages[0].status,
+            Status::Sent,
+            "two chunks required"
+        );
+    }
+    #[tokio::test]
+    async fn channel_tags_wait_for_their_content() {
+        let (mut e, _) = offline("audit-batch");
+        let (g, main, helper, ..) = channel_group(&mut e);
+        hear_channels(&mut e, g, main, 1, vec![channel(1, "dev")]);
+        e.memory_only = true;
+        let ids: Vec<_> = (0..51)
+            .map(|_| {
+                e.send_group_with_channel(g, "sample", None, [1; 16])
+                    .unwrap()
+            })
+            .collect();
+        let link = fake_group_link(&mut e, g);
+        e.flush_group(g);
+        let tags = e.data.groups[g]
+            .messages
+            .iter()
+            .filter_map(|m| m.channel_tag_waiting)
+            .collect::<Vec<_>>();
+        assert_eq!(e.links[&link].relay.unanswered(), tags.len());
+        let (mut dst, _) = offline("audit-dst");
+        let (j, ..) = channel_group(&mut dst);
+        hear_channels(&mut dst, j, main, 1, vec![channel(1, "dev")]);
+        for id in ids.iter().take(tags.len()) {
+            dst.group_body(
+                j,
+                helper,
+                Body::ChannelOf {
+                    channel: [1; 16],
+                    target: proto::ChannelTarget::Message(*id),
+                },
+            );
+        }
+        e.on_group_frame(g, ServerFrame::Accepted { client_id: tags[0] });
+        let Status::Sending(content) = e.data.groups[g].messages[0].status else {
+            panic!()
+        };
+        assert!(content > *tags.last().unwrap());
+        dst.group_body(j, helper, text_body(ids[0], None, "sample"));
+        assert_eq!(
+            dst.data.groups[j].messages[0].channel, [1; 16],
+            "first message lost channel"
+        );
+    }
+    #[tokio::test]
+    async fn held_messages_go_when_the_own_mute_ends() {
+        let (mut e, _) = offline("audit-unmute");
+        let (g, main, ..) = channel_group(&mut e);
+        e.send_group(g, "queued before mute").unwrap();
+        let link = fake_group_link(&mut e, g);
+        let member = e.identity_key();
+        e.data.groups[g].mutes.push(data::MuteWrite {
+            member,
+            by: main,
+            list_no: 1,
+            at: now() - 3598,
+            until: Some(now() + 2),
+        });
+        e.flush_group(g);
+        assert_eq!(e.links[&link].relay.unanswered(), 0);
+        e.data.groups[g].mutes[0].until = Some(now() - 1);
+        for _ in 0..3 {
+            e.tick();
+        }
+        assert_eq!(e.group_own_muted_until(g), None);
+        let after = e.data.groups[g].messages[0].status.clone();
+        e.flush_group(g);
+        assert!(matches!(
+            e.data.groups[g].messages[0].status,
+            Status::Sending(_)
+        ));
+        assert_ne!(after, Status::Queued, "timers alone left the message stuck");
     }
 }
