@@ -37,6 +37,8 @@ mod large;
 pub use large::{DocumentRead, PendingOffer, SealedOffer};
 #[path = "ai_impl.rs"]
 mod ai_impl;
+#[path = "labels.rs"]
+mod labels;
 #[path = "notes.rs"]
 mod notes;
 #[path = "packs.rs"]
@@ -681,13 +683,18 @@ fn group_mention_alert(
     sender: &Ed25519Key,
     text: &str,
 ) -> bool {
-    // ADR-067, section 7: the effective group base name is the only
+    // ADR-067, section 7: the effective group base name is the personal
     // wake-up word; before a roster names us, our identity nickname.
     let mut keys = group.members().iter().filter(|m| ours.contains(&m.ed25519));
     let personal = match keys.next() {
-        Some(m) => group
-            .base_name_of(&m.ed25519)
-            .is_some_and(|name| mentions(text, &name)),
+        Some(m) => {
+            group
+                .labels_of(&m.ed25519)
+                .any(|label| mentions(text, label))
+                || group
+                    .base_name_of(&m.ed25519)
+                    .is_some_and(|name| mentions(text, &name))
+        }
         None => mentions(text, identity_nickname),
     };
     let wake_all =
@@ -1153,6 +1160,7 @@ impl Engine {
         engine.ensure_notes();
         engine.redraw_status_waits();
         engine.requeue_unheard_packs();
+        engine.requeue_unheard_labels();
         // ADR-051 amendment 1, addition: late answers kept before it.
         if engine.data.redact_secrets() | ai_outbox {
             engine.persist();
@@ -3019,10 +3027,15 @@ impl Engine {
             Body::Understands { level } => {
                 let c = &mut self.data.contacts[i];
                 let news = level > c.understands;
+                let labels =
+                    c.understands < proto::GROUP_LABELS_LEVEL && level >= proto::GROUP_LABELS_LEVEL;
                 // ADR-046 amendment 2: one of our devices reads notes from now.
                 let reads_notes =
                     c.own && c.understands < proto::NOTES_LEVEL && level >= proto::NOTES_LEVEL;
                 c.understands = level;
+                if labels && !got.request {
+                    self.catch_up_labels(i);
+                }
                 if reads_notes && !got.request {
                     self.catch_up_notes(i);
                 }
@@ -3071,6 +3084,10 @@ impl Engine {
             {
                 return self.persist();
             }
+            body @ Body::GroupLabels { .. } => {
+                self.group_from(via.unwrap_or(sender), Some(i), body);
+                return self.persist();
+            }
             body @ (Body::GroupInvite { .. }
             | Body::GroupJoin { .. }
             | Body::GroupKey { .. }
@@ -3080,8 +3097,7 @@ impl Engine {
             | Body::GroupModerators { .. }
             | Body::GroupAdminKeys { .. }
             | Body::GroupProfile { .. }
-            | Body::GroupPack { .. }
-            | Body::GroupLabels { .. }) => {
+            | Body::GroupPack { .. }) => {
                 self.group_from_contact(i, body);
                 return self.persist();
             }
@@ -6627,6 +6643,163 @@ mod tests {
     /// ADR-072, test 4: do not disturb beats every mention; polls and events
     /// never use the mention exception, while unread still counts.
     #[tokio::test]
+    async fn label_device_tie_and_restart() {
+        let (mut e, dir) = offline("labels-device");
+        let (g, main, _, _, member) = mention_group(&mut e);
+        let me = e.me();
+        let other = [9; 32];
+        let group = &mut e.data.groups[g];
+        group.member_devices.push((
+            main,
+            proto::DeviceList {
+                identity: main,
+                no: 1,
+                devices: vec![proto::Device {
+                    ed25519: other,
+                    curve25519: other,
+                    proof: [0; 64],
+                }],
+                signature: [0; 64],
+            },
+            vec![(other, [8; 16])],
+        ));
+        e.group_body(g, main, labels(5, main, member));
+        e.group_body(g, other, labels(5, other, me));
+        e.group_body(g, main, labels(5, main, member));
+        let mut bad = labels(6, other, member);
+        if let Body::GroupLabels { labels, .. } = &mut bad {
+            labels[0].members.clear();
+        }
+        e.group_body(g, other, bad);
+        assert_eq!(e.data.groups[g].labels_of(&me).next(), Some("backend"));
+        let group = &mut e.data.groups[g];
+        group.admins[0].admins[0] = me;
+        group.reader = Some(proto::ReaderGrant {
+            recv_id: [0; 16],
+            send_id: [1; 16],
+            token: [2; 32],
+        });
+        assert!(e.labels_copy_for(g, &other).is_some());
+        e.data.groups[g].labels_sent.push(other);
+        assert!(e.labels_copy_for(g, &other).is_none());
+        e.reshare_after_restart(other);
+        assert!(e.labels_copy_for(g, &other).is_some());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    fn labels(seq: u64, device: Ed25519Key, member: Ed25519Key) -> Body {
+        Body::GroupLabels {
+            group: [7; 16],
+            seq,
+            device,
+            labels: vec![proto::GroupLabel {
+                name: "backend".into(),
+                members: vec![member],
+            }],
+        }
+    }
+
+    #[tokio::test]
+    async fn labels_require_bound_main_and_log_only_broadcast_diffs() {
+        let (mut e, dir) = offline("label-log");
+        let (g, main, helper, moderator, ordinary) = mention_group(&mut e);
+        let me = e.me();
+        for sender in [helper, moderator, ordinary, [55; 32]] {
+            e.group_body(g, sender, labels(1, sender, me));
+        }
+        e.group_body(g, main, labels(1, ordinary, me));
+        e.group_body(g, main, labels(now() + PIN_CLOCK_AHEAD + 60, main, me));
+        let mut wrong = labels(1, main, me);
+        if let Body::GroupLabels { group, .. } = &mut wrong {
+            *group = [8; 16];
+        }
+        e.group_body(g, main, wrong);
+        assert!(e.data.groups[g].labels.is_none());
+        e.take_labels(g, main, labels(2, main, ordinary), false);
+        e.take_labels(g, main, labels(3, main, me), false);
+        e.take_labels(g, main, labels(2, main, ordinary), false);
+        assert!(e.data.groups[g].modlog.is_empty());
+        assert!(!group_body_alerts(&mut e, g, main, labels(3, main, me)));
+        e.take_labels(g, main, labels(4, main, ordinary), false);
+        e.group_body(g, main, labels(3, main, me));
+        assert_eq!(e.data.groups[g].modlog.len(), 1);
+        assert!(e.data.groups[g].messages.is_empty());
+        assert_eq!(e.data.groups[g].unread, 0);
+        assert!(say_group(&mut e, g, ordinary, 1, "@BACKEND!"));
+        assert!(!say_group(
+            &mut e,
+            g,
+            ordinary,
+            2,
+            "@backend-x @backend2 @backend_"
+        ));
+        e.group_body(g, main, labels(4, main, ordinary));
+        assert_eq!(e.data.groups[g].modlog.len(), 3);
+        assert!(!say_group(&mut e, g, ordinary, 3, "@backend"));
+        let group = &mut e.data.groups[g];
+        let roster = group.roster.as_mut().unwrap();
+        let removed = roster.members.remove(3);
+        roster.members.last_mut().unwrap().nickname = "Backend".into();
+        assert!(group.labels_of(&ordinary).next().is_none());
+        assert_eq!(group.display_name_of(&me).unwrap(), "Backend");
+        group.roster.as_mut().unwrap().members.push(removed);
+        assert_eq!(group.labels_of(&ordinary).next(), Some("backend"));
+        assert!(group.display_name_of(&me).unwrap().starts_with("Backend·"));
+        assert!(say_group(&mut e, g, ordinary, 4, "@backend"));
+        e.data.groups[g].admins[0].admins.swap(0, 1);
+        e.group_body(g, main, labels(5, main, me));
+        assert_eq!(e.data.groups[g].modlog.len(), 3);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn label_saves_coalesce_and_rollback_to_heard_after_restart() {
+        let (mut e, dir) = offline("label-undo");
+        let (g, main, _, _, member) = mention_group(&mut e);
+        let me = e.me();
+        assert!(e.set_member_labels(g, &me, "ops").is_err());
+        e.data.groups[g].admins[0].admins[0] = me;
+        for bad in ["Me", "all", "x, X", "a,"] {
+            assert!(e.set_member_labels(g, &me, bad).is_err());
+        }
+        e.set_member_labels(g, &me, "ops").unwrap();
+        e.set_member_labels(g, &member, " ops, design ").unwrap();
+        assert_eq!(e.data.groups[g].outbox.len(), 1);
+        assert_eq!(e.data.groups[g].labels_of(&member).count(), 2);
+        let json = serde_json::to_string(&e.data.groups[g]).unwrap();
+        e.data.groups[g] = serde_json::from_str(&json).unwrap();
+        assert!(matches!(e.data.groups[g].labels_undo, Some(None)));
+        e.group_body(g, me, labels(1, me, member));
+        assert_eq!(e.data.groups[g].labels_of(&member).count(), 2);
+        let mut backup: data::Data =
+            serde_json::from_str(&serde_json::to_string(&e.data).unwrap()).unwrap();
+        backup.strip_conversations();
+        assert_eq!(backup.groups[g].labels_of(&member).next(), Some("backend"));
+        assert!(backup.groups[g].labels_undo.is_none() && backup.groups[g].labels_heard.is_some());
+        e.data.groups[g].admins[0].admins[0] = main;
+        e.drop_pins_if_not_main(g);
+        assert_eq!(e.data.groups[g].labels_of(&member).next(), Some("backend"));
+        assert!(e.data.groups[g].outbox.is_empty());
+        e.data.groups[g].admins[0].admins[0] = me;
+        e.set_member_labels(g, &member, "").unwrap();
+        e.data.groups[g].outbox.clear();
+        e.data.groups[g].labels_undo = None;
+        e.requeue_unheard_labels();
+        e.requeue_unheard_labels();
+        assert_eq!(e.data.groups[g].outbox.len(), 1);
+        assert!(e.labels_copy_for(g, &member).is_none());
+        e.set_member_labels(g, &me, "ops").unwrap();
+        assert!(e.labels_copy_for(g, &member).is_some());
+        e.data.push_person(contact(4, "ordinary"));
+        e.data.contacts[0].understands = 16;
+        assert!(e.labels_copy_for(g, &member).is_none());
+        e.data.contacts[0].understands = 17;
+        assert!(e.labels_copy_for(g, &member).is_some());
+        e.data.groups[g].labels_sent.push(member);
+        assert!(e.labels_copy_for(g, &member).is_none());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+    #[tokio::test]
     async fn do_not_disturb_suppresses_every_group_mention() {
         let (mut e, dir) = offline("group-mention-dnd");
         let (g, main, _, _, ordinary) = mention_group(&mut e);
@@ -6635,14 +6808,16 @@ mod tests {
         let unread = e.data.groups[g].unread;
         assert!(!say_group(&mut e, g, ordinary, 1, "@me look"));
         assert!(!say_group(&mut e, g, main, 2, "@all look"));
-        assert_eq!(e.data.groups[g].unread, unread + 2);
+        e.group_body(g, main, labels(1, main, e.me()));
+        assert!(!say_group(&mut e, g, ordinary, 5, "@backend"));
+        assert_eq!(e.data.groups[g].unread, unread + 3);
 
         e.clear_my_status().unwrap();
         let poll = Body::Poll {
             id: 3,
             sent_at: now(),
             expires_in: None,
-            question: "@all vote".into(),
+            question: "@backend vote".into(),
             options: vec!["yes".into(), "no".into()],
             multi: false,
         };
@@ -6651,13 +6826,13 @@ mod tests {
             id: 4,
             sent_at: now(),
             expires_in: None,
-            title: "@all meet".into(),
+            title: "@backend meet".into(),
             starts_at: now() + 3600,
             duration: None,
             place: None,
         };
         assert!(!group_body_alerts(&mut e, g, main, event));
-        assert_eq!(e.data.groups[g].unread, unread + 4);
+        assert_eq!(e.data.groups[g].unread, unread + 5);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

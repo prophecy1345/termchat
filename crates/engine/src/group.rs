@@ -919,6 +919,9 @@ impl Engine {
     /// register goes back only if it still is the newest of them.
     pub(crate) fn drop_pins_if_not_main(&mut self, g: usize) {
         self.drop_pack_if_not_main(g);
+        if !self.can_edit_labels(g) {
+            self.data.groups[g].rollback_labels();
+        }
         let own = self.identity_key();
         let group = &mut self.data.groups[g];
         if group.main_admin() == Some(own) {
@@ -1983,6 +1986,13 @@ impl Engine {
         {
             self.data.groups[g].pin_undo = None;
         }
+        if !self.data.groups[g]
+            .outbox
+            .iter()
+            .any(|b| matches!(b, Body::GroupLabels { .. }))
+        {
+            self.data.groups[g].labels_undo = None;
+        }
         if self.data.groups[g].pack_undo.is_some()
             && !self.data.groups[g]
                 .outbox
@@ -2075,6 +2085,7 @@ impl Engine {
                 // survives rotations, so unchanged profiles never rebroadcast.
                 let copy = self.profile_copy_for(g, &m.ed25519);
                 // ADR-069, section 6: the main admin's copy of the pack, once.
+                let labels = self.labels_copy_for(g, &m.ed25519);
                 let pack = self.pack_copy_for(g, &m.ed25519);
                 match owner.filter(|_| contact.is_none()) {
                     Some(owner) => {
@@ -2082,6 +2093,10 @@ impl Engine {
                         if let Some(copy) = copy {
                             self.transmit_device(&owner, m.ed25519, copy);
                             self.data.groups[g].profiles_sent.push(m.ed25519);
+                        }
+                        if let Some(body) = labels {
+                            self.transmit_device(&owner, m.ed25519, body);
+                            self.data.groups[g].labels_sent.push(m.ed25519);
                         }
                         if let Some(pack) = pack {
                             self.transmit_device(&owner, m.ed25519, pack);
@@ -2095,6 +2110,11 @@ impl Engine {
                                 && self.transmit(&m.ed25519, copy).is_ok()
                             {
                                 self.data.groups[g].profiles_sent.push(m.ed25519);
+                            }
+                            if let Some(body) = labels
+                                && self.transmit(&m.ed25519, body).is_ok()
+                            {
+                                self.data.groups[g].labels_sent.push(m.ed25519);
                             }
                             if let Some(pack) = pack
                                 && self.transmit(&m.ed25519, pack).is_ok()
@@ -2165,6 +2185,9 @@ impl Engine {
         let me = self.me();
         let gid = self.data.groups[g].id;
         let members: Vec<RosterMember> = self.data.groups[g].devices();
+        self.data.groups[g]
+            .labels_sent
+            .retain(|k| members.iter().any(|m| m.ed25519 == *k));
         let mut core = self.core();
         let at = core.group_index(&gid).unwrap_or(0);
         for m in members.iter().filter(|m| m.ed25519 != me) {
@@ -2415,12 +2438,18 @@ impl Engine {
                     // ADR-067, section 5: the catch-up copy rides the same
                     // one-to-one channel, right after the first key share.
                     let copies = [
-                        (self.profile_copy_for(g, &m.ed25519), false),
-                        (self.pack_copy_for(g, &m.ed25519), true),
+                        self.profile_copy_for(g, &m.ed25519),
+                        self.pack_copy_for(g, &m.ed25519),
+                        self.labels_copy_for(g, &m.ed25519),
                     ];
-                    for (copy, is_pack) in copies {
+                    for copy in copies {
                         let Some(copy) = copy else {
                             continue;
+                        };
+                        let sent_list: fn(&mut Group) -> &mut Vec<Ed25519Key> = match &copy {
+                            Body::GroupLabels { .. } => |s| &mut s.labels_sent,
+                            Body::GroupPack { .. } => |s| &mut s.packs_sent,
+                            _ => |s| &mut s.profiles_sent,
                         };
                         let sealed = {
                             let mut core = self.core();
@@ -2441,10 +2470,7 @@ impl Engine {
                                 },
                             ) {
                                 let sent = &mut self.data.groups[g];
-                                match is_pack {
-                                    true => sent.packs_sent.push(m.ed25519),
-                                    false => sent.profiles_sent.push(m.ed25519),
-                                }
+                                sent_list(sent).push(m.ed25519);
                                 self.persist();
                             }
                         }
@@ -2676,6 +2702,7 @@ impl Engine {
             let group = &mut self.data.groups[g];
             group.shared.retain(|k| *k != device);
             group.profiles_sent.retain(|k| *k != device);
+            group.labels_sent.retain(|k| *k != device);
             group.packs_sent.retain(|k| *k != device);
             self.reshared.push((device, gid, Instant::now()));
             self.share_key(g);
@@ -2816,6 +2843,12 @@ impl Engine {
 
     /// What a member wrote in group `g`.
     pub(super) fn group_body(&mut self, g: usize, device: Ed25519Key, body: Body) {
+        if matches!(body, Body::GroupLabels { .. }) {
+            if !self.removed() {
+                self.take_labels(g, device, body, true);
+            }
+            return;
+        }
         if device == self.me() {
             match body {
                 Body::GroupRoster { ref roster } => self.roster_echo(g, roster),
@@ -4843,6 +4876,22 @@ impl Engine {
                         target.map(|(_, key)| name(&key)),
                         false,
                     ),
+                    ModLogEvent::GroupLabelMemberAdded {
+                        by, label, member, ..
+                    } => (
+                        name(&by),
+                        format!("added to @{label}"),
+                        Some(name(&member)),
+                        false,
+                    ),
+                    ModLogEvent::GroupLabelMemberRemoved {
+                        by, label, member, ..
+                    } => (
+                        name(&by),
+                        format!("removed from @{label}"),
+                        Some(name(&member)),
+                        false,
+                    ),
                     ModLogEvent::GroupPackSet {
                         by,
                         name: pack,
@@ -5081,6 +5130,7 @@ impl Engine {
         }
         self.data.groups[g].left = true;
         self.erase_group_pack(g);
+        self.data.groups[g].erase_labels();
         self.data.groups[g].modlog.clear();
         self.data.groups[g].modlog_dropped = 0;
         self.send_group_body(g, Body::GroupLeave { group: gid });
@@ -5095,6 +5145,7 @@ impl Engine {
         let group = &mut self.data.groups[g];
         group.left = true;
         self.erase_group_pack(g);
+        self.data.groups[g].erase_labels();
         self.core().group_forget(&self.data.groups[g].id);
     }
 
@@ -5476,6 +5527,7 @@ impl Engine {
             | Body::GroupLeave { .. }
             | Body::GroupAdminKeys { .. }
             | Body::GroupProfile { .. }
+            | Body::GroupLabels { .. }
             | Body::GroupPack { .. }) => self.group_from(from, None, body),
             _ => {}
         }
@@ -5483,7 +5535,7 @@ impl Engine {
 
     /// Group bodies from `from` one to one: over the chat with contact
     /// `chat`, or through our reader.
-    fn group_from(&mut self, from: Ed25519Key, chat: Option<usize>, body: Body) {
+    pub(super) fn group_from(&mut self, from: Ed25519Key, chat: Option<usize>, body: Body) {
         match body {
             // ADR-042: lists go just before the roster they came with.
             Body::GroupAdmins { group, chain } => {
@@ -5720,6 +5772,11 @@ impl Engine {
                 );
                 self.group_system(g, "the admin removed you from the group".to_string());
                 self.lose_group_access(g);
+            }
+            body @ Body::GroupLabels { group, .. } => {
+                if let Some(g) = self.data.groups.iter().position(|x| x.id == group) {
+                    self.take_labels(g, from, body, false);
+                }
             }
             // ADR-069, section 6: the main admin's copy of the group's pack,
             // next to the first key share; never over a broadcast write.

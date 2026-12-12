@@ -333,3 +333,43 @@ async fn a_contact_below_the_level_gets_no_copy() {
     assert!(e[0].data.groups[0].packs_sent.is_empty());
     assert!(e[2].group_pack(0).is_none());
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn mention_labels_reach_a_new_reader_once_then_clear_for_everyone() {
+    let url = start_relay().await;
+    let dir = dir_for("labels");
+    let mut e = group_with(&dir, &url, "la", &[1]).await;
+    let bob = e[1].me();
+    let cy = e[2].me();
+    e[0].set_member_labels(0, &bob, "backend").unwrap();
+    pump(&mut e, |e| {
+        e[..2]
+            .iter()
+            .all(|x| x.data.groups[0].labels_heard.is_some())
+    })
+    .await;
+    for c in &mut e[0].data.contacts {
+        c.understands = termchat_core::proto::GROUP_LABELS_LEVEL;
+    }
+    join(&mut e, 0, 2).await;
+    pump(&mut e, |e| {
+        e[2].data.groups[0].labels_of(&bob).next() == Some("backend")
+    })
+    .await;
+    assert!(e[2].data.groups[0].labels_heard.is_none());
+    assert_eq!(
+        e[0].data.groups[0]
+            .labels_sent
+            .iter()
+            .filter(|k| **k == cy)
+            .count(),
+        1
+    );
+    e[0].set_member_labels(0, &bob, "").unwrap();
+    pump(&mut e, |e| {
+        e.iter()
+            .all(|x| x.data.groups[0].labels_of(&bob).next().is_none())
+    })
+    .await;
+    let _ = std::fs::remove_dir_all(dir);
+}

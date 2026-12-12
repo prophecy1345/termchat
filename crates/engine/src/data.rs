@@ -295,6 +295,18 @@ pub enum ModLogEvent {
         short_hash: String,
         seq: u64,
     },
+    GroupLabelMemberAdded {
+        by: Ed25519Key,
+        label: String,
+        member: Ed25519Key,
+        seq: u64,
+    },
+    GroupLabelMemberRemoved {
+        by: Ed25519Key,
+        label: String,
+        member: Ed25519Key,
+        seq: u64,
+    },
     /// ADR-069: the main admin took the group's pack off.
     GroupPackRemoved {
         by: Ed25519Key,
@@ -535,6 +547,14 @@ pub struct Group {
     /// ADR-069: devices our one-to-one copy of the pack already went to.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub packs_sent: Vec<Ed25519Key>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub labels: Option<GroupLabelsWrite>,
+    #[serde(default, skip_serializing_if = "Option::is_none", with = "undo")]
+    pub labels_undo: Option<Option<GroupLabelsWrite>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub labels_heard: Option<GroupLabelsWrite>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub labels_sent: Vec<Ed25519Key>,
     /// ADR-069: when we last changed the pack, for the local 60 second wait.
     #[serde(skip)]
     pub pack_changed_at: u64,
@@ -542,6 +562,14 @@ pub struct Group {
     /// Empty while the group has no valid pack; `Data::packs_in_group`.
     #[serde(skip)]
     pub drawable: Vec<crate::emoji::Pack>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub struct GroupLabelsWrite {
+    pub seq: u64,
+    pub device: Ed25519Key,
+    pub labels: Vec<termchat_proto::GroupLabel>,
+    pub broadcast: bool,
 }
 
 /// ADR-069: the group's pack, the last write that won the `(seq, device)`
@@ -754,6 +782,7 @@ impl Group {
                         .chain(std::iter::once(m.ed25519))
                         .collect();
                     self.profiles_sent.retain(|d| !devices.contains(d));
+                    self.labels_sent.retain(|d| !devices.contains(d));
                     self.packs_sent.retain(|d| !devices.contains(d));
                     self.former.retain(|(k, _)| *k != m.ed25519);
                     self.former.push((m.ed25519, name));
@@ -867,7 +896,16 @@ impl Group {
                     .base_name_of(&m.ed25519)
                     .is_some_and(|n| fold(&n) == mine)
         });
-        let role_word = matches!(mine.as_str(), "main admin" | "admin" | "moderator");
+        let role_word = matches!(
+            mine.as_str(),
+            "main admin" | "admin" | "moderator" | "all" | "here"
+        ) || self.labels.iter().flat_map(|w| &w.labels).any(|l| {
+            l.name.to_lowercase() == mine
+                && self
+                    .members()
+                    .iter()
+                    .any(|m| l.members.contains(&m.ed25519))
+        });
         if collision || role_word || crate::engine::mixed_scripts(&base) {
             let short: String = termchat_core::fingerprint(who).chars().take(5).collect();
             Some(format!("{base}·{short}"))
@@ -1926,6 +1964,7 @@ impl Data {
             g.modlog.clear();
             g.modlog_dropped = 0;
             g.unreadable = 0;
+            g.rollback_labels();
             g.pack_undo = None;
         }
         // ADR-030 amendment 1: facts about this device alone.

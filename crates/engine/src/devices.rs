@@ -1023,6 +1023,15 @@ impl Engine {
         let mut n = 0;
         while n < self.data.contacts[i].device_outbox.len() {
             let (d, body) = self.data.contacts[i].device_outbox[n].clone();
+            // Membership may have changed while the device lacked a session.
+            if let Body::GroupLabels { group, .. } = &body
+                && !self.data.groups.iter().enumerate().any(|(g, state)| {
+                    state.id == *group && state.owner(&d) == Some(key) && self.can_edit_labels(g)
+                })
+            {
+                self.data.contacts[i].device_outbox.remove(n);
+                continue;
+            }
             let addr = self.data.contacts[i]
                 .device_addrs
                 .iter()
@@ -1237,7 +1246,12 @@ impl Engine {
         if let Some(i) = self.index(&key) {
             let c = &mut self.data.contacts[i];
             if !c.own && l.understands > c.understands {
+                let labels = c.understands < proto::GROUP_LABELS_LEVEL
+                    && l.understands >= proto::GROUP_LABELS_LEVEL;
                 c.understands = l.understands;
+                if labels {
+                    self.catch_up_labels(i);
+                }
                 self.persist();
             }
             return;
