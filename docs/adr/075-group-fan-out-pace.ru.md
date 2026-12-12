@@ -1,6 +1,6 @@
 # ADR-075: сообщение канала одним кадром, один темп для раздачи группы
 
-Статус: **предложено**. Дата: 2026-12-12. English version: [075-group-fan-out-pace.md](075-group-fan-out-pace.md). PLAN.md W1b. Меняет раздел 3 [ADR-074](074-group-channels.ru.md). Продолжает аудит 2026-12-12 ([отчёт](../security/review-2026-12-12.md), находка 1). Опирается на [ADR-027](027-small-private-groups.ru.md) и [ADR-050](050-invite-queue-pace.ru.md).
+Статус: **принято 2026-12-12** (владелец: да на оба вопроса). Дата: 2026-12-12. English version: [075-group-fan-out-pace.md](075-group-fan-out-pace.md). PLAN.md W1b. Меняет раздел 3 [ADR-074](074-group-channels.ru.md). Продолжает аудит 2026-12-12 ([отчёт](../security/review-2026-12-12.md), находка 1). Опирается на [ADR-027](027-small-private-groups.ru.md) и [ADR-050](050-invite-queue-pace.ru.md).
 
 ## Контекст
 

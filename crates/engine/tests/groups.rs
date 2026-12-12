@@ -1082,12 +1082,9 @@ async fn channel_pairs_reach_a_mixed_group_without_early_confirmation() {
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
-/// Audit 2026-12-12, finding 1. Tags no longer push each other out (see
-/// `channel_tags_wait_for_their_content`), but a reader's own relay pacing can
-/// still drop one tag frame while the content arrives; fixing that needs the
-/// channel in the content's frame, an ADR-074 follow-up.
+/// Audit 2026-12-12, finding 1; ADR-075: a burst of channel posts reaches
+/// every reader, each in its channel.
 #[tokio::test(flavor = "multi_thread")]
-#[ignore = "per-reader relay pacing can drop a tag: needs the ADR-074 follow-up"]
 async fn a_channel_burst_keeps_every_row_in_its_channel() {
     let url = start_relay().await;
     let dir = std::env::temp_dir().join(format!("termchat-audit-burst-{}", std::process::id()));

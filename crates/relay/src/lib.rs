@@ -935,7 +935,7 @@ fn handle(
             let (mut stored, mut refused) = (Vec::new(), None);
             db(relay.db.begin())?;
             for reader in readers {
-                match admit(relay, limits, reader, &envelope, now) {
+                match admit(relay, limits, reader, &envelope, now, true) {
                     Ok(Ok(relay_id)) => stored.push((reader, relay_id)),
                     Ok(Err(code)) => refused = Some(code),
                     // shortcut: the in-memory byte counts keep a rolled-back
@@ -1153,7 +1153,7 @@ fn put(
     envelope: Envelope,
     now: Instant,
 ) -> Result<Option<ErrorCode>, ErrorCode> {
-    match admit(relay, limits, to, &envelope, now)? {
+    match admit(relay, limits, to, &envelope, now, false)? {
         Ok(relay_id) => notify(relay, to, relay_id, envelope, now).map(|()| None),
         Err(code) => Ok(Some(code)),
     }
@@ -1167,6 +1167,9 @@ fn admit(
     to: QueueId,
     envelope: &Envelope,
     now: Instant,
+    // ADR-075: a group's fan-out was paced once, by the group; each reader
+    // keeps only its quota.
+    fan_out: bool,
 ) -> Result<Result<u64, ErrorCode>, ErrorCode> {
     let invite = db(relay.db.is_invite(&to))?;
     let q = relay
@@ -1174,6 +1177,7 @@ fn admit(
         .entry(to)
         .or_insert_with(|| QueueMem::new(limits, now));
     let paced = match envelope.body.len() > MEDIUM_BODY_BYTES {
+        _ if fan_out => true,
         // ADR-050: strangers write here, so no parts budget, and size costs pace.
         _ if invite => {
             let cost = envelope.body.len().div_ceil(MEDIUM_BODY_BYTES).max(1);

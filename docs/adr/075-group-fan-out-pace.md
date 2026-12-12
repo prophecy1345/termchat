@@ -1,6 +1,6 @@
 # ADR-075: channel posts in one frame, one pace for group fan-out
 
-Status: **proposed**. Date: 2026-12-12. Русская версия: [075-group-fan-out-pace.ru.md](075-group-fan-out-pace.ru.md). PLAN.md W1b. Amends section 3 of [ADR-074](074-group-channels.md). Follows the audit of 2026-12-12 ([report](../security/review-2026-12-12.md), finding 1). Builds on [ADR-027](027-small-private-groups.md) and [ADR-050](050-invite-queue-pace.md).
+Status: **accepted 2026-12-12** (owner: yes to both questions). Date: 2026-12-12. Русская версия: [075-group-fan-out-pace.ru.md](075-group-fan-out-pace.ru.md). PLAN.md W1b. Amends section 3 of [ADR-074](074-group-channels.md). Follows the audit of 2026-12-12 ([report](../security/review-2026-12-12.md), finding 1). Builds on [ADR-027](027-small-private-groups.md) and [ADR-050](050-invite-queue-pace.md).
 
 ## Context
 

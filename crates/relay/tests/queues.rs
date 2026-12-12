@@ -833,6 +833,46 @@ async fn a_group_message_reaches_every_reader_until_each_acknowledges() {
     again.quiet().await;
 }
 
+/// ADR-075: the group's own pace decides; a reader whose own bucket is
+/// empty still gets every group message, and direct writes stay paced.
+#[tokio::test]
+async fn group_fan_out_does_not_pace_each_reader() {
+    let url = start(Limits {
+        sends_per_queue: Rate {
+            burst: 2.0,
+            per_sec: 0.001,
+        },
+        ..Limits::default()
+    })
+    .await;
+    let mut admin = Ws::new(&url).await;
+    let g = admin.group().await;
+    let r = admin.reader(&g).await;
+    let mut member = Ws::new(&url).await;
+    // Empty the reader's own bucket with direct writes.
+    for id in 1..=2 {
+        assert_eq!(
+            member.put(id, r.send_id, 1).await,
+            ServerFrame::Accepted { client_id: id }
+        );
+    }
+    assert!(matches!(
+        member.put(3, r.send_id, 1).await,
+        ServerFrame::Error {
+            code: ErrorCode::RateLimited,
+            ..
+        }
+    ));
+    for id in 4..=5 {
+        assert_eq!(
+            member.put(id, g.send_id, 7).await,
+            ServerFrame::Accepted { client_id: id }
+        );
+    }
+    let mut reader = Ws::new(&url).await;
+    assert_eq!(reader.subscribe(&r).await.len(), 4, "2 direct, 2 group");
+}
+
 /// Audit 2026-11-30 F3: a group send stored nowhere is not Accepted.
 #[tokio::test]
 async fn a_group_send_no_reader_took_is_refused() {
