@@ -1,53 +1,80 @@
-# ADR-075: one pace for a group write and all its readers
+# ADR-075: channel posts in one frame, one pace for group fan-out
 
-Status: **proposed**. Date: 2026-12-12. Русская версия: [075-group-fan-out-pace.ru.md](075-group-fan-out-pace.ru.md). PLAN.md W1b. Follows [ADR-074](074-group-channels.md) and the audit of 2026-12-12 ([report](../security/review-2026-12-12.md), finding 1). Builds on [ADR-027](027-small-private-groups.md) and [ADR-050](050-invite-queue-pace.md). Relay change only. No change to the wire format or the clients.
+Status: **proposed**. Date: 2026-12-12. Русская версия: [075-group-fan-out-pace.ru.md](075-group-fan-out-pace.ru.md). PLAN.md W1b. Amends section 3 of [ADR-074](074-group-channels.md). Follows the audit of 2026-12-12 ([report](../security/review-2026-12-12.md), finding 1). Builds on [ADR-027](027-small-private-groups.md) and [ADR-050](050-invite-queue-pace.md).
 
 ## Context
 
-ADR-074 sends a post to a channel other than `#general` as two group writes: the `ChannelOf` tag, then the content. A receiver files the content under the channel only when the tag arrived first. A content frame without its tag shows in `#general`.
+ADR-074 sends a post to a channel other than `#general` as two group writes: the `ChannelOf` tag, then the unchanged content. It chose the pair so that apps up to 0.73.0 still read the content. A receiver files the content under the channel only when the tag came first.
 
-The audit sent 51 posts to `#dev` through a local relay. The first cause was on the sender: it put out every tag at once, and a receiver keeps 50 per device. Since 8a5516a at most 8 tags are out before their content. The burst test still failed: one reader of three got `burst-18` in `#general`. Its client never received that tag frame. The other reader did, and the sender heard `Accepted`.
+The audit sent 51 posts to `#dev` through a local relay. Some landed in `#general`. Two causes were found:
 
-The cause is in `crates/relay/src/lib.rs`. A group write passes two rate checks:
+1. **The sender put out every tag at once.** A receiver keeps 50 tags per device. Since 8a5516a at most 8 tags are out before their content.
+2. **The relay can drop one frame for one reader.** A group write passes the group's own rate check (`g.sends`: burst 30, then 1 per second), then, in `admit`, each reader queue's own check with the same rate. A refusal at the second check skips only that reader. The write is still `Accepted`, and the sender never learns about the skip. A group reader is its own queue, written only by the group's fan-out, so the second check repeats the first. Its bucket is created and refilled at other times, so it can be empty while the group's is not. Then one frame of a burst is lost for one reader. A lost tag puts its content in `#general` on that device. A lost content frame disappears for that reader without a trace.
 
-1. The group's own bucket `g.sends` (`sends_per_queue`: burst 30, then 1 per second). A refusal goes to the sender, whose transport retries the same frame ([ADR-020](020-send-retry.md)).
-2. Then, in `admit`, each reader queue's own bucket, `q.sends` (or `q.parts` above 8 KiB), with the same rate. A refusal here only skips that reader. The write is `Accepted` if any reader took it, and the sender never learns about the skip.
+An experiment confirmed cause 2. With the reader check off, all 51 posts reached `#dev` for both readers.
 
-A group reader is its own queue, created by `AddReader` for that group. Only the group's fan-out writes to it in practice. The two buckets count the same frames, but they are created and refilled at different times, so the reader's bucket can be empty while the group's is not. Then exactly one frame of a burst is lost for exactly one reader. When that frame is a tag, its content lands in `#general` on that device only. When it is content, the post is lost for that reader without any trace.
-
-An experiment confirmed this. With the reader check off, the 51-post burst arrived in `#dev` for both readers in full.
+The owner decided on 2026-12-12 that the app has very few users. Keeping old apps reading channel posts is not worth a second frame. W1 is not released yet, so its wire format can still change.
 
 ## Decision
 
-1. **Fan-out does not pace each reader.** In the group branch of `ClientFrame::Send`, `admit` skips the reader's rate check (`q.sends`, `q.parts`) and does not take from that bucket. Everything else stays: the group's own rate check before fan-out, each reader's quota (`queue_envelopes` 1,000, `queue_bytes` 10 MiB), the relay-wide byte limit with fair share, and the young-queue pool of [ADR-055](055-relay-fill.md).
-2. **Direct writes are unchanged.** A write by a queue's own `send_id`, including an invite queue under ADR-050, keeps its per-queue pacing. That covers a reader queue written directly too.
-3. **The sender cap stays.** At most 8 tags out before their content (`MAX_TAGS_IN_FLIGHT`, under the receiver's 50).
-4. **The burst test runs.** `a_channel_burst_keeps_every_row_in_its_channel` in `crates/engine/tests/groups.rs` loses its `#[ignore]`. A relay unit test checks that a group write with an empty reader bucket still reaches every reader, and that a direct write to that queue is still refused.
+### 1. One frame per channel post
+
+Replace `ChannelOf` (kind 58, never released) with a wrapper under the same kind:
+
+```rust
+InChannel { channel: [u8; 16], body: Vec<u8> }
+```
+
+- `body` is the exact postcard encoding of one `Body`, decoded separately with `decode_exact`. The type is not recursive, so no nesting depth reaches the decoder.
+- The inner body may only be `Message`, `Poll`, `Event`, or `File` with `index == 0`. Anything else, an inner `InChannel`, a zero or unknown-format `channel`, trailing bytes or a noncanonical encoding rejects the frame.
+- Only inside Megolm. Rejected one to one, inside `Copy` and inside `Note`, as `ChannelOf` was.
+- A post to `#general` stays a plain body, as before. The later chunks of a file stay plain `File` bodies and join the row that chunk zero opened.
+- Replies, edits, deletes, reactions, votes and changes follow their target as in ADR-074 section 5. A reply to a channel post is wrapped in the same channel.
+- Size: the wrapper adds 16 bytes plus the length prefix. The largest text (16,000 bytes) and the largest file chunk (16,000 bytes and a 255-byte name) still fit the 16,384-byte bucket. A test pins both at the maximum.
+
+The receiver decodes the inner body and handles it exactly as today, with the channel known at once. No pending state, no wait for `Accepted` before the content, no second frame.
+
+**Removed:** `ChannelOf`, `ChannelTarget`, pending tags and their limits (`MAX_PENDING_CHANNEL_TAGS`, `CHANNEL_TAG_TTL`), the sender's tag state (`channel_tag_waiting`, `channel_tag_ready`, `MAX_TAGS_IN_FLIGHT`), and the tag paths in `flush_group`, `send_group_chunks`, `Accepted`, `Error` and `Disconnected`. The early-frame cap returns to 50 frames, as before ADR-074, since no pair needs room.
+
+**Old apps.** Up to 0.73.0 an app skips `InChannel` as an unknown kind without a gap ([ADR-030](030-keys-by-someones-word.md) amendment 1). Its user sees `#general` and nothing from other channels. The guide says so. Level 18 now means this format.
+
+### 2. Group fan-out does not pace each reader
+
+In the group branch of `ClientFrame::Send`, `admit` skips the reader's rate check (`q.sends`, `q.parts`) and takes nothing from that bucket. The group's own rate check before fan-out stays, and so do each reader's quota (`queue_envelopes` 1,000, `queue_bytes` 10 MiB), the relay-wide byte limit with fair share, and the young-queue pool of [ADR-055](055-relay-fill.md). A direct write by a queue's own `send_id`, including an invite queue under ADR-050, keeps its per-queue pacing.
+
+This keeps every group message, in any channel, from being dropped for one reader by a rate check that only repeated the group's.
 
 ## Why it is safe
 
-- The rate a group can push into one reader stays the group's rate, as before: whoever writes is paced by `g.sends` before any fan-out. The reader check only repeated it.
-- A device in many groups gets each group's rate, as it already could. Each group needs the device's own acceptance of an invitation. Its quota still bounds what waits, and the relay-wide limits still bound the disk.
-- No new data is stored, logged or sent. The relay learns nothing new.
+- The new body is decoded with the same exact, bounded decoder, one level deep. No new cryptography, key or dependency.
+- The rate a group can push into one reader stays the group's rate. A device in many groups gets each group's rate, as it could before; each group needs its own accepted invitation. Quotas still bound what waits, relay-wide limits still bound the disk.
+- The relay sees one frame per post instead of two, so a channel post no longer stands out as a small frame followed by content.
 
 ## What stays
 
-- Quota refusals still skip a single reader. A reader whose queue is full (offline long enough to fill 1,000 envelopes or 10 MiB) can still lose one frame of a pair and keep the other. This needs a long-absent, nearly full reader and is already a loss under ADR-030. It is not solved here.
-- A relay that runs an older version keeps the old behaviour. termchat.app's relay is deployed with every release.
-- The pair is still two frames. Content in the same frame as its channel id would end this class of problem. Older apps cannot read that frame, and a group cannot yet tell which versions its devices run. ADR-074 leaves it for later, when versions without W1 are gone.
+- A reader whose queue is full (offline long enough for 1,000 envelopes or 10 MiB) can still miss frames, as under ADR-030. A whole post is then missing, never moved to another channel.
+- A relay running an older version keeps the per-reader check. termchat.app's relay is deployed with every release.
 
 ## Rejected alternatives
 
-- **Refuse the whole write when one reader refuses.** One slow or full reader would then stop the group for everyone. ADR-027 chose "one full reader does not hold up the others" for this reason.
-- **A single-frame wrapper now.** Apps up to 0.73.0 would skip the content. It needs a record of each device's level inside the group, which does not exist.
-- **Send the tag twice, or after the content too.** One more frame per post and one more receive rule. It lowers the chance of a loss but does not remove the cause.
-- **Exempt only small frames from the reader check.** The relay cannot tell a tag from a short message, and content frames are lost the same way.
+- **Keep the pair and fix only the relay.** It leaves the extra frame, the pending state and the quota case where a tag and its content part ways.
+- **A channel field in `Message`, `Poll`, `Event` and `File`.** Exact decoding would make old apps lose every group message, `#general` included.
+- **A recursive `Box<Body>` wrapper.** Postcard would recurse into nested wrappers before any check; the depth crash of 2026-11-29 came from that pattern.
+- **Refuse the whole group write when one reader refuses.** One full reader would stop the group for everyone (ADR-027).
+
+## Required tests
+
+1. Round-trip `InChannel` with each allowed inner kind. Reject every other inner kind, a nested wrapper, zero channel, trailing bytes, truncation, noncanonical bytes and use outside Megolm. Pin kind 58. Fuzz the decoder with the inner decode.
+2. Largest text and largest file chunk zero in a channel fit the bucket.
+3. A channel post, reply, poll, event and document reach another device in their channel; later chunks join the file. An old decoder skips the wrapper and reads the next message.
+4. `a_channel_burst_keeps_every_row_in_its_channel` runs without `#[ignore]` and passes.
+5. Relay: a group write with an empty reader bucket reaches every reader; a direct write to that queue is still refused.
 
 ## Implementation estimate
 
-About 40 lines in `crates/relay/src/lib.rs` with a unit test, plus removing one `#[ignore]`. No client, FFI or guide changes. `docs/threat-model.md` (en+ru) item 7 gets one sentence: a group write is paced per group, then stored for each reader within its quota.
+About 300–500 lines changed, most of them removed: proto 80–120, engine send and receive minus the tag machinery, relay about 40, tests. No change in FFI or the three interfaces. Guides: `docs/guide/messages*.md` loses the sentence on the extra send and says that apps older than 0.74.0 see only `#general`. Threat model (en+ru): the channel paragraph loses the extra write; item 7 says a group write is paced per group, then stored for each reader within its quota.
 
 ## Questions for the owner
 
-1. Remove the per-reader rate check from group fan-out only, and keep quotas and the group's own rate?
-2. Accept that a long-absent reader with a full queue can still lose one frame of a pair?
+1. One frame per channel post now, with apps up to 0.73.0 seeing only `#general`?
+2. Remove the per-reader rate check from group fan-out only, keeping quotas and the group's own rate?
