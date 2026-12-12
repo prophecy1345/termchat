@@ -911,26 +911,29 @@ impl Chat {
                             let open = self.group == Some(group.id) && self.feed == feed;
                             let muted = termchat_engine::engine::muted(group.muted_until)
                                 || termchat_engine::engine::muted(c.mute_until);
-                            let mut label = if c.former {
+                            let label = if c.former {
                                 "Earlier channels".into()
                             } else {
                                 format!("#{}", termchat_engine::clean(&c.name))
                             };
-                            if c.unread > 0 && !muted {
-                                label.push_str(&format!("  {}", c.unread));
-                            }
-                            let text = RichText::new(label).monospace().color(if muted {
-                                p.dim
+                            let count = if c.unread > 0 && !muted {
+                                c.unread.to_string()
                             } else {
-                                p.text
-                            });
-                            let button = egui::Button::new(text).frame(open).fill(if open {
-                                p.surface
-                            } else {
-                                Color32::TRANSPARENT
-                            });
+                                String::new()
+                            };
+                            let colour = if muted { p.dim } else { p.text };
+                            let text = RichText::new(label).monospace().color(colour);
+                            // right_text grows, so the name sits on the left like a nested file.
+                            let button = egui::Button::new(text)
+                                .right_text(RichText::new(count).monospace().color(colour))
+                                .frame(open)
+                                .fill(if open {
+                                    p.surface
+                                } else {
+                                    Color32::TRANSPARENT
+                                });
                             ui.horizontal(|ui| {
-                                ui.add_space(38.0);
+                                ui.add_space(16.0);
                                 if ui.add_sized([ui.available_width(), 24.0], button).clicked() {
                                     picked_group = Some((g, feed));
                                 }
@@ -4286,9 +4289,19 @@ mod tests {
         chat.engine.data.groups[g].add_channel_unread(dev);
         let shown = texts(&frame(&mut chat, &mut settings));
         assert!(
-            shown.contains("#general") && shown.contains("#dev  1"),
+            shown.contains("#general") && shown.contains("#dev\n1"),
             "{shown}"
         );
+        let out = frame(&mut chat, &mut settings);
+        let x = |label: &str| {
+            out.shapes.iter().find_map(|s| match &s.shape {
+                egui::Shape::Text(t) if t.galley.text() == label => Some(t.pos.x),
+                _ => None,
+            })
+        };
+        // Channels sit on the left under the group, like nested files.
+        let (channel, name) = (x("#dev").unwrap(), x("team").unwrap());
+        assert!(channel < name, "#dev at {channel}, team at {name}");
         let mut click = |chat: &mut Chat, label: &str| {
             let out = frame(chat, &mut settings);
             let pos = out
@@ -4322,7 +4335,7 @@ mod tests {
                 );
             }
         };
-        click(&mut chat, "#dev  1");
+        click(&mut chat, "#dev");
         assert_eq!(chat.feed, GroupFeed::Channel(dev));
         click(&mut chat, "team");
         assert!(!texts(&frame(&mut chat, &mut settings)).contains("#general"));
