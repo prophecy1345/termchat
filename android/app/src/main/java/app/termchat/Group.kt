@@ -628,14 +628,42 @@ fun groupState(g: GroupView): String = when {
 private fun Members(m: Model, g: GroupView, ask: (String) -> Unit, close: () -> Unit) {
     val a = m.account ?: return
     val members = runCatching { a.groupMembers(g.index) }.getOrDefault(emptyList())
-    val contacts = a.contacts()
+    val canEdit = runCatching { a.canEditLabels(g.index) }.getOrDefault(false)
+    var editing by remember(g.index) { mutableStateOf<String?>(null) }
+    members.firstOrNull { it.fingerprint == editing }?.let { member ->
+        var input by remember(member.fingerprint) { mutableStateOf(member.labels.joinToString(", ")) }
+        var error by remember { mutableStateOf("") }
+        AlertDialog(
+            onDismissRequest = { editing = null },
+            containerColor = Tc.surface,
+            shape = corner,
+            title = { Text("Mention labels", style = Tc.name) },
+            text = {
+                Column {
+                    Text(member.name, style = Tc.mono)
+                    Field(input, { input = it }, "Comma-separated labels")
+                    if (error.isNotEmpty()) Text(error, style = Tc.small.copy(color = Tc.warn))
+                }
+            },
+            confirmButton = {
+                Flat("Save") {
+                    runCatching { a.setMemberLabels(g.index, member.fingerprint, input) }.onSuccess {
+                        editing = null
+                        m.changed()
+                    }.onFailure { error = it.message ?: "Could not save labels" }
+                }
+            },
+            dismissButton = { Flat("Cancel") { editing = null } },
+        )
+        return
+    }
     AlertDialog(
         onDismissRequest = close,
         containerColor = Tc.surface,
         shape = corner,
         title = { Text("${g.name} · members", style = Tc.name) },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(
                     if (g.admin) "You and the other admins added them. Others see them on your word: compare safety numbers in person."
                     else "The admins added them. Compare safety numbers in person to be sure.",
@@ -648,6 +676,7 @@ private fun Members(m: Model, g: GroupView, ask: (String) -> Unit, close: () -> 
                         Avatar(p.name, 32.dp, p.icon?.let { CONTACT_ICONS_LIST.getOrNull(it.toInt())?.name })
                         Column(Modifier.weight(1f).padding(start = 10.dp)) {
                             Text(p.name + if (p.me) " (you)" else "", style = Tc.mono)
+                            if (p.labels.isNotEmpty()) Text(p.labels.joinToString(" ") { "@$it" }, style = Tc.small)
                             Text(
                                 p.fingerprint.take(11) +
                                     (if (p.mainAdmin) " · MAIN ADMIN" else if (p.admin) " · ADMIN" else if (p.moderator) " · MODERATOR" else "") +
@@ -658,16 +687,20 @@ private fun Members(m: Model, g: GroupView, ask: (String) -> Unit, close: () -> 
                         // ADR-042: the main admin acts on others; a helper steps down.
                         val stepDown = p.me && p.admin && !p.mainAdmin && g.admin
                         val canMute = !p.me && runCatching { a.canMuteMember(g.index, p.fingerprint) }.getOrDefault(false)
-                        if ((g.mainAdmin && !p.me) || stepDown || canMute) Box {
+                        if ((g.mainAdmin && !p.me) || stepDown || canMute || canEdit) Box {
                             IconTap("menu", "Member actions") { actions = true }
                             DropdownMenu(actions, { actions = false }) {
                                 val item = @Composable { label: String, go: String ->
                                     DropdownMenuItem({ Text(label, style = Tc.mono) }, { actions = false; ask(go) })
                                 }
+                                if (canEdit) DropdownMenuItem(
+                                    { Text("Mention labels", style = Tc.mono) },
+                                    { actions = false; editing = p.fingerprint },
+                                )
                                 if (stepDown) {
                                     item("Step down", "stepdown")
                                 } else {
-                                    if (g.mainAdmin) {
+                                    if (g.mainAdmin && !p.me) {
                                         if (p.admin) item("Remove admin", "unmake:${p.fingerprint}")
                                         else item("Make admin", "make:${p.fingerprint}")
                                         if (!p.admin) {

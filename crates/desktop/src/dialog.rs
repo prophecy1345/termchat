@@ -97,6 +97,7 @@ pub enum Dialog {
     ModerateMessage(data::MsgKey),
     /// ADR-042, amendment 5: mute this member, or lift their timeout.
     MuteMember([u8; 32]),
+    MentionLabels([u8; 32], String),
     Forward {
         key: data::MsgKey,
         confirm_ai: Option<usize>,
@@ -1260,6 +1261,26 @@ impl Chat {
                 }
                 stay
             }
+            Dialog::MentionLabels(who, input) => {
+                let Some(g) = self.open_group() else {
+                    return false;
+                };
+                ui.heading("Mention labels");
+                ui.label(
+                    self.engine.data.groups[g]
+                        .display_name_of(who)
+                        .unwrap_or_default(),
+                );
+                ui.label("Separate labels with commas. Leave empty to clear.");
+                ui.text_edit_singleline(input);
+                if ui.button("Save").clicked() {
+                    match self.engine.set_member_labels(g, who, input) {
+                        Ok(()) => return false,
+                        Err(e) => self.status = e,
+                    }
+                }
+                !ui.button("Cancel").clicked()
+            }
             Dialog::MuteMember(who) => {
                 let Some(g) = self.open_group() else {
                     return false;
@@ -1506,6 +1527,7 @@ impl Chat {
                 let mut remove = None;
                 let mut change = None;
                 let mut mute = None;
+                let mut labels = None;
                 for m in group.members() {
                     row(ui, p, |ui| {
                         // ADR-067: in a group the member's own profile icon is
@@ -1543,6 +1565,15 @@ impl Chat {
                                 under.push_str(" · MUTED");
                             }
                             ui.label(RichText::new(under).monospace().small().color(p.dim));
+                            let names = group.labels_of(&m.ed25519).collect::<Vec<_>>();
+                            if !names.is_empty() {
+                                ui.label(format!("@{}", names.join(" @")));
+                            }
+                            if self.engine.can_edit_labels(g)
+                                && ui.button("Mention labels").clicked()
+                            {
+                                labels = Some(Dialog::MentionLabels(m.ed25519, names.join(", ")));
+                            }
                         });
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             // Right to left: the last one stands first.
@@ -1606,6 +1637,10 @@ impl Chat {
                 }
                 if let Some((what, k)) = change {
                     self.dialog = Some(Dialog::Admin(what, k));
+                    return false;
+                }
+                if labels.is_some() {
+                    self.dialog = labels;
                     return false;
                 }
                 if let Some(k) = mute {

@@ -244,6 +244,7 @@ pub enum Popup {
     RemoveMember(Ed25519Key),
     /// ADR-042, amendment 5: mute this member, or lift their timeout.
     MuteMember(Ed25519Key),
+    MentionLabels(Ed25519Key, Input),
     /// ADR-042, amendment 5: remove another member's message for everyone?
     RemoveForEveryone(MsgKey),
     /// ADR-042: a change of admins in the open group, to confirm.
@@ -747,6 +748,7 @@ impl App {
                 match &mut m.popup {
                     Some(
                         Popup::Add(s)
+                        | Popup::MentionLabels(_, s)
                         | Popup::Rename(s)
                         | Popup::Incognito(s)
                         | Popup::Search(s)
@@ -3326,6 +3328,20 @@ impl Main {
                         };
                         Popup::Admin(what, k)
                     }),
+                    KeyCode::Char('b') if self.engine.can_edit_labels(g) => {
+                        group.members().get(at).map(|m| {
+                            Popup::MentionLabels(
+                                m.ed25519,
+                                Input::from(
+                                    group
+                                        .labels_of(&m.ed25519)
+                                        .collect::<Vec<_>>()
+                                        .join(", ")
+                                        .as_str(),
+                                ),
+                            )
+                        })
+                    }
                     KeyCode::Char('t') if can_mute => other.map(Popup::MuteMember),
                     KeyCode::Char('h') if main => {
                         other.map(|k| Popup::Admin(AdminChange::HandOver, k))
@@ -3561,6 +3577,19 @@ impl Main {
                     }
                 }
                 None
+            }
+            Popup::MentionLabels(who, mut input) => {
+                let Some(g) = self.group_index() else { return };
+                if k.code == KeyCode::Esc {
+                    None
+                } else if !input.on_key(k) {
+                    Some(Popup::MentionLabels(who, input))
+                } else if let Err(e) = self.engine.set_member_labels(g, &who, &input) {
+                    self.status = e;
+                    Some(Popup::MentionLabels(who, input))
+                } else {
+                    None
+                }
             }
             Popup::MuteMember(who) => {
                 let Some(g) = self.group_index() else { return };

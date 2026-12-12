@@ -804,6 +804,7 @@ pub struct DeviceView {
 
 #[derive(uniffi::Record)]
 pub struct MemberView {
+    pub labels: Vec<String>,
     pub name: String,
     pub fingerprint: String,
     /// ADR-067: the member's group icon, an index into `contact_icons()`;
@@ -2279,6 +2280,7 @@ impl Account {
             x.members()
                 .iter()
                 .map(|m| MemberView {
+                    labels: x.labels_of(&m.ed25519).map(str::to_owned).collect(),
                     name: x
                         .display_name_of(&m.ed25519)
                         .unwrap_or_else(|| "someone".into()),
@@ -2596,6 +2598,17 @@ impl Account {
         Ok(self.with_group(group, |e, g| {
             let who = member_key(e, g, &fingerprint)?;
             e.remove_moderator(g, &who)
+        })??)
+    }
+
+    pub fn can_edit_labels(&self, group: u32) -> Result<bool> {
+        self.with_group(group, |e, g| e.can_edit_labels(g))
+    }
+
+    pub fn set_member_labels(&self, group: u32, fingerprint: String, input: String) -> Result<()> {
+        Ok(self.with_group(group, |e, g| {
+            let who = member_key(e, g, &fingerprint)?;
+            e.set_member_labels(g, &who, &input)
         })??)
     }
 
@@ -3755,11 +3768,15 @@ mod tests {
                 ..Default::default()
             });
         }
+        assert!(a.can_edit_labels(g).unwrap());
+        a.set_member_labels(g, fingerprint.clone(), "backend, design".into())
+            .unwrap();
         let members = a.group_members(g).unwrap();
         let view = members
             .iter()
             .find(|m| m.fingerprint == fingerprint)
             .unwrap();
+        assert_eq!(view.labels, ["backend", "design"]);
         assert!(view.moderator && !view.admin && view.muted_until.is_none());
         assert!(
             !a.groups()[g as usize].moderator,

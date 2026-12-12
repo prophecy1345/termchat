@@ -2727,7 +2727,12 @@ fn popup_pane(
                     {
                         label.push_str("  muted");
                     }
-                    ('·', format!("{label}  {}", &fingerprint(&x.ed25519)[..11]))
+                    label.push_str(&format!("  {}", &fingerprint(&x.ed25519)[..11]));
+                    for name in g.labels_of(&x.ed25519) {
+                        label.push_str(" @");
+                        label.push_str(name);
+                    }
+                    ('·', label)
                 })
                 .collect();
             let mut lines = menu_rows(t, &rows, *at, 52);
@@ -2736,6 +2741,11 @@ fn popup_pane(
             if g.is_admin() {
                 lines.push(Line::from(""));
                 buttons.push(("a invite a contact", false, key(KeyCode::Char('a'))));
+            }
+            if m.group_index()
+                .is_some_and(|gi| m.engine.can_edit_labels(gi))
+            {
+                buttons.push(("b Mention labels", false, key(KeyCode::Char('b'))));
             }
             buttons.push(("l moderation log", false, key(KeyCode::Char('l'))));
             if main {
@@ -3208,6 +3218,15 @@ fn popup_pane(
                 ("esc stay", false, esc),
             ];
             window(f, t, h, "leave the group", lines, &buttons, 60, true);
+        }
+        Popup::MentionLabels(_, s) => {
+            let lines = vec![
+                Line::from("Separate with commas. Leave empty to clear."),
+                Line::from(""),
+                field(t, s, Some(s.cursor_chars()), 46),
+            ];
+            let buttons = [("↵ Save", true, key(KeyCode::Enter)), cancel];
+            window(f, t, h, "Mention labels", lines, &buttons, 50, false);
         }
         Popup::Rename(s) => {
             let lines = vec![
