@@ -3,6 +3,17 @@
 Shown inside termchat.app: Ctrl+P, n in the terminal, Settings → What's new in
 the desktop app.
 
+## 0.74.1
+
+- **Vote and RSVP alerts know their channel.** A vote in a poll or an answer
+  to an event from `#dev` now alerts you while `#general` is open, as a
+  message from `#dev` does.
+- **A typed `#` in a channel name works.** Creating or renaming a channel as
+  `#weekend` no longer fails with "invalid or duplicate channel names"; the
+  name is stored as `weekend`.
+- **Android: where to update.** The update notice in What's new points to
+  Google Play or the APK on the releases page.
+
 ## 0.74.0
 
 - **Channels in a group.** A group starts with `#general` and looks as

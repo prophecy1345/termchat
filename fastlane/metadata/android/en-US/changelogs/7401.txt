@@ -1,0 +1,1 @@
+Vote and RSVP alerts follow their channel. A typed # in a channel name works. The update notice in What's new points to Google Play or the APK.
