@@ -1,6 +1,6 @@
 # ADR-074: каналы внутри приватной группы
 
-Статус: **принято 2026-12-12**. Дата: 2026-12-12. English version: [074-group-channels.md](074-group-channels.md). PLAN.md W1. Опирается на [ADR-027](027-small-private-groups.ru.md), [ADR-042](042-group-admins.ru.md), [ADR-069](069-group-emoji-pack.ru.md) и [ADR-072](072-group-mentions.ru.md). Relay не меняется.
+Статус: **принято 2026-12-12**; раздел 3 изменён [ADR-075](075-group-fan-out-pace.ru.md). Дата: 2026-12-12. English version: [074-group-channels.md](074-group-channels.md). PLAN.md W1. Опирается на [ADR-027](027-small-private-groups.ru.md), [ADR-042](042-group-admins.ru.md), [ADR-069](069-group-emoji-pack.ru.md) и [ADR-072](072-group-mentions.ru.md). Relay не меняется.
 
 ## Контекст
 
