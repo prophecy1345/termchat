@@ -14,11 +14,22 @@
 
 По-русски: [README.ru.md](README.ru.md).
 
-A private messenger for the desktop, Android and the terminal: text, documents up to 25 MiB, small private groups, and one identity on up to four devices. End-to-end encrypted with
-[vodozemac](https://github.com/matrix-org/vodozemac) (Olm: X3DH-style handshake and
-Double Ratchet, the design behind Signal and Matrix). Optional Tor. No accounts,
-phone numbers, emails or names: you are a key pair and a nickname you choose.
+A private messenger for people, servers and scripts: on the desktop, Android
+and in the terminal. End-to-end encrypted, Tor built in, no accounts.
 Website: [termchat.app](https://termchat.app).
+
+- **No phone number, email or name.** You are a key pair and a nickname you
+  choose; contacts come only by invitation.
+- **Your servers are contacts too.** `termchat ask` holds a deploy until you
+  say yes on your phone, `watch` tells you when a box goes quiet, `run` sends
+  you the exit code.
+- **A relay that learns little.** It holds anonymous queues of ciphertext, not
+  who talks to whom. Run your own as a single binary, with an onion address if
+  you like.
+
+```sh
+brew install prophecy1345/tap/termchat    # or: curl -fsSL https://raw.githubusercontent.com/prophecy1345/termchat/main/scripts/install.sh | sh
+```
 
 <table>
 <tr>
@@ -32,17 +43,16 @@ Website: [termchat.app](https://termchat.app).
 <img src="site/public/phone-chat.jpg" alt="Android: a chat" width="220">
 </p>
 
-**Status: ready to use, growing with new features.** The cryptography comes from
-vodozemac, audited in 2022. Every release goes through internal security reviews,
-published with their findings and fixes; no independent audit yet.
+**Status: ready to use, growing with new features.** Cryptography is
+[vodozemac](https://github.com/matrix-org/vodozemac) (Olm and Megolm: X3DH-style
+handshake and Double Ratchet, the design behind Signal and Matrix), audited in
+2022, not home-made. 25+ internal security reviews, published with their
+findings and fixes in [docs/security](docs/security/); no independent audit yet.
+How it compares with Signal, SimpleX, Session and Briar:
+[termchat.app/compare](https://termchat.app/compare/).
 
-Internal security reviews: findings and fixes of the [first](docs/security/review-2026-11.md),
-[second](docs/security/review-2026-11b.md), [third](docs/security/review-2026-11c.md),
-[fourth](docs/security/review-2026-11d.md) and [fifth](docs/security/review-2026-11-29.md)
-pass; a review for 0.40.4 ([findings and fixes](docs/security/review-2026-11-29b.md));
-a review of the group code ([findings and fixes](docs/security/review-2026-11-29c.md));
-code audits for [0.34.0](docs/security/review-2026-11-25.md), 0.40.0
-([findings and fixes](docs/security/review-2026-11-28.md)) and 0.45.0 ([findings and fixes](docs/security/review-2026-11-30.md)); later passes ([ninth](docs/security/review-2026-11-30b.md), [tenth](docs/security/review-2026-11-30c.md), [eleventh](docs/security/review-2026-11-30d.md), [twelfth](docs/security/review-2026-11-30e.md)); two reviews of 0.55.1 ([first](docs/security/review-2026-12-05.md), [second](docs/security/review-2026-12-05b.md)) and one of 0.58.2 ([findings and fixes](docs/security/review-2026-12-06.md)). All of them: [docs/security](docs/security/).
+What you get: text, documents up to 25 MiB, small private groups with channels,
+and one identity on up to four devices.
 
 termchat.app is a free, non-commercial, open-source project created and maintained as a
 personal hobby. It has no advertising, subscriptions, paid features or commercial
