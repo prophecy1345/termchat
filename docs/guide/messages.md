@@ -173,6 +173,10 @@ Your own **do not disturb** silences everything: no sound, notification or toast
 
 **Channels:** A group starts with one channel, `#general`, and looks the same as before. The main admin can add channels such as `#dev` from any of their devices: open **Channels** in the group menu (in the terminal, **Ctrl+R**, then **c**) and choose **Create channel**. Once a group has a second channel, the group header shows the open channel and how many unread messages wait in the others; tap or click it to switch. Each channel keeps its own draft. The main admin can rename channels, move them up and down, and delete them. A group can have 16 channels, and a name follows the rules for mention labels. Every member reads every channel: a channel sorts the conversation, it does not limit who sees it. You can mute one channel without muting the group. When a channel is deleted, its messages stay on each device under **Former channels**, which is read-only. Every member's app must be updated first: apps older than 0.74.0 show only `#general` and none of the messages in other channels.
 
+In the chat list, channels appear under the group when it has a second channel or messages from deleted channels. Select a channel to open it, or **Earlier channels** to read the combined history of deleted channels. Select the group name to collapse or expand the list. The group total includes muted channels. Groups start expanded each time you start the app.
+
+In the terminal sidebar, use **Up/Down** to highlight a channel, **Enter** to open it and **Esc** to cancel. Use **Left/Right** to collapse or expand the group while browsing the list or when the message box is empty.
+
 ## Export a chat
 
 Save a chat or group as a plain text file: each message with its time in UTC and who wrote it, documents as their names. **The file is not encrypted.** Anyone who can read it reads the chat, disappearing messages included, so keep it somewhere safe and delete it when you are done.

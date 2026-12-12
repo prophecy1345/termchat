@@ -69,6 +69,7 @@ class Model(private val context: Context) : Listener {
     var shareSeq = 0
     /** The chat or group whose local icon is being chosen. */
     var picking by mutableStateOf<app.termchat.engine.Place?>(null)
+    val foldedGroups = androidx.compose.runtime.mutableStateMapOf<String, Boolean>()
     /** ADR-074: the channel open in each group by group id, kept while a thread is open; in memory only. */
     val groupChannel = androidx.compose.runtime.mutableStateMapOf<String, String>()
     var notice by mutableStateOf<String?>(null)

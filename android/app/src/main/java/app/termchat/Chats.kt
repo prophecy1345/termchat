@@ -21,6 +21,10 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.dp
 import app.termchat.engine.ContactView
 import app.termchat.engine.age
@@ -176,6 +180,11 @@ fun Chats(m: Model) {
             // ADR-027: small private groups, after the contacts.
             if (groups.isNotEmpty()) heading("GROUPS", groups.size, foldGroups) { foldGroups = !foldGroups }
             if (!foldGroups) items(groups, key = { "g${it.index}" }) { g ->
+                val channels = remember(g.id, g.index, m.version) {
+                    runCatching { a.groupChannels(g.index) }.getOrDefault(emptyList())
+                }
+                val tree = channels.size > 1
+                val folded = m.foldedGroups[g.id] == true
                 Box {
                     // Under the row, at the right, clear of the screen edge (owner, 2026-11-23).
                     Box(Modifier.align(Alignment.BottomEnd).padding(end = 16.dp)) {
@@ -187,13 +196,17 @@ fun Chats(m: Model) {
                     }
                     Row(
                         Modifier.fillMaxWidth()
-                            .combinedClickable(onLongClick = { held = "g${g.index}" }) { m.screen = Screen.Group(g.index) }
+                            .combinedClickable(onLongClick = { held = "g${g.index}" }) {
+                                if (tree) m.foldedGroups[g.id] = !folded else m.screen = Screen.Group(g.index)
+                            }
+                            .semantics { if (tree) stateDescription = if (folded) "Collapsed" else "Expanded" }
                             .padding(horizontal = 16.dp, vertical = 12.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Avatar("# ${g.name}", icon = g.icon)
                         Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
                             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                if (tree) PixelIcon(if (folded) "folded" else "unfolded", Tc.dim, 10.dp)
                                 Text(g.name, style = Tc.mono.copy(color = if (g.left) Tc.dim else Tc.text))
                                 if (g.mute != "off") PixelIcon("muted", Tc.dim)
                             }
@@ -209,6 +222,22 @@ fun Chats(m: Model) {
                         }
                     }
                 }
+                if (tree && !folded) {
+                    val open: (String) -> Unit = { id ->
+                        m.groupChannel[g.id] = id
+                        m.screen = Screen.Group(g.index)
+                    }
+                    val now = (System.currentTimeMillis() / 1000).toULong()
+                    val (former, active) = channels.partition { it.former }
+                    active.forEach { c ->
+                        val muted = g.mute != "off" || (c.mutedUntil ?: 0uL) > now
+                        ChannelRow("#${c.name}", c.unread.toLong(), muted, m.groupChannel[g.id] == c.id) { open(c.id) }
+                    }
+                    if (former.isNotEmpty()) {
+                        ChannelRow("Earlier channels", former.sumOf { it.unread.toLong() }, g.mute != "off",
+                            m.groupChannel[g.id] == FORMER_CHANNELS) { open(FORMER_CHANNELS) }
+                    }
+                }
                 Line()
             }
         }
@@ -221,6 +250,22 @@ fun Chats(m: Model) {
         Confirm(m, "Leave the group?", view?.leaveNote ?: "The others are told. The chat stays here, read-only.", "Leave", { leaving = null }) {
             runCatching { a.leaveGroup(g) }.onFailure { m.note = it.message ?: "$it" }
         }
+    }
+}
+
+@Composable
+private fun ChannelRow(name: String, unread: Long, muted: Boolean, current: Boolean, open: () -> Unit) {
+    val mute = if (muted) "muted" else "mute off"
+    Row(
+        Modifier.fillMaxWidth().clickable(onClickLabel = "Open", onClick = open)
+            .clearAndSetSemantics { contentDescription = "$name, $unread unread, $mute" }
+            .padding(start = 102.dp, end = 16.dp).heightIn(min = 48.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        Text(name, Modifier.weight(1f), style = if (current) Tc.name.copy(color = Tc.lime) else Tc.mono)
+        if (muted) PixelIcon("muted", Tc.dim)
+        if (unread > 0) Text("$unread", style = Tc.small.copy(color = if (muted) Tc.dim else Tc.lime))
     }
 }
 
