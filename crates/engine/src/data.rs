@@ -416,6 +416,9 @@ pub struct Group {
     pub admin: Option<(QueueId, QueueToken)>,
     pub messages: Vec<Msg>,
     pub unread: usize,
+    /// ADR-074: unread rows by channel id; `unread` stays their total.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub channel_unread: Vec<([u8; 16], usize)>,
     pub next_client_id: u64,
     /// Members who hold our current Megolm session key.
     pub shared: Vec<Ed25519Key>,
@@ -600,6 +603,15 @@ pub struct Group {
     /// ADR-074: devices our one-to-one catch-up copy already went to.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub channels_sent: Vec<Ed25519Key>,
+    /// ADR-074: channel tags heard before the content they name.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pending_channel_tags: Vec<PendingChannelTag>,
+    /// ADR-074: local quiet settings by channel id.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub channel_mutes: Vec<ChannelMute>,
+    /// ADR-074: drafts outside `#general`; `draft` is the general one.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub channel_drafts: Vec<ChannelDraft>,
     /// ADR-069: when we last changed the pack, for the local 60 second wait.
     #[serde(skip)]
     pub pack_changed_at: u64,
@@ -625,6 +637,29 @@ pub struct GroupChannelsWrite {
     pub device: Ed25519Key,
     pub channels: Vec<termchat_proto::Channel>,
     pub broadcast: bool,
+}
+
+/// ADR-074: a channel tag kept until its content arrives, at most 14 days.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PendingChannelTag {
+    pub device: Ed25519Key,
+    pub target: proto::ChannelTarget,
+    pub channel: [u8; 16],
+    pub at: u64,
+}
+
+/// ADR-074: a local quiet setting of one channel; `u64::MAX` is always.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChannelMute {
+    pub channel: [u8; 16],
+    pub until: Option<u64>,
+}
+
+/// ADR-074: text typed for one channel other than `#general`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChannelDraft {
+    pub channel: [u8; 16],
+    pub text: String,
 }
 
 /// ADR-069: the group's pack, the last write that won the `(seq, device)`
@@ -1171,6 +1206,26 @@ impl Group {
         }
     }
 
+    /// ADR-074: when two rows share `id`, reactions naming only that id are
+    /// ambiguous forever here; clear what they could mean.
+    pub fn clear_ambiguous_reactions(&mut self, id: u64) {
+        if self.messages.iter().filter(|m| m.id == Some(id)).count() > 1 {
+            self.reactions.retain(|(m, _, _)| *m != id);
+        }
+    }
+
+    /// Clears reactions of every id already shared by rows in stored state.
+    pub(crate) fn clear_colliding_reactions(&mut self) {
+        let mut seen = std::collections::BTreeSet::new();
+        let mut colliding = std::collections::BTreeSet::new();
+        for id in self.messages.iter().filter_map(|m| m.id) {
+            if !seen.insert(id) {
+                colliding.insert(id);
+            }
+        }
+        self.reactions.retain(|(id, _, _)| !colliding.contains(id));
+    }
+
     pub fn members(&self) -> &[RosterMember] {
         self.roster.as_ref().map_or(&[], |r| r.members.as_slice())
     }
@@ -1267,6 +1322,9 @@ pub struct Later {
     /// ADR-066: seconds before the event start this reminder rings.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub event_offset: Option<u64>,
+    /// ADR-074: the group channel a send-later belongs to.
+    #[serde(default, skip_serializing_if = "is_zero_channel")]
+    pub channel: [u8; 16],
 }
 
 #[derive(Clone, Default, Serialize, Deserialize)]
@@ -1469,6 +1527,18 @@ pub struct Msg {
     /// `None`: older, a file or a system line; it cannot be pointed at.
     #[serde(default)]
     pub id: Option<u64>,
+    /// ADR-074: the channel this row belongs to; zero is `#general`.
+    #[serde(default, skip_serializing_if = "is_zero_channel")]
+    pub channel: [u8; 16],
+    /// ADR-074: the channel tag waiting for relay acceptance, if any.
+    /// Never written: after a restart the content retries with a fresh tag.
+    #[serde(skip)]
+    pub channel_tag_waiting: Option<u64>,
+    /// ADR-074: the tag was accepted in the current connection and the
+    /// content may follow it. Never written: after a restart, break or move
+    /// the pair starts again in the queue that will carry both frames.
+    #[serde(skip)]
+    pub channel_tag_ready: bool,
     /// The message this one answers; `theirs`: the contact's (ADR-025).
     #[serde(default)]
     pub reply_to: Option<Ref>,
@@ -2014,7 +2084,9 @@ impl Data {
         for g in &mut self.groups {
             g.messages.clear();
             g.unread = 0;
+            g.channel_unread.clear();
             g.draft.clear();
+            g.channel_drafts.clear();
             g.later.clear();
             g.outbox.clear();
             g.modlog.clear();
@@ -2023,6 +2095,14 @@ impl Data {
             g.rollback_labels();
             g.rollback_channels();
             g.channels_sent.clear();
+            g.pending_channel_tags.clear();
+            let active: Vec<_> = g
+                .channels
+                .as_ref()
+                .map(|w| w.channels.iter().map(|c| c.id).collect())
+                .unwrap_or_default();
+            g.channel_mutes
+                .retain(|m| m.channel == proto::GENERAL_CHANNEL || active.contains(&m.channel));
             g.pack_undo = None;
         }
         // ADR-030 amendment 1: facts about this device alone.
@@ -2042,16 +2122,38 @@ impl Data {
     pub fn take_chunk(&mut self, i: usize, chunk: Body, at: u64) -> bool {
         let unsaved = self.unsaved();
         match self.contacts.get_mut(i) {
-            Some(c) => take_into(&mut c.messages, None, unsaved, chunk, at),
+            Some(c) => take_into(
+                &mut c.messages,
+                None,
+                unsaved,
+                proto::GENERAL_CHANNEL,
+                chunk,
+                at,
+            ),
             None => false,
         }
     }
 
     /// One chunk in group `g` from member `author` (ADR-027 amendment).
-    pub fn take_group_chunk(&mut self, g: usize, author: Ed25519Key, chunk: Body, at: u64) -> bool {
+    /// `channel` is the tag consumed for its first chunk, if one matched.
+    pub fn take_group_chunk(
+        &mut self,
+        g: usize,
+        author: Ed25519Key,
+        channel: Option<[u8; 16]>,
+        chunk: Body,
+        at: u64,
+    ) -> bool {
         let unsaved = self.unsaved();
         match self.groups.get_mut(g) {
-            Some(group) => take_into(&mut group.messages, Some(author), unsaved, chunk, at),
+            Some(group) => take_into(
+                &mut group.messages,
+                Some(author),
+                unsaved,
+                channel.unwrap_or(proto::GENERAL_CHANNEL),
+                chunk,
+                at,
+            ),
             None => false,
         }
     }
@@ -2101,6 +2203,7 @@ fn take_into(
     msgs: &mut Vec<Msg>,
     author: Option<Ed25519Key>,
     unsaved: usize,
+    channel: [u8; 16],
     chunk: Body,
     at: u64,
 ) -> bool {
@@ -2122,7 +2225,7 @@ fn take_into(
                 .as_ref()
                 .is_some_and(|f| f.data.is_some() && !f.complete())
     };
-    let note = |text: String| Msg {
+    let note = |text: String, channel: [u8; 16]| Msg {
         mine: false,
         text,
         at,
@@ -2131,6 +2234,7 @@ fn take_into(
         file: None,
         poll: None,
         event: None,
+        channel,
         unfetched: false,
         ..Default::default()
     };
@@ -2143,8 +2247,12 @@ fn take_into(
             f.done += 1;
             return f.complete();
         }
+        let broken_channel = msgs[m].channel;
         let broken = std::mem::take(&mut msgs.remove(m).text);
-        msgs.push(note(format!("{broken} did not arrive whole")));
+        msgs.push(note(
+            format!("{broken} did not arrive whole"),
+            broken_channel,
+        ));
     }
     if index != 0 {
         return false;
@@ -2158,9 +2266,10 @@ fn take_into(
         return false;
     }
     if unsaved + size as usize > MAX_UNSAVED {
-        msgs.push(note(format!(
-            "{name} was dropped: too many unsaved files, save or discard some"
-        )));
+        msgs.push(note(
+            format!("{name} was dropped: too many unsaved files, save or discard some"),
+            channel,
+        ));
         return false;
     }
     let file = FileMsg {
@@ -2183,6 +2292,7 @@ fn take_into(
         poll: None,
         event: None,
         author,
+        channel,
         unfetched: true,
         ..Default::default()
     });
@@ -2339,6 +2449,14 @@ impl Data {
     pub fn from_json(json: &str) -> Result<Self, serde_json::Error> {
         let mut data: Self = serde_json::from_str(json)?;
         data.migrate_ai();
+        // ADR-074: unread rows and the one draft of an older state belong
+        // to `#general`; the group's total is kept as before.
+        for g in &mut data.groups {
+            if g.unread > 0 && g.channel_unread.is_empty() {
+                g.channel_unread.push((proto::GENERAL_CHANNEL, g.unread));
+            }
+            g.clear_colliding_reactions();
+        }
         let contacts = data.contacts.iter_mut().flat_map(|c| &mut c.messages);
         let groups = data.groups.iter_mut().flat_map(|g| &mut g.messages);
         for m in contacts.chain(groups) {
@@ -2740,14 +2858,20 @@ impl Msg {
     }
 }
 
+/// The one row named `id` in `before`; none when there is none or more
+/// than one. A deleted one counts: its thread stays.
+pub fn quote_row(before: &[Msg], id: u64) -> Option<usize> {
+    let mut hits = before.iter().enumerate().filter(|(_, q)| q.id == Some(id));
+    match (hits.next(), hits.next()) {
+        (Some((row, _)), None) => Some(row),
+        _ => None,
+    }
+}
+
 /// ADR-062: the author of the one message named `id` in `before`; none when
 /// there is none or more than one. A deleted one counts: its thread stays.
 pub fn bind_quote(before: &[Msg], id: u64) -> Option<QuoteAuthor> {
-    let mut hits = before.iter().filter(|q| q.id == Some(id));
-    match (hits.next(), hits.next()) {
-        (Some(q), None) => q.quote_author(),
-        _ => None,
-    }
+    quote_row(before, id).and_then(|row| before[row].quote_author())
 }
 
 /// ADR-062: binds every unbound quote of a group's history, each against
@@ -3208,6 +3332,10 @@ pub fn permission_warning(path: &Path) -> Option<String> {
 
 fn is_zero(n: &u64) -> bool {
     *n == 0
+}
+
+fn is_zero_channel(id: &[u8; 16]) -> bool {
+    *id == proto::GENERAL_CHANNEL
 }
 
 #[cfg(test)]
@@ -3865,9 +3993,9 @@ mod tests {
         let mut data = Data::default();
         data.groups.push(Group::default());
         let first = chunks(outgoing(vec![1; 10]))[0].clone();
-        assert!(data.take_group_chunk(0, [1; 32], first, 0));
+        assert!(data.take_group_chunk(0, [1; 32], None, first, 0));
         let again = chunks(outgoing(vec![2; 10]))[0].clone();
-        assert!(!data.take_group_chunk(0, [2; 32], again, 0));
+        assert!(!data.take_group_chunk(0, [2; 32], None, again, 0));
         assert_eq!(data.groups[0].messages.len(), 1);
     }
 

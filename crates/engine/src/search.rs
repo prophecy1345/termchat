@@ -23,6 +23,9 @@ pub struct Hit {
     pub at: u64,
     pub snippet: String,
     pub author: Option<String>,
+    /// ADR-074: the group channel this row belongs to; zero outside groups
+    /// and for `#general`.
+    pub channel: [u8; 16],
 }
 
 /// One original character and its bytes in the lowercased string.
@@ -187,6 +190,22 @@ pub fn search_rows(messages: &[Msg], query: &str) -> Vec<usize> {
         .collect()
 }
 
+/// ADR-074: rows of one channel matching `query`, oldest first. The channel
+/// filter runs before the caller's result limit, never after it.
+pub fn search_channel_rows(messages: &[Msg], channel: [u8; 16], query: &str) -> Vec<usize> {
+    let needle = query.trim().to_lowercase();
+    if needle.is_empty() {
+        return Vec::new();
+    }
+    let at = now();
+    messages
+        .iter()
+        .enumerate()
+        .filter(|(_, m)| m.channel == channel && matches(m, &needle, at))
+        .map(|(row, _)| row)
+        .collect()
+}
+
 /// The row of a hit now: first its positional hint, then a fresh key lookup.
 /// A deleted or expired target is gone; nothing else is substituted.
 pub fn hit_row(messages: &[Msg], key: &MsgKey, hint: usize) -> Option<usize> {
@@ -231,6 +250,7 @@ impl Engine {
                     at: m.at,
                     snippet,
                     author: None,
+                    channel: termchat_core::proto::GENERAL_CHANNEL,
                 });
             }
         }
@@ -258,6 +278,7 @@ impl Engine {
                     at: m.at,
                     snippet,
                     author,
+                    channel: m.channel,
                 });
             }
         }
@@ -504,6 +525,44 @@ mod tests {
         let hits = e.search_all("REPORT", 50);
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].snippet, "report.pdf");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn channel_search_filters_before_the_limit_and_stale_hits_open_nothing() {
+        let (mut e, dir) = offline("channels");
+        let me = e.me();
+        e.data.groups.push(group("team", me));
+        let dev = [1; 16];
+        let mut dev_hit = msg("dev needle", 10);
+        dev_hit.channel = dev;
+        dev_hit.author = Some([2; 32]);
+        let mut general_hit = msg("general needle", 20);
+        general_hit.author = Some([2; 32]);
+        e.data.groups[0].messages.push(dev_hit);
+        e.data.groups[0].messages.push(general_hit);
+        assert_eq!(
+            search_channel_rows(&e.data.groups[0].messages, dev, "needle"),
+            vec![0]
+        );
+        assert_eq!(
+            search_channel_rows(
+                &e.data.groups[0].messages,
+                termchat_core::proto::GENERAL_CHANNEL,
+                "needle"
+            ),
+            vec![1]
+        );
+
+        let hit = e.search_all("dev needle", 1).remove(0);
+        assert_eq!(hit.channel, dev);
+        assert_eq!(
+            hit_row(&e.data.groups[0].messages, &hit.key, hit.row),
+            Some(0)
+        );
+        e.data.groups[0].messages[0].expires_at = Some(now());
+        assert_eq!(hit_row(&e.data.groups[0].messages, &hit.key, hit.row), None);
+        assert!(e.search_all("dev needle", 10).is_empty());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

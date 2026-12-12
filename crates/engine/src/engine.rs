@@ -60,7 +60,7 @@ use crate::relay::jitter;
 use crate::{Bridges, Dial, Error, Event, Relay, parse_version, password};
 pub use group::GroupScriptError;
 pub use packs::PackInstall;
-pub use search::{Hit, HitChat, hit_row, search_rows};
+pub use search::{Hit, HitChat, hit_row, search_channel_rows, search_rows};
 use subtle::ConstantTimeEq;
 pub use threads::{ThreadIndex, ThreadSummary, threadable, threads};
 
@@ -238,6 +238,31 @@ fn export_text(title: &str, msgs: &[Msg], who: impl Fn(&Msg) -> String) -> Strin
     out
 }
 
+/// ADR-074: the group feed on screen beside `open_group`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GroupFeed {
+    Channel([u8; 16]),
+    Former,
+}
+
+impl Default for GroupFeed {
+    fn default() -> Self {
+        Self::Channel(proto::GENERAL_CHANNEL)
+    }
+}
+
+/// ADR-074: one channel as a client lists it. A former channel's `name` is
+/// a short id prefix when no heard moderation row kept its name.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ChannelInfo {
+    pub id: [u8; 16],
+    pub name: String,
+    pub unread: usize,
+    pub mute_until: Option<u64>,
+    pub write_open: bool,
+    pub former: bool,
+}
+
 /// Whether a chat muted until `until` (Unix seconds, `u64::MAX` for always) is quiet now.
 pub fn muted(until: Option<u64>) -> bool {
     until.is_some_and(|t| t > now())
@@ -352,6 +377,8 @@ pub struct Engine {
     pub open: Option<Ed25519Key>,
     /// The group on screen, likewise.
     pub open_group: Option<termchat_core::proto::GroupId>,
+    /// ADR-074: the channel of that group on screen.
+    pub open_channel: GroupFeed,
     /// ADR-041: send delivery receipts; on unless the settings say no.
     pub receipts: bool,
     /// ADR-041: send read receipts, and show the contacts'; off by default.
@@ -1090,6 +1117,7 @@ impl Engine {
             update: None,
             open: None,
             open_group: None,
+            open_channel: GroupFeed::default(),
             receipts: settings.receipts,
             read_receipts: settings.read_receipts,
             status_on: settings.status,
@@ -2192,6 +2220,13 @@ impl Engine {
                 }
                 if let Some(g) = self.group_of_link(&link) {
                     self.data.groups[g].poll_outbox_id = None;
+                    // ADR-074: after a break before a tag's answer the content
+                    // retries with a fresh tag. The transport may still carry
+                    // the old frame; an equal repeat is then ignored.
+                    for m in &mut self.data.groups[g].messages {
+                        m.channel_tag_waiting = None;
+                        m.channel_tag_ready = false;
+                    }
                 }
             }
             Event::Frame(frame) => self.on_frame(&link, frame, observe),
@@ -3405,6 +3440,7 @@ impl Engine {
             if g.messages.len() != before {
                 let ids: BTreeSet<u64> = g.messages.iter().filter_map(|m| m.id).collect();
                 g.reactions.retain(|(id, _, _)| ids.contains(id));
+                g.prune_unknown_channel_unread();
                 g.prune_poll_outbox(own, t);
                 group::prune_event_reminders(g, t);
                 changed = true;
@@ -3764,10 +3800,23 @@ impl Engine {
         self.plan(|d| &mut d.contacts[i].later, later)
     }
 
-    /// As `send_later`, for group `g`.
+    /// As `send_later`, for group `g`'s `#general` channel.
     pub fn send_group_later(&mut self, g: usize, text: &str, at: u64) -> Result<(), String> {
-        let later = later(text, at)?;
-        self.data.groups.get(g).ok_or("no such group")?;
+        self.send_group_later_in_channel(g, proto::GENERAL_CHANNEL, text, at)
+    }
+
+    /// As `send_group_later`, into one channel (ADR-074). Its id is kept even
+    /// if the channel is removed before the time comes.
+    pub fn send_group_later_in_channel(
+        &mut self,
+        g: usize,
+        channel: [u8; 16],
+        text: &str,
+        at: u64,
+    ) -> Result<(), String> {
+        let mut later = later(text, at)?;
+        later.channel = channel;
+        self.check_group_channel_write(g, channel)?;
         self.plan(|d| &mut d.groups[g].later, later)
     }
 
@@ -3885,8 +3934,19 @@ impl Engine {
                 let group = group.id;
                 self.happened.push(Happened::GroupReminder { group, at });
             }
+            let mut held = Vec::new();
             while let Some(l) = next_due(&mut self.data.groups[g].later, t) {
-                match self.send_group_with(g, &l.text, None) {
+                if l.channel != proto::GENERAL_CHANNEL
+                    && !self.data.groups[g].left
+                    && !self.data.groups[g].channel_write_open(&l.channel)
+                {
+                    // ADR-074: a removed channel does not take the send. The
+                    // entry keeps its text and id for the user to take back
+                    // or cancel; it is not silently moved to `#general`.
+                    held.push(l);
+                    continue;
+                }
+                match self.send_group_with_channel(g, &l.text, None, l.channel) {
                     Ok(_) => {}
                     // Not saved: it waits for the next try.
                     Err(GroupScriptError::State(_)) => {
@@ -3898,6 +3958,9 @@ impl Engine {
                         dirty = true;
                     }
                 }
+            }
+            for l in held {
+                queue(&mut self.data.groups[g].later, l);
             }
         }
         if dirty {
@@ -4018,6 +4081,7 @@ impl Engine {
         let n = drop_rows(&mut group.messages, rows);
         let kept: Vec<u64> = group.messages.iter().filter_map(|m| m.id).collect();
         group.reactions.retain(|(id, _, _)| kept.contains(id));
+        group.prune_unknown_channel_unread();
         group.prune_poll_outbox(own, now());
         group::prune_event_reminders(group, now());
         self.persist();
@@ -4035,6 +4099,8 @@ impl Engine {
         group.prune_poll_outbox(own, now());
         group::prune_event_reminders(group, now());
         group.unread = 0;
+        group.channel_unread.clear();
+        group.pending_channel_tags.clear();
         group.modlog.clear();
         group.modlog_dropped = 0;
         if !self.persist() {
@@ -4208,9 +4274,21 @@ impl Engine {
 
     /// The same into group `g`.
     pub fn forward_group(&mut self, g: usize, what: data::Forward) -> Result<(), String> {
+        self.forward_group_in_channel(g, proto::GENERAL_CHANNEL, what)
+    }
+
+    /// ADR-074: the same into one channel of group `g`; never silently moved.
+    pub fn forward_group_in_channel(
+        &mut self,
+        g: usize,
+        channel: [u8; 16],
+        what: data::Forward,
+    ) -> Result<(), String> {
         match what {
-            data::Forward::Text(text) => self.send_group(g, &text),
-            data::Forward::File(name, bytes) => self.send_group_file(g, &name, bytes),
+            data::Forward::Text(text) => self.send_group_in_channel(g, channel, &text),
+            data::Forward::File(name, bytes) => {
+                self.send_group_file_in_channel(g, channel, &name, bytes)
+            }
         }
     }
 
@@ -6272,6 +6350,16 @@ mod tests {
 
         let client_id = e.data.groups[g].next_client_id;
         let id = e.send_group_text(g, "only this frame").unwrap();
+        assert_eq!(
+            e.data.groups[g]
+                .messages
+                .iter()
+                .find(|m| m.id == Some(id))
+                .unwrap()
+                .channel,
+            proto::GENERAL_CHANNEL,
+            "scripts always write to #general"
+        );
         e.on_group_frame(
             g,
             ServerFrame::Accepted {
@@ -6316,6 +6404,7 @@ mod tests {
         let mut next = incoming.clone();
         next.id = Some(6);
         next.text = "next batch".into();
+        next.channel = [9; 16];
         e.data.groups[g]
             .messages
             .extend([incoming, deleted, expired, own, legacy, next]);
@@ -6334,6 +6423,7 @@ mod tests {
         let (got, more) = e.take_group_texts(g, 1).unwrap();
         assert!(!more);
         assert_eq!(got[0].text, "next batch");
+        assert_eq!(got[0].channel, [9; 16], "scripts read every channel");
         assert!(e.take_group_texts(g, 1).unwrap().0.is_empty());
         drop(e);
         let Unlocked::Open(mut e) =

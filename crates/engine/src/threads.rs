@@ -135,11 +135,10 @@ fn lookup(messages: &[Msg]) -> HashMap<u64, Vec<usize>> {
 
 fn parent(lookup: &HashMap<u64, Vec<usize>>, row: usize, messages: &[Msg]) -> Option<usize> {
     let reference = messages[row].reply_to?;
-    lookup
-        .get(&reference.id)?
-        .iter()
-        .copied()
-        .find(|&up| messages[row].quotes_in_group(&messages[up]))
+    lookup.get(&reference.id)?.iter().copied().find(|&up| {
+        messages[up].channel == messages[row].channel
+            && messages[row].quotes_in_group(&messages[up])
+    })
 }
 
 #[cfg(test)]
