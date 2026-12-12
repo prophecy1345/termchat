@@ -6,7 +6,7 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use termchat_engine::data::{ModLogEvent, Status};
-use termchat_engine::engine::Unlocked;
+use termchat_engine::engine::{GroupFeed, Unlocked};
 use termchat_engine::{Engine, Setup};
 use termchat_relay::{Config, Limits};
 use tokio::net::TcpListener;
@@ -858,5 +858,226 @@ async fn a_document_in_a_group_reaches_every_member() {
     let m = e[0].unsaved_group_file(0).unwrap();
     e[0].discard_group_file(0, m);
     assert!(e[0].group_file_bytes(0, m).is_none());
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+async fn trio_in_group(dir: &Path, url: &str) -> [Box<Engine>; 3] {
+    let mut e = [
+        engine(dir, "alice", url),
+        engine(dir, "bob", url),
+        engine(dir, "carol", url),
+    ];
+    pump(&mut e, |e| e.iter().all(|x| x.data.invite_queue.is_some())).await;
+    settle(&mut e).await;
+    befriend(&mut e, 1, 0).await;
+    befriend(&mut e, 2, 0).await;
+    let g = e[0].create_group("channels").unwrap();
+    pump(&mut e, |e| e[0].data.groups[0].reader.is_some()).await;
+    for who in [1, 2] {
+        let i = e[0].index(&e[who].me()).unwrap();
+        e[0].invite_to_group(g, i).unwrap();
+    }
+    pump(&mut e, |e| {
+        e[1].data.group_invites.len() == 1 && e[2].data.group_invites.len() == 1
+    })
+    .await;
+    e[1].accept_group(0).unwrap();
+    e[2].accept_group(0).unwrap();
+    pump(&mut e, |e| {
+        e.iter().all(|x| {
+            x.data
+                .groups
+                .first()
+                .is_some_and(|g| g.members().len() == 3)
+        })
+    })
+    .await;
+    e
+}
+
+fn text_count(e: &Engine, text: &str) -> usize {
+    e.data.groups[0]
+        .messages
+        .iter()
+        .filter(|m| m.text == text)
+        .count()
+}
+
+fn channel_of(e: &Engine, text: &str) -> [u8; 16] {
+    e.data.groups[0]
+        .messages
+        .iter()
+        .find(|m| m.text == text)
+        .unwrap()
+        .channel
+}
+
+fn file_channel(e: &Engine, name: &str) -> [u8; 16] {
+    e.data.groups[0]
+        .messages
+        .iter()
+        .find(|m| m.file.as_ref().is_some_and(|f| f.name == name))
+        .unwrap()
+        .channel
+}
+
+/// ADR-074, tests 2 and 3 on a live relay: a tag and its content stay a
+/// pair, while the content itself remains ordinary group traffic old clients
+/// can read. Channel placement covers text, an old-style reply, an edit, a
+/// poll, an event and a document.
+#[tokio::test(flavor = "multi_thread")]
+async fn channel_pairs_reach_a_mixed_group_without_early_confirmation() {
+    let url = start_relay().await;
+    let dir = std::env::temp_dir().join(format!("termchat-group-channels-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut e = trio_in_group(&dir, &url).await;
+
+    let dev = e[0].create_group_channel(0, "dev").unwrap();
+    pump(&mut e, |e| {
+        e.iter().all(|x| {
+            x.data
+                .groups
+                .first()
+                .is_some_and(|g| g.channel_write_open(&dev))
+        })
+    })
+    .await;
+
+    // Group traffic must not consult the contacts' capability table. Even
+    // with every known contact marked as level 17, the ordinary content copy
+    // is sent unchanged; only the channel metadata is a new kind beside it.
+    for x in &mut e {
+        for c in &mut x.data.contacts {
+            c.understands = termchat_core::proto::GROUP_LABELS_LEVEL;
+        }
+    }
+    e[1].send_group(0, "general hello").unwrap();
+    e[1].send_group_in_channel(0, dev, "dev hello").unwrap();
+    let queued = e[1].data.groups[0]
+        .messages
+        .iter()
+        .find(|m| m.text == "dev hello")
+        .unwrap();
+    assert_eq!(queued.status, Status::Queued);
+    assert_eq!(queued.channel, dev);
+    pump(&mut e, |e| {
+        said(&e[0], 0, "general hello")
+            && said(&e[0], 0, "dev hello")
+            && said(&e[2], 0, "general hello")
+            && said(&e[2], 0, "dev hello")
+    })
+    .await;
+    assert_eq!(
+        channel_of(&e[2], "general hello"),
+        termchat_core::proto::GENERAL_CHANNEL
+    );
+    assert_eq!(channel_of(&e[2], "dev hello"), dev);
+    assert_eq!(channel_of(&e[0], "dev hello"), dev);
+    let sent = e[1].data.groups[0]
+        .messages
+        .iter()
+        .find(|m| m.text == "dev hello")
+        .unwrap();
+    assert_eq!(
+        sent.status,
+        Status::Sent,
+        "only the content's own accept confirms it"
+    );
+    for x in [&e[0], &e[2]] {
+        assert_eq!(text_count(x, "general hello"), 1);
+        assert_eq!(text_count(x, "dev hello"), 1);
+    }
+
+    // An old-style reply names no channel; the one found root places it.
+    let root_row = e[2].data.groups[0]
+        .messages
+        .iter()
+        .position(|m| m.text == "dev hello")
+        .unwrap();
+    e[2].reply_group(0, root_row, "reply in dev").unwrap();
+    e[1].edit_group_message(
+        0,
+        e[1].data.groups[0]
+            .messages
+            .iter()
+            .position(|m| m.text == "dev hello")
+            .unwrap(),
+        "dev hello edited",
+    )
+    .unwrap();
+    e[1].poll_in_channel(0, dev, "lunch?", vec!["yes".into(), "no".into()], false)
+        .unwrap();
+    e[1].event_in_channel(
+        0,
+        dev,
+        "meet",
+        termchat_engine::engine::now() + 3600,
+        Some(600),
+        None,
+    )
+    .unwrap();
+    e[1].send_group_file_in_channel(0, dev, "small.bin", vec![7; 100])
+        .unwrap();
+    pump(&mut e, |e| {
+        said(&e[0], 0, "reply in dev")
+            && said(&e[0], 0, "dev hello edited")
+            && said(&e[0], 0, "lunch?")
+            && said(&e[0], 0, "meet")
+            && said(&e[2], 0, "reply in dev")
+            && said(&e[2], 0, "dev hello edited")
+            && said(&e[2], 0, "lunch?")
+            && said(&e[2], 0, "meet")
+            && e[0].data.groups[0].messages.iter().any(|m| {
+                m.file
+                    .as_ref()
+                    .is_some_and(|f| f.name == "small.bin" && f.complete())
+            })
+            && e[2].data.groups[0].messages.iter().any(|m| {
+                m.file
+                    .as_ref()
+                    .is_some_and(|f| f.name == "small.bin" && f.complete())
+            })
+    })
+    .await;
+    for x in [&e[0], &e[2]] {
+        for text in [
+            "general hello",
+            "reply in dev",
+            "dev hello edited",
+            "lunch?",
+            "meet",
+        ] {
+            assert_eq!(text_count(x, text), 1, "{text} arrived exactly once");
+        }
+        assert_eq!(channel_of(x, "reply in dev"), dev);
+        assert_eq!(channel_of(x, "dev hello edited"), dev);
+        assert_eq!(channel_of(x, "lunch?"), dev);
+        assert_eq!(channel_of(x, "meet"), dev);
+        assert_eq!(file_channel(x, "small.bin"), dev);
+        assert_eq!(
+            x.data.groups[0]
+                .messages
+                .iter()
+                .filter(|m| m.file.as_ref().is_some_and(|f| f.name == "small.bin"))
+                .count(),
+            1,
+            "the document arrived exactly once"
+        );
+    }
+
+    // The feed-level counters move independently: opening `#dev` does not
+    // mark `#general` read.
+    let carol = &mut e[2];
+    let dev_unread = carol.data.groups[0].channel_unread(&dev);
+    let general_unread =
+        carol.data.groups[0].channel_unread(&termchat_core::proto::GENERAL_CHANNEL);
+    assert!(dev_unread >= 4, "dev rows counted once each: {dev_unread}");
+    assert!(general_unread >= 1);
+    carol.open_group_feed(0, GroupFeed::Channel(dev)).unwrap();
+    assert_eq!(carol.data.groups[0].channel_unread(&dev), 0);
+    assert_eq!(
+        carol.data.groups[0].channel_unread(&termchat_core::proto::GENERAL_CHANNEL),
+        general_unread
+    );
     std::fs::remove_dir_all(&dir).unwrap();
 }
