@@ -1,0 +1,1 @@
+Channels in the chat list: a group with channels lists them under its name, each with its own unread count. Tap a channel to open it; tap the group name to collapse or expand the list.

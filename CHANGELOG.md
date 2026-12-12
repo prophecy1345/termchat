@@ -3,6 +3,15 @@
 Shown inside termchat.app: Ctrl+P, n in the terminal, Settings → What's new in
 the desktop app.
 
+## 0.75.0
+
+- **Channels in the chat list.** A group with channels now lists them under
+  its name in the chat list, each with its own unread count, so you can see
+  where the new messages are and open that channel directly. Select the group
+  name to collapse or expand the list; it starts expanded. A group with only
+  `#general` looks as before. In the terminal, Up/Down highlight a channel,
+  Enter opens it and Left/Right collapse or expand the group.
+
 ## 0.74.1
 
 - **Vote and RSVP alerts know their channel.** A vote in a poll or an answer
