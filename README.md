@@ -14,11 +14,26 @@
 
 По-русски: [README.ru.md](README.ru.md).
 
-A private messenger for the desktop, Android and the terminal: text, documents up to 25 MiB, small private groups, and one identity on up to four devices. End-to-end encrypted with
-[vodozemac](https://github.com/matrix-org/vodozemac) (Olm: X3DH-style handshake and
-Double Ratchet, the design behind Signal and Matrix). Optional Tor. No accounts,
-phone numbers, emails or names: you are a key pair and a nickname you choose.
-Website: [termchat.app](https://termchat.app).
+**An end-to-end encrypted messenger for people, servers and coding agents.**
+Terminal, desktop and Android. No accounts, phone numbers or emails: you are a key
+pair and a nickname you choose.
+
+- **Encryption that isn't home-made:** Olm and Megolm from
+  [vodozemac](https://github.com/matrix-org/vodozemac), the Matrix library, audited in 2022
+  (X3DH-style handshake and Double Ratchet, the design behind Signal and Matrix).
+- **Your scripts are contacts too:** a deploy waits for your yes (`termchat ask`), a
+  server tells you it went quiet (`termchat watch`), Claude Code pages your phone
+  (`termchat mcp`).
+- **A relay that learns little:** anonymous queues instead of identities, optional Tor,
+  and you can run your own as one binary.
+
+```sh
+brew install prophecy1345/tap/termchat
+```
+
+Other ways to install: [Install](#install). How it differs from Signal, Session, SimpleX
+and Briar: [the comparison](https://termchat.app/compare/). Website:
+[termchat.app](https://termchat.app).
 
 <table>
 <tr>
@@ -32,17 +47,9 @@ Website: [termchat.app](https://termchat.app).
 <img src="site/public/phone-chat.jpg" alt="Android: a chat" width="220">
 </p>
 
-**Status: ready to use, growing with new features.** The cryptography comes from
-vodozemac, audited in 2022. Every release goes through internal security reviews,
-published with their findings and fixes; no independent audit yet.
-
-Internal security reviews: findings and fixes of the [first](docs/security/review-2026-11.md),
-[second](docs/security/review-2026-11b.md), [third](docs/security/review-2026-11c.md),
-[fourth](docs/security/review-2026-11d.md) and [fifth](docs/security/review-2026-11-29.md)
-pass; a review for 0.40.4 ([findings and fixes](docs/security/review-2026-11-29b.md));
-a review of the group code ([findings and fixes](docs/security/review-2026-11-29c.md));
-code audits for [0.34.0](docs/security/review-2026-11-25.md), 0.40.0
-([findings and fixes](docs/security/review-2026-11-28.md)) and 0.45.0 ([findings and fixes](docs/security/review-2026-11-30.md)); later passes ([ninth](docs/security/review-2026-11-30b.md), [tenth](docs/security/review-2026-11-30c.md), [eleventh](docs/security/review-2026-11-30d.md), [twelfth](docs/security/review-2026-11-30e.md)); two reviews of 0.55.1 ([first](docs/security/review-2026-12-05.md), [second](docs/security/review-2026-12-05b.md)) and one of 0.58.2 ([findings and fixes](docs/security/review-2026-12-06.md)). All of them: [docs/security](docs/security/).
+**Status: ready to use, growing with new features.** Text, documents up to 25 MiB,
+small private groups, one identity on up to four devices. No independent security
+audit yet: see [How this is built](#how-this-is-built).
 
 termchat.app is a free, non-commercial, open-source project created and maintained as a
 personal hobby. It has no advertising, subscriptions, paid features or commercial
@@ -102,6 +109,21 @@ The goal is not "impossible to break" but "breaking the server is pointless".
   the state file is still encrypted with your password.
 
 Full details: [docs/threat-model.md](docs/threat-model.md).
+
+## How this is built
+
+termchat.app is made by one developer, with a lot of help from AI coding tools
+(Claude Code). That is why the rules around the code are strict:
+
+- Cryptographic protocols come only from vodozemac; combining primitives into a
+  protocol of our own is not allowed ([CONTRIBUTING](CONTRIBUTING.md)).
+- Every protocol and security choice is written up as an ADR in [docs/adr](docs/adr/)
+  before any code.
+- CI runs clippy with warnings as errors, the tests, `cargo deny` and `cargo vet`;
+  fuzzing runs every night, and release builds are checked to be reproducible.
+- The internal security reviews are done with AI tools and published with their
+  findings and fixes in [docs/security](docs/security/).
+- There has been no independent audit yet. Sponsorships go towards one.
 
 ## Install
 
