@@ -2,7 +2,6 @@
 //! admin's relay, Megolm sessions shared over Olm, a roster the admin signs.
 //! A child of `engine`, for its private state.
 
-use super::channels::MAX_TAGS_IN_FLIGHT;
 use super::*;
 use crate::data::{
     Ballot, Event as EventData, EventAnswer, EventView, FileMsg, Group, GroupInvite, GroupMoving,
@@ -16,21 +15,8 @@ use termchat_core::proto::{
 use termchat_core::{check_admin_change, verify_moderators};
 use zeroize::Zeroizing;
 
-/// ADR-074: frames kept while their sender's key is on its way. A channel
-/// pair is two frames, so the old 50-frame cap would hold only 25 pairs.
-pub(crate) const MAX_EARLY_FRAMES: usize = 100;
-/// Of those, frames larger than 1 KiB are capped separately.
-pub(crate) const MAX_EARLY_LARGE: usize = 50;
-pub(crate) const EARLY_LARGE_BYTES: usize = 1024;
-/// Total ciphertext held for missing keys.
-pub(crate) const MAX_EARLY_BYTES: usize = 50 * 1024;
-
-pub(crate) fn early_fits(early: &[Vec<u8>], len: usize) -> bool {
-    early.len() < MAX_EARLY_FRAMES
-        && early.iter().map(Vec::len).sum::<usize>() + len <= MAX_EARLY_BYTES
-        && (len <= EARLY_LARGE_BYTES
-            || early.iter().filter(|x| x.len() > EARLY_LARGE_BYTES).count() < MAX_EARLY_LARGE)
-}
+/// Group messages kept while their sender's key is on its way.
+const MAX_EARLY: usize = 50;
 /// Keys from members a roster has not named yet; a group has at most 32.
 const MAX_PENDING_KEYS: usize = 32;
 /// ADR-073: one key share per device and group after a restart, an hour apart.
@@ -294,13 +280,10 @@ impl Engine {
     pub(super) fn stop_group_writes(&mut self, g: usize, leaving: bool) {
         let group = &mut self.data.groups[g];
         group.poll_outbox_id = None;
-        group.pending_channel_tags.clear();
         if let Some(session) = self.group_writes.remove(&group.id) {
             session.store(false, Ordering::Release);
         }
         for m in &mut group.messages {
-            m.channel_tag_waiting = None;
-            m.channel_tag_ready = false;
             if matches!(m.status, Status::Sending(_)) || (leaving && m.status == Status::Queued) {
                 m.status = Status::Failed(
                     if leaving {
@@ -1600,39 +1583,18 @@ impl Engine {
             {
                 continue;
             }
-            let mut tags_in_flight = self.data.groups[g].tags_in_flight();
-            let (channel, tag_waiting, tag_ready, started) = {
+            let (channel, started) = {
                 let msg = &self.data.groups[g].messages[m];
-                (
-                    msg.channel,
-                    msg.channel_tag_waiting.is_some(),
-                    msg.channel_tag_ready,
-                    msg.file.as_ref().is_some_and(|f| f.done > 0),
-                )
+                (msg.channel, msg.file.as_ref().is_some_and(|f| f.done > 0))
             };
-            if channel != proto::GENERAL_CHANNEL {
-                if !self.data.groups[g].channel_known(&channel) && !started {
+            // Only chunk zero names the channel; later chunks join its row.
+            if channel != proto::GENERAL_CHANNEL && !started {
+                if !self.data.groups[g].channel_known(&channel) {
                     let msg = &mut self.data.groups[g].messages[m];
                     msg.status = Status::Failed(CHANNEL_UNAVAILABLE.into());
-                    msg.channel_tag_waiting = None;
-                    msg.channel_tag_ready = false;
                     continue;
                 }
-                if !started && !self.data.groups[g].channel_write_open(&channel) {
-                    continue;
-                }
-                // One tag before chunk zero. A started file keeps that
-                // acceptance in memory until its last chunk: after a move or
-                // restart the next chunk in the new queue gets a fresh tag.
-                if !tag_ready {
-                    // Receivers keep MAX_PENDING_CHANNEL_TAGS per device: a
-                    // tag sent too far ahead of its content would be dropped.
-                    if !tag_waiting
-                        && tags_in_flight < MAX_TAGS_IN_FLIGHT
-                        && self.send_channel_tag(g, m)
-                    {
-                        tags_in_flight += 1;
-                    }
+                if !self.data.groups[g].channel_write_open(&channel) {
                     continue;
                 }
             }
@@ -1647,7 +1609,11 @@ impl Engine {
                 let Some(body) = f.next_chunk(expires_in) else {
                     break;
                 };
-                let Ok(bytes) = self.core().group_encrypt(gid, body) else {
+                let body = match body {
+                    Body::File { index: 0, .. } => Self::in_channel(channel, body),
+                    body => Ok(body),
+                };
+                let Ok(bytes) = body.and_then(|body| self.core().group_encrypt(gid, body)) else {
                     break;
                 };
                 // Counted before the send, so a restart never repeats a chunk.
@@ -2012,72 +1978,6 @@ impl Engine {
         Ok(())
     }
 
-    /// The target a channel tag names for this outgoing row (ADR-074).
-    fn channel_target(msg: &Msg) -> Option<proto::ChannelTarget> {
-        if let Some(file) = &msg.file {
-            return Some(proto::ChannelTarget::File(file.id));
-        }
-        let id = msg.id?;
-        if msg.poll.is_some() {
-            return Some(proto::ChannelTarget::Poll(id));
-        }
-        if msg.event.is_some() {
-            return Some(proto::ChannelTarget::Event(id));
-        }
-        Some(proto::ChannelTarget::Message(id))
-    }
-
-    /// Sends the tag of one queued non-general row and remembers its relay
-    /// client id in memory. The content itself waits for `Accepted`; after a
-    /// save failure or a disconnected write it is still queued and a later
-    /// retry makes a fresh tag (ADR-074, section 3).
-    fn send_channel_tag(&mut self, g: usize, m: usize) -> bool {
-        let msg = &self.data.groups[g].messages[m];
-        let channel = msg.channel;
-        let Some(target) = Self::channel_target(msg) else {
-            return false;
-        };
-        if channel == proto::GENERAL_CHANNEL {
-            return false;
-        }
-        let gid = self.data.groups[g].id;
-        let body = Body::ChannelOf { channel, target };
-        let sealed = self.core().group_encrypt(gid, body);
-        let bytes = match sealed {
-            Ok(bytes) => bytes,
-            Err(e) => {
-                self.note(format!("group: {e}"));
-                self.data.groups[g].messages[m].status =
-                    Status::Failed(GROUP_ENCRYPT_FAILED.into());
-                return false;
-            }
-        };
-        let client_id = self.data.groups[g].next_client_id;
-        self.data.groups[g].next_client_id += 1;
-        self.data.groups[g].messages[m].channel_tag_waiting = Some(client_id);
-        self.data.groups[g].messages[m].channel_tag_ready = false;
-        // The ratchet moved: saved before anything goes out, as the content's
-        // own send is. The transient client id itself is deliberately not on disk.
-        if !self.persist() {
-            self.data.groups[g].messages[m].channel_tag_waiting = None;
-            return false;
-        }
-        let frame = ClientFrame::Send {
-            client_id,
-            send_id: self.data.groups[g].send_id,
-            envelope: Envelope {
-                version: proto::VERSION,
-                olm_type: OLM_TYPE_MEGOLM,
-                body: bytes,
-            },
-        };
-        if self.group_send_ciphertext(g, frame) {
-            return true;
-        }
-        self.data.groups[g].messages[m].channel_tag_waiting = None;
-        false
-    }
-
     /// Audit 2026-12-12, finding 8: when our own mute runs out, what it held
     /// goes, as it does when an admin lifts the mute.
     pub(super) fn send_after_mute(&mut self) {
@@ -2148,7 +2048,6 @@ impl Engine {
         let expires_in = self.data.groups[g].timer();
         let own_key = self.identity_key();
         let own_muted = Self::member_muted(&self.data.groups[g], &own_key, now());
-        let mut tags_in_flight = self.data.groups[g].tags_in_flight();
         for m in 0..self.data.groups[g].messages.len() {
             {
                 let msg = &self.data.groups[g].messages[m];
@@ -2162,44 +2061,22 @@ impl Engine {
                     continue;
                 }
             }
-            let (channel, tag_waiting, tag_ready) = {
-                let msg = &self.data.groups[g].messages[m];
-                (
-                    msg.channel,
-                    msg.channel_tag_waiting.is_some(),
-                    msg.channel_tag_ready,
-                )
-            };
+            let channel = self.data.groups[g].messages[m].channel;
             if channel != proto::GENERAL_CHANNEL {
-                let known = self.data.groups[g].channel_known(&channel);
-                if !known {
+                if !self.data.groups[g].channel_known(&channel) {
                     self.data.groups[g].messages[m].status =
                         Status::Failed(CHANNEL_UNAVAILABLE.into());
-                    self.data.groups[g].messages[m].channel_tag_waiting = None;
-                    self.data.groups[g].messages[m].channel_tag_ready = false;
                     continue;
                 }
+                // A newly created channel waits for its register's echo.
                 if !self.data.groups[g].channel_write_open(&channel) {
                     continue;
                 }
-                // A newly created channel waits for its register's echo; a
-                // tag already sent waits for `Accepted` before content.
-                if !tag_ready {
-                    // Receivers keep MAX_PENDING_CHANNEL_TAGS per device: a
-                    // tag sent too far ahead of its content would be dropped.
-                    if !tag_waiting
-                        && tags_in_flight < MAX_TAGS_IN_FLIGHT
-                        && self.send_channel_tag(g, m)
-                    {
-                        tags_in_flight += 1;
-                    }
-                    continue;
-                }
             }
-            self.data.groups[g].messages[m].channel_tag_ready = false;
             let msg = &self.data.groups[g].messages[m];
             let body = msg.message_body(msg.id.unwrap_or(0), expires_in);
-            let sealed = self.core().group_encrypt(gid, body);
+            let sealed = Self::in_channel(channel, body)
+                .and_then(|body| self.core().group_encrypt(gid, body));
             let bytes = match sealed {
                 Ok(b) => b,
                 Err(e) => {
@@ -2828,44 +2705,20 @@ impl Engine {
             }
             ServerFrame::Accepted { client_id } => {
                 let at = Instant::now();
-                let mut tag_rows = Vec::new();
-                let poll_sent = {
-                    let group = &mut self.data.groups[g];
-                    let poll_sent = group.poll_outbox_id == Some(client_id);
-                    if poll_sent {
-                        group.poll_outbox_id = None;
-                        group.outbox.remove(0);
-                    }
-                    for (row, m) in group.messages.iter_mut().enumerate() {
-                        if m.channel_tag_waiting == Some(client_id) {
-                            m.channel_tag_waiting = None;
-                            m.channel_tag_ready = true;
-                            tag_rows.push(row);
-                        }
-                        if m.status == Status::Sending(client_id) {
-                            m.status = Status::Sent;
-                            m.group_accepted_at = Some(at);
-                        }
-                    }
-                    poll_sent
-                };
-                let tag_accepted = !tag_rows.is_empty();
-                let saved = self.persist();
-                if !saved {
-                    // The acceptance the disk did not take never happened for
-                    // the pair: the retry writes a fresh tag (ADR-074).
-                    for row in tag_rows {
-                        self.data.groups[g].messages[row].channel_tag_ready = false;
+                let group = &mut self.data.groups[g];
+                let poll_sent = group.poll_outbox_id == Some(client_id);
+                if poll_sent {
+                    group.poll_outbox_id = None;
+                    group.outbox.remove(0);
+                }
+                for m in &mut group.messages {
+                    if m.status == Status::Sending(client_id) {
+                        m.status = Status::Sent;
+                        m.group_accepted_at = Some(at);
                     }
                 }
-                if saved && poll_sent {
+                if self.persist() && poll_sent {
                     self.flush_group(g);
-                }
-                // Only the content's own confirmation completes its send;
-                // the tag's confirmation merely releases that content now.
-                if saved && tag_accepted {
-                    self.flush_group(g);
-                    self.send_chunks();
                 }
             }
             ServerFrame::Error {
@@ -2879,19 +2732,6 @@ impl Engine {
                     group.outbox.remove(0);
                 }
                 for m in &mut group.messages {
-                    // A refused tag never fails or degrades the content:
-                    // it stays queued and a retry writes a fresh tag.
-                    if m.channel_tag_waiting == Some(client_id)
-                        && !matches!(
-                            code,
-                            ErrorCode::RateLimited | ErrorCode::QueueFull | ErrorCode::Internal
-                        )
-                    {
-                        // Temporary refusals are retried by the transport as
-                        // the same attempt; a final refusal ends this tag.
-                        m.channel_tag_waiting = None;
-                        m.channel_tag_ready = false;
-                    }
                     if m.status == Status::Sending(client_id) {
                         m.status = Status::Failed(why(code));
                     }
@@ -2977,7 +2817,7 @@ impl Engine {
     }
 
     /// One envelope from our reader; `true` once it is dealt with and saved.
-    fn group_receive(&mut self, g: usize, envelope: &Envelope) -> bool {
+    pub(super) fn group_receive(&mut self, g: usize, envelope: &Envelope) -> bool {
         if self.removed() || self.data.groups[g].left {
             return true;
         }
@@ -2998,7 +2838,7 @@ impl Engine {
                 }
                 Err(termchat_core::Error::UnknownSender) => {
                     let early = &mut self.data.groups[g].early;
-                    if early_fits(early, envelope.body.len()) {
+                    if early.len() < MAX_EARLY {
                         early.push(envelope.body.clone());
                     }
                 }
@@ -3201,6 +3041,14 @@ impl Engine {
 
     /// What a member wrote in group `g`.
     pub(super) fn group_body(&mut self, g: usize, device: Ed25519Key, body: Body) {
+        // ADR-075: a channel post is read as its inner post, channel known.
+        let (body, posted_in) = match body {
+            Body::InChannel { channel, body } => match proto::channel_post(&channel, &body) {
+                Ok(post) => (post, Some(channel)),
+                Err(_) => return,
+            },
+            body => (body, None),
+        };
         if matches!(body, Body::GroupChannels { .. }) {
             if !self.removed() {
                 self.take_channels(g, device, body, true);
@@ -3257,8 +3105,7 @@ impl Engine {
         if Self::member_muted(&self.data.groups[g], &sender, now())
             && matches!(
                 body,
-                Body::ChannelOf { .. }
-                    | Body::Message { .. }
+                Body::Message { .. }
                     | Body::Poll { .. }
                     | Body::Vote { .. }
                     | Body::PollClose { .. }
@@ -3273,29 +3120,9 @@ impl Engine {
                     | Body::GroupProfile { .. }
             )
         {
-            // A tag already taken while the member could write is spent by
-            // the first matching frame even when that frame itself is hidden.
-            match body {
-                Body::Message { id, .. } => {
-                    self.take_channel_tag(g, device, proto::ChannelTarget::Message(id));
-                }
-                Body::Poll { id, .. } => {
-                    self.take_channel_tag(g, device, proto::ChannelTarget::Poll(id));
-                }
-                Body::Event { id, .. } => {
-                    self.take_channel_tag(g, device, proto::ChannelTarget::Event(id));
-                }
-                Body::File { id, .. } => {
-                    self.take_channel_tag(g, device, proto::ChannelTarget::File(id));
-                }
-                _ => {}
-            }
             return;
         }
         match body {
-            Body::ChannelOf { channel, target } => {
-                self.remember_channel_tag(g, device, sender, channel, target);
-            }
             Body::Message {
                 id,
                 expires_in,
@@ -3303,7 +3130,6 @@ impl Engine {
                 text,
                 ..
             } => {
-                let tagged = self.take_channel_tag(g, device, proto::ChannelTarget::Message(id));
                 let at = now();
                 let mention = !mine && {
                     let ours: Vec<Ed25519Key> =
@@ -3329,9 +3155,9 @@ impl Engine {
                 let mut reply_to = reply_to;
                 let mut reply_author =
                     reply_to.and_then(|r| crate::data::bind_quote(&group.messages, r.id));
-                let channel = match tagged {
+                let channel = match posted_in {
                     Some(channel) => {
-                        // ADR-074: a tag wins over the quote; a conflicting
+                        // ADR-074: the post's channel wins over the quote; a conflicting
                         // reply is text only and must never bind later.
                         if parent_channel.is_some_and(|parent| parent != channel) {
                             reply_to = None;
@@ -3378,8 +3204,7 @@ impl Engine {
                 multi,
                 ..
             } => {
-                let tagged = self.take_channel_tag(g, device, proto::ChannelTarget::Poll(id));
-                let channel = tagged.unwrap_or(proto::GENERAL_CHANNEL);
+                let channel = posted_in.unwrap_or(proto::GENERAL_CHANNEL);
                 let at = now();
                 let group = &mut self.data.groups[g];
                 if group
@@ -3423,8 +3248,7 @@ impl Engine {
                 place,
                 ..
             } => {
-                let tagged = self.take_channel_tag(g, device, proto::ChannelTarget::Event(id));
-                let channel = tagged.unwrap_or(proto::GENERAL_CHANNEL);
+                let channel = posted_in.unwrap_or(proto::GENERAL_CHANNEL);
                 if !event_time_ok(starts_at, now()) {
                     return;
                 }
@@ -3585,11 +3409,13 @@ impl Engine {
                     Body::File { id, .. } => *id,
                     _ => 0,
                 };
-                let tagged = self.take_channel_tag(g, device, proto::ChannelTarget::File(file));
                 if mine {
                     return;
                 }
-                if self.data.take_group_chunk(g, sender, tagged, body, now()) {
+                if self
+                    .data
+                    .take_group_chunk(g, sender, posted_in, body, now())
+                {
                     let channel = self.data.groups[g]
                         .messages
                         .iter()
@@ -3598,7 +3424,7 @@ impl Engine {
                             m.author == Some(sender)
                                 && m.file.as_ref().is_some_and(|f| f.id == file)
                         })
-                        .map_or(tagged.unwrap_or(proto::GENERAL_CHANNEL), |m| m.channel);
+                        .map_or(posted_in.unwrap_or(proto::GENERAL_CHANNEL), |m| m.channel);
                     if !self.group_feed_open(g, channel) {
                         self.data.groups[g].add_channel_unread(channel);
                     }
@@ -3853,7 +3679,6 @@ impl Engine {
         self.push_modlog_events(g, modlog_events);
         self.take_mod_actions(g);
         self.drop_pins_if_not_main(g);
-        self.prune_channel_tag_devices(g);
         // Who our lost roster added waits for it to be repeated on top.
         if had_access && !self.group_access(g) && lost.is_none() {
             self.lose_group_access(g);
@@ -5921,7 +5746,6 @@ impl Engine {
         }
         group.member_devices.retain(|(m, ..)| *m != member);
         group.member_devices.push((member, list, readers));
-        self.prune_channel_tag_devices(g);
         // ADR-042: a helper's word on devices gone; the main admin moves.
         let main = self.data.groups[g].main_admin() == Some(me) && self.is_primary();
         if !gone.is_empty() && !main {

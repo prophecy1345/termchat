@@ -2226,13 +2226,6 @@ impl Engine {
                 }
                 if let Some(g) = self.group_of_link(&link) {
                     self.data.groups[g].poll_outbox_id = None;
-                    // ADR-074: after a break before a tag's answer the content
-                    // retries with a fresh tag. The transport may still carry
-                    // the old frame; an equal repeat is then ignored.
-                    for m in &mut self.data.groups[g].messages {
-                        m.channel_tag_waiting = None;
-                        m.channel_tag_ready = false;
-                    }
                 }
             }
             Event::Frame(frame) => self.on_frame(&link, frame, observe),
@@ -3163,8 +3156,8 @@ impl Engine {
             | Body::EventChange { .. } => return self.persist(),
             // ADR-042, amendment 5: these bodies only have meaning inside a group.
             Body::ModDelete { .. } | Body::ModMute { .. } => return self.persist(),
-            // ADR-074: a channel tag is group traffic only.
-            Body::ChannelOf { .. } => return self.persist(),
+            // ADR-075: a channel post is group traffic only.
+            Body::InChannel { .. } => return self.persist(),
             Body::Status {
                 seq,
                 device,
@@ -4108,7 +4101,6 @@ impl Engine {
         group::prune_event_reminders(group, now());
         group.unread = 0;
         group.channel_unread.clear();
-        group.pending_channel_tags.clear();
         group.modlog.clear();
         group.modlog_dropped = 0;
         if !self.persist() {

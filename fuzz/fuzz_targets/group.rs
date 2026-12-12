@@ -13,8 +13,10 @@ fuzz_target!(|data: &[u8]| {
         if let Body::GroupChannels { seq, channels, .. } = &inner.body {
             assert!(termchat_proto::check_group_channels(*seq, channels).is_ok());
         }
-        if let Body::ChannelOf { channel, .. } = &inner.body {
-            assert_ne!(channel, &[0; 16]);
+        if let Body::InChannel { channel, body } = &inner.body {
+            // ADR-075: the inner post decoded on its own, never a wrapper.
+            let post = termchat_proto::channel_post(channel, body);
+            assert!(!matches!(post, Ok(Body::InChannel { .. }) | Err(_)));
         }
         match inner.body {
             // A kind from a newer version (ADR-025): read, never sent.

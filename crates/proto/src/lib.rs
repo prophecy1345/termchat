@@ -830,11 +830,12 @@ pub enum Body {
         #[serde(deserialize_with = "channels_bounded")]
         channels: Vec<Channel>,
     },
-    /// ADR-074: the next matching target belongs to `channel`. Group traffic
-    /// only; it makes no row, notification or script entry by itself.
-    ChannelOf {
+    /// ADR-075: one post in `channel`. `body` is the exact encoding of one
+    /// `Message`, `Poll`, `Event` or first `File` chunk, read by
+    /// `channel_post`. Group traffic only.
+    InChannel {
         channel: [u8; 16],
-        target: ChannelTarget,
+        body: Vec<u8>,
     },
     /// A kind this version does not know, from a newer client (ADR-025): its
     /// `seq` counts, nothing is shown. Never on the wire; keep it last, and
@@ -876,14 +877,6 @@ pub struct Channel {
     pub id: [u8; 16],
     #[serde(deserialize_with = "channel_name_bounded")]
     pub name: String,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub enum ChannelTarget {
-    Message(u64),
-    Poll(u64),
-    Event(u64),
-    File(u32),
 }
 
 pub fn check_group_channels(seq: u64, channels: &[Channel]) -> Result<(), Error> {
@@ -1487,10 +1480,10 @@ impl Inner {
 
     fn check_limits(&self) -> Result<(), Error> {
         // ADR-042, amendment 5: moderation actions are group traffic only.
-        // ADR-074: a channel tag has meaning only before group content.
+        // ADR-075: a channel post is group traffic only.
         if matches!(
             self.body,
-            Body::ModDelete { .. } | Body::ModMute { .. } | Body::ChannelOf { .. }
+            Body::ModDelete { .. } | Body::ModMute { .. } | Body::InChannel { .. }
         ) {
             return Err(Error::Malformed);
         }
@@ -1787,7 +1780,7 @@ fn check_body(body: &Body) -> Result<(), Error> {
                         | Body::GroupPack { .. }
                         | Body::GroupLabels { .. }
                         | Body::GroupChannels { .. }
-                        | Body::ChannelOf { .. }
+                        | Body::InChannel { .. }
                 )
                 || direct_only(body) =>
         {
@@ -1824,7 +1817,7 @@ fn check_body(body: &Body) -> Result<(), Error> {
         }
         Body::GroupLabels { seq, labels, .. } => check_group_labels(*seq, labels),
         Body::GroupChannels { seq, channels, .. } => check_group_channels(*seq, channels),
-        Body::ChannelOf { channel, .. } if *channel == [0; 16] => Err(Error::Malformed),
+        Body::InChannel { channel, body } => channel_post(channel, body).map(|_| ()),
         Body::GroupPack { pack, .. } => match pack {
             Some(p) if p.is_empty() => Err(Error::Malformed),
             Some(p) if p.len() > MAX_GROUP_PACK_BYTES => Err(Error::TooLarge),
@@ -2032,6 +2025,29 @@ pub fn check_status(
     Ok(())
 }
 
+/// ADR-075: `post` wrapped for `channel`; checked as the receiver will.
+pub fn in_channel(channel: [u8; 16], post: &Body) -> Result<Body, Error> {
+    let body = postcard::to_allocvec(post).map_err(|_| Error::Malformed)?;
+    channel_post(&channel, &body)?;
+    Ok(Body::InChannel { channel, body })
+}
+
+/// ADR-075: the post inside an `InChannel`, decoded on its own, one level
+/// deep. Only content that opens a row may be wrapped, never in `#general`.
+pub fn channel_post(channel: &[u8; 16], body: &[u8]) -> Result<Body, Error> {
+    if *channel == GENERAL_CHANNEL {
+        return Err(Error::Malformed);
+    }
+    let post: Body = decode_exact(body)?;
+    match post {
+        Body::Message { .. } | Body::Poll { .. } | Body::Event { .. } => {}
+        Body::File { index: 0, .. } => {}
+        _ => return Err(Error::Malformed),
+    }
+    check_body(&post)?;
+    Ok(post)
+}
+
 fn decode_exact<'a, T: Serialize + Deserialize<'a>>(bytes: &'a [u8]) -> Result<T, Error> {
     let value: T = postcard::from_bytes(bytes).map_err(|_| Error::Malformed)?;
     match postcard::to_allocvec(&value) {
@@ -2225,7 +2241,8 @@ mod tests {
         assert_eq!(u32::from(raw[head.len()]), 56);
         let raw = postcard::to_allocvec(&with(channels_body(1, vec![]))).unwrap();
         assert_eq!(u32::from(raw[head.len()]), 57);
-        let raw = postcard::to_allocvec(&with(channel_of_body(ChannelTarget::Message(1)))).unwrap();
+        let raw = postcard::to_allocvec(&with(in_channel_body(text_post(1)))).unwrap();
+        assert_eq!(u32::from(raw[head.len()]), 58);
         assert_eq!(u32::from(raw[head.len()]), KNOWN_KINDS - 1);
     }
 
@@ -2798,10 +2815,35 @@ mod tests {
         }
     }
 
-    fn channel_of_body(target: ChannelTarget) -> Body {
-        Body::ChannelOf {
-            channel: [9; 16],
-            target,
+    fn text_post(id: u64) -> Body {
+        Body::Message {
+            id,
+            sent_at: 1,
+            expires_in: None,
+            reply_to: None,
+            text: "hi".into(),
+        }
+    }
+
+    fn raw_in_channel(channel: [u8; 16], post: &Body) -> Body {
+        Body::InChannel {
+            channel,
+            body: postcard::to_allocvec(post).unwrap(),
+        }
+    }
+
+    fn in_channel_body(post: Body) -> Body {
+        in_channel([9; 16], &post).unwrap()
+    }
+
+    fn file_chunk(name: &str, index: u16, data: Vec<u8>) -> Body {
+        Body::File {
+            id: u32::MAX,
+            name: name.into(),
+            size: u32::try_from(FILE_CHUNK * 2).unwrap(),
+            index,
+            expires_in: Some(u32::MAX),
+            data,
         }
     }
 
@@ -2828,13 +2870,33 @@ mod tests {
                 Ok(group)
             );
         }
-        for target in [
-            ChannelTarget::Message(u64::MAX),
-            ChannelTarget::Poll(0),
-            ChannelTarget::Event(42),
-            ChannelTarget::File(u32::MAX),
-        ] {
-            let body = channel_of_body(target);
+        let posts = [
+            text_post(u64::MAX),
+            Body::Poll {
+                id: 0,
+                sent_at: 1,
+                expires_in: None,
+                question: "q".into(),
+                options: vec!["a".into(), "b".into()],
+                multi: false,
+            },
+            Body::Event {
+                id: 42,
+                sent_at: 1,
+                expires_in: None,
+                title: "t".into(),
+                starts_at: 2,
+                duration: None,
+                place: None,
+            },
+            file_chunk("a.txt", 0, vec![1; FILE_CHUNK]),
+        ];
+        for post in posts {
+            let body = in_channel_body(post.clone());
+            let Body::InChannel { channel, body: raw } = &body else {
+                unreachable!()
+            };
+            assert_eq!(channel_post(channel, raw), Ok(post));
             let group = group_with(body.clone());
             assert_eq!(
                 GroupInner::from_padded(&group.to_padded().unwrap()),
@@ -2886,8 +2948,30 @@ mod tests {
             with(channels_body(1, vec![])).to_padded().unwrap().len(),
             512
         );
-        let tag = group_with(channel_of_body(ChannelTarget::File(u32::MAX)));
-        assert_eq!(tag.to_padded().unwrap().len(), 512);
+    }
+
+    #[test]
+    fn the_largest_channel_posts_fit_the_group_bucket() {
+        let mut text = text_post(u64::MAX);
+        if let Body::Message {
+            sent_at,
+            reply_to,
+            text,
+            ..
+        } = &mut text
+        {
+            *sent_at = u64::MAX;
+            *reply_to = Some(Ref {
+                id: u64::MAX,
+                theirs: true,
+            });
+            *text = "x".repeat(MAX_TEXT_BYTES);
+        }
+        let file = file_chunk(&"n".repeat(MAX_FILE_NAME_BYTES), 0, vec![1; FILE_CHUNK]);
+        for post in [text, file] {
+            let group = group_with(in_channel_body(post));
+            assert_eq!(group.to_padded().unwrap().len(), SMALL_BUCKET);
+        }
     }
 
     #[test]
@@ -2934,22 +3018,73 @@ mod tests {
                 .collect(),
         ));
 
-        let zero_tag = group_with(Body::ChannelOf {
-            channel: [0; 16],
-            target: ChannelTarget::Message(1),
-        });
-        assert!(zero_tag.to_padded().is_err());
-        assert_eq!(
-            GroupInner::from_padded(&pad(postcard::to_allocvec(&zero_tag).unwrap())),
-            Err(Error::Malformed)
-        );
+        let refused = |body: Body| {
+            let group = group_with(body);
+            assert!(group.to_padded().is_err());
+            assert_eq!(
+                GroupInner::from_padded(&pad(postcard::to_allocvec(&group).unwrap())),
+                Err(Error::Malformed)
+            );
+        };
+        refused(raw_in_channel(GENERAL_CHANNEL, &text_post(1)));
+        for post in [
+            file_chunk("a.txt", 1, vec![1; FILE_CHUNK]),
+            Body::Edit {
+                id: 1,
+                text: "x".into(),
+            },
+            Body::React {
+                target: Ref {
+                    id: 1,
+                    theirs: true,
+                },
+                reaction: Some(1),
+            },
+            in_channel_body(text_post(1)),
+            channels_body(1, vec![channel(1, "dev")]),
+        ] {
+            refused(raw_in_channel([9; 16], &post));
+        }
+        let Body::InChannel { body: good, .. } = in_channel_body(text_post(1)) else {
+            unreachable!()
+        };
+        let mut trailed = good.clone();
+        trailed.push(0);
+        let mut noncanonical = good.clone();
+        // `id` 1 as an overlong varint.
+        assert_eq!(noncanonical[1], 1);
+        noncanonical[1] = 0x81;
+        noncanonical.insert(2, 0);
+        for body in [
+            trailed,
+            noncanonical,
+            good[..good.len() - 1].to_vec(),
+            vec![],
+        ] {
+            refused(Body::InChannel {
+                channel: [9; 16],
+                body,
+            });
+        }
+    }
+
+    #[test]
+    fn an_old_decoder_skips_a_channel_post() {
+        // A kind number past the old decoder's last known one reads as Unknown.
+        let group = group_with(in_channel_body(text_post(1)));
+        let raw = postcard::to_allocvec(&group).unwrap();
+        assert_eq!(raw[48], 58);
+        let mut newer = raw.clone();
+        newer[48] = u8::try_from(KNOWN_KINDS).unwrap();
+        let skipped = GroupInner::from_padded(&pad(newer)).unwrap();
+        assert_eq!(skipped.body, Body::Unknown);
     }
 
     #[test]
     fn channel_bodies_are_refused_in_copies_notes_and_direct_tags() {
         for body in [
             channels_body(1, vec![channel(1, "dev")]),
-            channel_of_body(ChannelTarget::Message(1)),
+            in_channel_body(text_post(1)),
         ] {
             let copy = with(Body::Copy {
                 contact: [2; 32],
@@ -2967,7 +3102,7 @@ mod tests {
                 Err(Error::Malformed)
             );
         }
-        let direct = with(channel_of_body(ChannelTarget::Poll(1)));
+        let direct = with(in_channel_body(text_post(1)));
         assert_eq!(direct.to_padded(), Err(Error::Malformed));
         assert_eq!(
             Inner::from_padded(&pad(postcard::to_allocvec(&direct).unwrap())),

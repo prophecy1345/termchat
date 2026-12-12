@@ -921,12 +921,11 @@ fn file_channel(e: &Engine, name: &str) -> [u8; 16] {
         .channel
 }
 
-/// ADR-074, tests 2 and 3 on a live relay: a tag and its content stay a
-/// pair, while the content itself remains ordinary group traffic old clients
-/// can read. Channel placement covers text, an old-style reply, an edit, a
+/// ADR-074 and ADR-075 on a live relay: a channel post is one wrapped
+/// frame. Channel placement covers text, an old-style reply, an edit, a
 /// poll, an event and a document.
 #[tokio::test(flavor = "multi_thread")]
-async fn channel_pairs_reach_a_mixed_group_without_early_confirmation() {
+async fn channel_posts_reach_a_mixed_group() {
     let url = start_relay().await;
     let dir = std::env::temp_dir().join(format!("termchat-group-channels-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
@@ -943,9 +942,8 @@ async fn channel_pairs_reach_a_mixed_group_without_early_confirmation() {
     })
     .await;
 
-    // Group traffic must not consult the contacts' capability table. Even
-    // with every known contact marked as level 17, the ordinary content copy
-    // is sent unchanged; only the channel metadata is a new kind beside it.
+    // Group traffic must not consult the contacts' capability table: even
+    // with every known contact marked as level 17, the post goes out.
     for x in &mut e {
         for c in &mut x.data.contacts {
             c.understands = termchat_core::proto::GROUP_LABELS_LEVEL;
@@ -958,7 +956,8 @@ async fn channel_pairs_reach_a_mixed_group_without_early_confirmation() {
         .iter()
         .find(|m| m.text == "dev hello")
         .unwrap();
-    assert_eq!(queued.status, Status::Queued);
+    // ADR-075: one frame, out at once; nothing waits for a tag.
+    assert!(matches!(queued.status, Status::Sending(_)));
     assert_eq!(queued.channel, dev);
     pump(&mut e, |e| {
         said(&e[0], 0, "general hello")
@@ -981,7 +980,7 @@ async fn channel_pairs_reach_a_mixed_group_without_early_confirmation() {
     assert_eq!(
         sent.status,
         Status::Sent,
-        "only the content's own accept confirms it"
+        "the post's own accept confirms it"
     );
     for x in [&e[0], &e[2]] {
         assert_eq!(text_count(x, "general hello"), 1);

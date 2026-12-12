@@ -603,9 +603,6 @@ pub struct Group {
     /// ADR-074: devices our one-to-one catch-up copy already went to.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub channels_sent: Vec<Ed25519Key>,
-    /// ADR-074: channel tags heard before the content they name.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub pending_channel_tags: Vec<PendingChannelTag>,
     /// ADR-074: local quiet settings by channel id.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub channel_mutes: Vec<ChannelMute>,
@@ -637,15 +634,6 @@ pub struct GroupChannelsWrite {
     pub device: Ed25519Key,
     pub channels: Vec<termchat_proto::Channel>,
     pub broadcast: bool,
-}
-
-/// ADR-074: a channel tag kept until its content arrives, at most 14 days.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct PendingChannelTag {
-    pub device: Ed25519Key,
-    pub target: proto::ChannelTarget,
-    pub channel: [u8; 16],
-    pub at: u64,
 }
 
 /// ADR-074: a local quiet setting of one channel; `u64::MAX` is always.
@@ -1530,15 +1518,6 @@ pub struct Msg {
     /// ADR-074: the channel this row belongs to; zero is `#general`.
     #[serde(default, skip_serializing_if = "is_zero_channel")]
     pub channel: [u8; 16],
-    /// ADR-074: the channel tag waiting for relay acceptance, if any.
-    /// Never written: after a restart the content retries with a fresh tag.
-    #[serde(skip)]
-    pub channel_tag_waiting: Option<u64>,
-    /// ADR-074: the tag was accepted in the current connection and the
-    /// content may follow it. Never written: after a restart, break or move
-    /// the pair starts again in the queue that will carry both frames.
-    #[serde(skip)]
-    pub channel_tag_ready: bool,
     /// The message this one answers; `theirs`: the contact's (ADR-025).
     #[serde(default)]
     pub reply_to: Option<Ref>,
@@ -2095,7 +2074,6 @@ impl Data {
             g.rollback_labels();
             g.rollback_channels();
             g.channels_sent.clear();
-            g.pending_channel_tags.clear();
             let active: Vec<_> = g
                 .channels
                 .as_ref()
@@ -2135,7 +2113,7 @@ impl Data {
     }
 
     /// One chunk in group `g` from member `author` (ADR-027 amendment).
-    /// `channel` is the tag consumed for its first chunk, if one matched.
+    /// `channel` is the one chunk zero named (ADR-075), if wrapped.
     pub fn take_group_chunk(
         &mut self,
         g: usize,
