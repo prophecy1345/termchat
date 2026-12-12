@@ -8,6 +8,9 @@ fuzz_target!(|data: &[u8]| {
         if let Body::GroupLabels { seq, labels, .. } = &inner.body {
             assert!(termchat_proto::check_group_labels(*seq, labels).is_ok());
         }
+        if let Body::GroupChannels { seq, channels, .. } = &inner.body {
+            assert!(termchat_proto::check_group_channels(*seq, channels).is_ok());
+        }
         match inner.body {
             // A kind from a newer version (ADR-025): read, never sent.
             Body::Unknown => assert!(inner.to_padded().is_err()),

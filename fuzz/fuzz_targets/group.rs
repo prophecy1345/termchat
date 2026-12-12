@@ -10,6 +10,12 @@ fuzz_target!(|data: &[u8]| {
         assert_eq!(c.encode(), data);
     }
     if let Ok(inner) = GroupInner::from_padded(data) {
+        if let Body::GroupChannels { seq, channels, .. } = &inner.body {
+            assert!(termchat_proto::check_group_channels(*seq, channels).is_ok());
+        }
+        if let Body::ChannelOf { channel, .. } = &inner.body {
+            assert_ne!(channel, &[0; 16]);
+        }
         match inner.body {
             // A kind from a newer version (ADR-025): read, never sent.
             Body::Unknown => assert!(inner.to_padded().is_err()),

@@ -820,6 +820,22 @@ pub enum Body {
         device: Ed25519Key,
         labels: Vec<GroupLabel>,
     },
+    /// ADR-074: full replacement of a group's channel list, including an
+    /// empty reset. Inside Megolm it is the write itself; one to one it is
+    /// only the catch-up copy of the winning write, byte for byte.
+    GroupChannels {
+        group: GroupId,
+        seq: u64,
+        device: Ed25519Key,
+        #[serde(deserialize_with = "channels_bounded")]
+        channels: Vec<Channel>,
+    },
+    /// ADR-074: the next matching target belongs to `channel`. Group traffic
+    /// only; it makes no row, notification or script entry by itself.
+    ChannelOf {
+        channel: [u8; 16],
+        target: ChannelTarget,
+    },
     /// A kind this version does not know, from a newer client (ADR-025): its
     /// `seq` counts, nothing is shown. Never on the wire; keep it last, and
     /// put new kinds above it.
@@ -836,13 +852,67 @@ pub const MAX_GROUP_MEMBERS: usize = 32;
 pub const GROUP_ICON_COUNT: u8 = 15;
 
 /// Kinds of `Body` on the wire: every variant but `Unknown`.
-const KNOWN_KINDS: u32 = 57;
+const KNOWN_KINDS: u32 = 59;
 
 pub const GROUP_LABELS_LEVEL: u16 = 17;
 pub const MAX_GROUP_LABELS: usize = 16;
 pub const MAX_GROUP_LABEL_NAME_CHARS: usize = 24;
 pub const MAX_GROUP_LABEL_NAME_BYTES: usize = 64;
 pub const MAX_GROUP_LABEL_LINKS: usize = 64;
+
+/// ADR-074: the level from which a member takes a group's channel register.
+/// This implementation accepts the register before it advertises the level.
+pub const GROUP_CHANNELS_LEVEL: u16 = 18;
+/// Channels in one group, the implicit `#general` included.
+pub const MAX_GROUP_CHANNELS: usize = 16;
+/// Entries in the wire vector: `#general` is implicit and never appears there.
+pub const MAX_GROUP_CHANNEL_ENTRIES: usize = MAX_GROUP_CHANNELS - 1;
+pub const MAX_GROUP_CHANNEL_NAME_CHARS: usize = 24;
+pub const MAX_GROUP_CHANNEL_NAME_BYTES: usize = 64;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Channel {
+    pub id: [u8; 16],
+    #[serde(deserialize_with = "channel_name_bounded")]
+    pub name: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ChannelTarget {
+    Message(u64),
+    Poll(u64),
+    Event(u64),
+    File(u32),
+}
+
+pub fn check_group_channels(seq: u64, channels: &[Channel]) -> Result<(), Error> {
+    if seq == 0 || channels.len() > MAX_GROUP_CHANNEL_ENTRIES {
+        return Err(Error::Malformed);
+    }
+    let mut names = std::collections::BTreeSet::new();
+    for channel in channels {
+        let name = channel.name.as_str();
+        if channel.id == [0; 16]
+            || channels.iter().filter(|c| c.id == channel.id).count() != 1
+            || name.len() > MAX_GROUP_CHANNEL_NAME_BYTES
+            || name.chars().count() > MAX_GROUP_CHANNEL_NAME_CHARS
+            || !name.starts_with(char::is_alphanumeric)
+            || !name
+                .chars()
+                .all(|c| c.is_alphanumeric() || matches!(c, '_' | '-'))
+            || name
+                .chars()
+                .any(|c| is_unsafe_char(c) || c.is_whitespace() || c == '#')
+        {
+            return Err(Error::Malformed);
+        }
+        let folded = name.to_lowercase();
+        if matches!(folded.as_str(), "general" | "all" | "here") || !names.insert(folded) {
+            return Err(Error::Malformed);
+        }
+    }
+    Ok(())
+}
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GroupLabel {
@@ -1416,7 +1486,11 @@ impl Inner {
 
     fn check_limits(&self) -> Result<(), Error> {
         // ADR-042, amendment 5: moderation actions are group traffic only.
-        if matches!(self.body, Body::ModDelete { .. } | Body::ModMute { .. }) {
+        // ADR-074: a channel tag has meaning only before group content.
+        if matches!(
+            self.body,
+            Body::ModDelete { .. } | Body::ModMute { .. } | Body::ChannelOf { .. }
+        ) {
             return Err(Error::Malformed);
         }
         check_body(&self.body)
@@ -1545,6 +1619,56 @@ fn direct_only(body: &Body) -> bool {
     )
 }
 
+/// ADR-074: a wire name is rejected before its bytes are copied into a new
+/// allocation. Postcard already keeps the whole padded frame in memory; this
+/// bound stops a bad length from adding a second, unbounded one.
+fn channel_name_bounded<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+    struct Visitor;
+    impl<'de> serde::de::Visitor<'de> for Visitor {
+        type Value = String;
+
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("a bounded channel name")
+        }
+
+        fn visit_str<E: serde::de::Error>(self, v: &str) -> Result<Self::Value, E> {
+            if v.len() > MAX_GROUP_CHANNEL_NAME_BYTES {
+                return Err(E::custom("channel name too long"));
+            }
+            Ok(v.to_owned())
+        }
+    }
+    d.deserialize_str(Visitor)
+}
+
+/// ADR-074: the wire count is never trusted as an allocation size; entries
+/// are counted as they decode and the first one past the limit fails the body.
+fn channels_bounded<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<Channel>, D::Error> {
+    struct Visitor;
+    impl<'de> serde::de::Visitor<'de> for Visitor {
+        type Value = Vec<Channel>;
+
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("a bounded channel list")
+        }
+
+        fn visit_seq<A: serde::de::SeqAccess<'de>>(
+            self,
+            mut seq: A,
+        ) -> Result<Self::Value, A::Error> {
+            let mut channels = Vec::new();
+            while let Some(channel) = seq.next_element::<Channel>()? {
+                if channels.len() >= MAX_GROUP_CHANNEL_ENTRIES {
+                    return Err(serde::de::Error::custom("too many channels"));
+                }
+                channels.push(channel);
+            }
+            Ok(channels)
+        }
+    }
+    d.deserialize_seq(Visitor)
+}
+
 thread_local! {
     /// Set while the inner body of a `Note` or `Copy` decodes.
     static NESTED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
@@ -1661,6 +1785,8 @@ fn check_body(body: &Body) -> Result<(), Error> {
                         | Body::GroupProfile { .. }
                         | Body::GroupPack { .. }
                         | Body::GroupLabels { .. }
+                        | Body::GroupChannels { .. }
+                        | Body::ChannelOf { .. }
                 )
                 || direct_only(body) =>
         {
@@ -1696,6 +1822,8 @@ fn check_body(body: &Body) -> Result<(), Error> {
             Ok(())
         }
         Body::GroupLabels { seq, labels, .. } => check_group_labels(*seq, labels),
+        Body::GroupChannels { seq, channels, .. } => check_group_channels(*seq, channels),
+        Body::ChannelOf { channel, .. } if *channel == [0; 16] => Err(Error::Malformed),
         Body::GroupPack { pack, .. } => match pack {
             Some(p) if p.is_empty() => Err(Error::Malformed),
             Some(p) if p.len() > MAX_GROUP_PACK_BYTES => Err(Error::TooLarge),
@@ -2093,6 +2221,10 @@ mod tests {
         .unwrap();
         assert_eq!(raw[head.len()], 55);
         let raw = postcard::to_allocvec(&with(labels_body(1, vec![]))).unwrap();
+        assert_eq!(u32::from(raw[head.len()]), 56);
+        let raw = postcard::to_allocvec(&with(channels_body(1, vec![]))).unwrap();
+        assert_eq!(u32::from(raw[head.len()]), 57);
+        let raw = postcard::to_allocvec(&with(channel_of_body(ChannelTarget::Message(1)))).unwrap();
         assert_eq!(u32::from(raw[head.len()]), KNOWN_KINDS - 1);
     }
 
@@ -2647,6 +2779,230 @@ mod tests {
         let n = raw.len();
         raw[n - 2] = 128;
         assert_eq!(Inner::from_padded(&pad(raw)), Err(Error::Malformed));
+    }
+
+    fn channel(id: u8, name: &str) -> Channel {
+        Channel {
+            id: [id; 16],
+            name: name.into(),
+        }
+    }
+
+    fn channels_body(seq: u64, channels: Vec<Channel>) -> Body {
+        Body::GroupChannels {
+            group: [2; 16],
+            device: [1; 32],
+            seq,
+            channels,
+        }
+    }
+
+    fn channel_of_body(target: ChannelTarget) -> Body {
+        Body::ChannelOf {
+            channel: [9; 16],
+            target,
+        }
+    }
+
+    fn group_with(body: Body) -> GroupInner {
+        GroupInner {
+            sender: [1; 32],
+            group: [2; 16],
+            body,
+        }
+    }
+
+    #[test]
+    fn group_channels_roundtrip_both_directions_and_direct_copy() {
+        let channels = (1..=15).map(|i| channel(i, &format!("dev{i}"))).collect();
+        for body in [channels_body(u64::MAX, channels), channels_body(1, vec![])] {
+            let inner = with(body.clone());
+            assert_eq!(
+                Inner::from_padded(&inner.to_padded().unwrap()),
+                Ok(inner.clone())
+            );
+            let group = group_with(body);
+            assert_eq!(
+                GroupInner::from_padded(&group.to_padded().unwrap()),
+                Ok(group)
+            );
+        }
+        for target in [
+            ChannelTarget::Message(u64::MAX),
+            ChannelTarget::Poll(0),
+            ChannelTarget::Event(42),
+            ChannelTarget::File(u32::MAX),
+        ] {
+            let body = channel_of_body(target);
+            let group = group_with(body.clone());
+            assert_eq!(
+                GroupInner::from_padded(&group.to_padded().unwrap()),
+                Ok(group)
+            );
+            let direct = with(body);
+            assert_eq!(direct.to_padded(), Err(Error::Malformed));
+        }
+    }
+
+    #[test]
+    fn group_channel_limits_match_the_register_format() {
+        let entries = |n: usize| {
+            (0..n)
+                .map(|i| channel((i + 1) as u8, &format!("c{i}")))
+                .collect::<Vec<_>>()
+        };
+        // The wire vector omits the implicit general channel: 14 and 15
+        // entries make 15 and 16 working channels; 16 entries would make 17.
+        assert!(check_group_channels(1, &entries(14)).is_ok());
+        assert!(check_group_channels(1, &entries(15)).is_ok());
+        assert!(check_group_channels(1, &entries(16)).is_err());
+
+        let valid = |name: &str| check_group_channels(1, &[channel(1, name)]).is_ok();
+        assert!(!valid(""));
+        assert!(valid("a"));
+        assert!(valid(&"a".repeat(24)));
+        assert!(!valid(&"a".repeat(25)));
+        let bytes64 = format!("{}éé", "界".repeat(20));
+        assert_eq!(bytes64.len(), 64);
+        assert!(valid(&bytes64));
+        let bytes65 = format!("{bytes64}a");
+        assert_eq!(bytes65.len(), 65);
+        assert!(!valid(&bytes65));
+
+        let full: Vec<_> = (0..15)
+            .map(|i| {
+                let id = (i + 1) as u8;
+                let name = format!("{}é{:02}", "界".repeat(20), i);
+                assert_eq!(name.len(), 64);
+                channel(id, &name)
+            })
+            .collect();
+        let inner = with(channels_body(u64::MAX, full.clone()));
+        assert_eq!(inner.to_padded().unwrap().len(), 4096);
+        let group = group_with(channels_body(u64::MAX, full));
+        assert_eq!(group.to_padded().unwrap().len(), 4096);
+        assert_eq!(
+            with(channels_body(1, vec![])).to_padded().unwrap().len(),
+            512
+        );
+        let tag = group_with(channel_of_body(ChannelTarget::File(u32::MAX)));
+        assert_eq!(tag.to_padded().unwrap().len(), 512);
+    }
+
+    #[test]
+    fn malformed_group_channels_are_rejected() {
+        let bad = |body: Body| {
+            let inner = with(body.clone());
+            assert!(inner.to_padded().is_err());
+            assert_eq!(
+                Inner::from_padded(&pad(postcard::to_allocvec(&inner).unwrap())),
+                Err(Error::Malformed)
+            );
+            let group = group_with(body);
+            assert!(group.to_padded().is_err());
+            assert_eq!(
+                GroupInner::from_padded(&pad(postcard::to_allocvec(&group).unwrap())),
+                Err(Error::Malformed)
+            );
+        };
+        bad(channels_body(0, vec![]));
+        bad(channels_body(1, vec![channel(0, "dev")]));
+        bad(channels_body(1, vec![channel(1, "dev"), channel(1, "ops")]));
+        for name in [
+            "general",
+            "GENERAL",
+            "all",
+            "Here",
+            "_x",
+            "-x",
+            "a b",
+            "a#",
+            "b!",
+            "x\n",
+            "\u{202E}x",
+            &"a".repeat(25),
+            &format!("{}ééx", "界".repeat(20)),
+        ] {
+            bad(channels_body(1, vec![channel(1, name)]));
+        }
+        bad(channels_body(1, vec![channel(1, "Dev"), channel(2, "dev")]));
+        bad(channels_body(
+            1,
+            (0..16)
+                .map(|i| channel((i + 1) as u8, &format!("c{i}")))
+                .collect(),
+        ));
+
+        let zero_tag = group_with(Body::ChannelOf {
+            channel: [0; 16],
+            target: ChannelTarget::Message(1),
+        });
+        assert!(zero_tag.to_padded().is_err());
+        assert_eq!(
+            GroupInner::from_padded(&pad(postcard::to_allocvec(&zero_tag).unwrap())),
+            Err(Error::Malformed)
+        );
+    }
+
+    #[test]
+    fn channel_bodies_are_refused_in_copies_notes_and_direct_tags() {
+        for body in [
+            channels_body(1, vec![channel(1, "dev")]),
+            channel_of_body(ChannelTarget::Message(1)),
+        ] {
+            let copy = with(Body::Copy {
+                contact: [2; 32],
+                body: Box::new(body.clone()),
+            });
+            assert_eq!(
+                Inner::from_padded(&pad(postcard::to_allocvec(&copy).unwrap())),
+                Err(Error::Malformed)
+            );
+            let note = with(Body::Note {
+                body: Box::new(body),
+            });
+            assert_eq!(
+                Inner::from_padded(&pad(postcard::to_allocvec(&note).unwrap())),
+                Err(Error::Malformed)
+            );
+        }
+        let direct = with(channel_of_body(ChannelTarget::Poll(1)));
+        assert_eq!(direct.to_padded(), Err(Error::Malformed));
+        assert_eq!(
+            Inner::from_padded(&pad(postcard::to_allocvec(&direct).unwrap())),
+            Err(Error::Malformed)
+        );
+    }
+
+    #[test]
+    fn malformed_channel_bytes_are_rejected_by_the_wire_decoder() {
+        let good = with(channels_body(1, vec![channel(1, "dev")]));
+        let raw = postcard::to_allocvec(&good).unwrap();
+        let mut trailed = raw.clone();
+        trailed.push(0);
+        assert_eq!(Inner::from_padded(&pad(trailed)), Err(Error::Malformed));
+        assert_eq!(
+            Inner::from_padded(&pad(raw[..raw.len() - 1].to_vec())),
+            Err(Error::Malformed)
+        );
+
+        // A non-canonical overlong varint in the register's `seq`.
+        let mut noncanonical = raw.clone();
+        let at = 32 + 32 + 1 + 1 + 16;
+        assert_eq!(noncanonical[at], 1);
+        noncanonical[at] = 0x81;
+        noncanonical.insert(at + 1, 0);
+        assert_eq!(
+            Inner::from_padded(&pad(noncanonical)),
+            Err(Error::Malformed)
+        );
+
+        // A planted vector length is never trusted.
+        let mut false_len = raw;
+        let at = 32 + 32 + 1 + 1 + 16 + 1 + 32;
+        assert_eq!(false_len[at], 1);
+        false_len[at] = 16;
+        assert_eq!(Inner::from_padded(&pad(false_len)), Err(Error::Malformed));
     }
 
     fn group_pack(seq: u64, pack: Option<Vec<u8>>) -> Body {
