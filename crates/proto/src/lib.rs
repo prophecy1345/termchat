@@ -861,7 +861,6 @@ pub const MAX_GROUP_LABEL_NAME_BYTES: usize = 64;
 pub const MAX_GROUP_LABEL_LINKS: usize = 64;
 
 /// ADR-074: the level from which a member takes a group's channel register.
-/// This implementation accepts the register before it advertises the level.
 pub const GROUP_CHANNELS_LEVEL: u16 = 18;
 /// The implicit `#general` channel's reserved id.
 pub const GENERAL_CHANNEL: [u8; 16] = [0; 16];
@@ -967,8 +966,8 @@ pub fn check_group_labels(seq: u64, labels: &[GroupLabel]) -> Result<(), Error> 
 /// 11 = pinned messages (ADR-064), 12 = group moderators (ADR-042,
 /// amendment 5), 13 = group events (ADR-066), 14 = group profiles (ADR-067),
 /// 15 = own status (ADR-068), 16 = a group's emoji pack (ADR-069),
-/// 17 = group mention labels (ADR-072).
-pub const UNDERSTANDS: u16 = GROUP_LABELS_LEVEL;
+/// 17 = group mention labels (ADR-072), 18 = group channels (ADR-074).
+pub const UNDERSTANDS: u16 = GROUP_CHANNELS_LEVEL;
 
 /// The level from which a contact and our own devices take a status (ADR-068).
 pub const STATUS_LEVEL: u16 = 15;

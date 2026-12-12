@@ -139,6 +139,11 @@ that shows when someone was active, for as long as Prometheus keeps it.
   The main admin assigns mention labels visible within the group (ADR-072),
   and changes travel as ordinary encrypted group messages whose timing,
   padded size and queue fan-out are all the relay sees.
+  Channels (ADR-074) sort a group's messages but do not limit who reads
+  them: every member reads every channel. The channel id travels inside
+  the encryption, but a message to a channel other than `#general` is
+  sent as two group messages, a short tag and then the content, so the
+  relay sees one extra write and can tell such messages apart by count.
   A nickname and icon a member chooses inside a group (ADR-067) are visible
   to every member of that group; roles come only from the signed admin and
   moderator lists, never from display names. The main admin can attach one
