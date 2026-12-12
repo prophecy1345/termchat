@@ -60,6 +60,14 @@ termchat.app is a free, non-commercial, open-source project created and maintain
 personal hobby. It has no advertising, subscriptions, paid features or commercial
 monetization. Anyone can run their own relay server.
 
+## As minimal as you want it
+
+Anything beyond plain messaging is something you turn on, not something you
+learn to ignore. What you do not use is not on your screen: no empty tabs, no
+idle buttons, no "try this" banners, and an update never adds something you
+did not ask for. Two people on the same version can see a handful of contacts
+or a daily workspace. More in the [manifesto](https://termchat.app/manifesto/).
+
 ## Everything is a contact
 
 termchat.app has one kind of thing that talks to you: a contact. Someone you
