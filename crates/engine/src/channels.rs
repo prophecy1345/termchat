@@ -21,6 +21,58 @@ impl GroupChannelsWrite {
     }
 }
 
+impl GroupFeed {
+    /// ADR-074: whether row `m` of `group` belongs to this feed.
+    pub fn shows(self, group: &data::Group, m: &data::Msg) -> bool {
+        match self {
+            GroupFeed::Channel(channel) => m.channel == channel,
+            GroupFeed::Former => {
+                m.channel != proto::GENERAL_CHANNEL && !group.channel_known(&m.channel)
+            }
+        }
+    }
+
+    /// The channel new content goes to; `None` in the read-only former view.
+    pub fn channel(self) -> Option<[u8; 16]> {
+        match self {
+            GroupFeed::Channel(channel) => Some(channel),
+            GroupFeed::Former => None,
+        }
+    }
+}
+
+impl Engine {
+    /// ADR-074, section 8: a group shows its channels once a second channel
+    /// or a former one exists; until then it looks as before.
+    /// The channel picker's rows: active channels in order, then one row for
+    /// every former channel together, with their unread summed.
+    pub fn channel_rows(&self, g: usize) -> Vec<(GroupFeed, ChannelInfo)> {
+        let mut rows: Vec<_> = self
+            .group_channel_infos(g)
+            .unwrap_or_default()
+            .into_iter()
+            .map(|c| (GroupFeed::Channel(c.id), c))
+            .collect();
+        let former = self.former_channel_infos(g).unwrap_or_default();
+        if let Some(first) = former.first() {
+            rows.push((
+                GroupFeed::Former,
+                ChannelInfo {
+                    name: format!("former channels ({})", former.len()),
+                    unread: former.iter().map(|c| c.unread).sum(),
+                    ..first.clone()
+                },
+            ));
+        }
+        rows
+    }
+
+    pub fn channels_offered(&self, g: usize) -> bool {
+        self.group_channel_infos(g).is_some_and(|c| c.len() > 1)
+            || self.former_channel_infos(g).is_some_and(|c| !c.is_empty())
+    }
+}
+
 impl data::Group {
     pub(super) fn erase_channels(&mut self) {
         self.rollback_channels();
@@ -156,6 +208,37 @@ impl data::Group {
             .iter()
             .find(|d| d.channel == *channel)
             .map_or("", |d| d.text.as_str())
+    }
+
+    /// The channel's draft to edit in place; `#general` keeps the group draft.
+    pub fn channel_draft_slot(&mut self, channel: [u8; 16]) -> &mut String {
+        if channel == proto::GENERAL_CHANNEL {
+            return &mut self.draft;
+        }
+        let at = match self
+            .channel_drafts
+            .iter()
+            .position(|d| d.channel == channel)
+        {
+            Some(at) => at,
+            None => {
+                self.channel_drafts.push(data::ChannelDraft {
+                    channel,
+                    text: String::new(),
+                });
+                self.channel_drafts.len() - 1
+            }
+        };
+        &mut self.channel_drafts[at].text
+    }
+
+    /// The feed a row of this group lives in.
+    pub fn feed_of(&self, m: &data::Msg) -> GroupFeed {
+        if self.channel_known(&m.channel) {
+            GroupFeed::Channel(m.channel)
+        } else {
+            GroupFeed::Former
+        }
     }
 
     pub fn set_channel_draft(&mut self, channel: [u8; 16], text: String) {
