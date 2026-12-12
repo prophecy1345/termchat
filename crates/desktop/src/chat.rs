@@ -5,9 +5,9 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use eframe::egui::{self, Align, Align2, Color32, Layout, RichText, Stroke};
-use termchat_core::proto::{REACTIONS, Ref};
+use termchat_core::proto::{GENERAL_CHANNEL, REACTIONS, Ref};
 use termchat_engine::data::{self, Contact, Group, Msg, MsgKey, Status, reaction_buckets};
-use termchat_engine::engine::{Hit, HitChat, ThreadIndex, hit_row, search_rows};
+use termchat_engine::engine::{GroupFeed, Hit, HitChat, ThreadIndex, hit_row, search_rows};
 use termchat_engine::engine::{IntroAnswer, NoteFilter, PendingIntro, note_shown};
 use termchat_engine::engine::{
     LATER, OLDER_APP, REACTION_NAMES, TIMERS, age, clean_text, find_reminded, now, span,
@@ -331,7 +331,14 @@ impl Chat {
     /// Takes in relay events and timers. `Some(note)`: everything was erased.
     pub fn step(&mut self, focused: bool, sound: bool, hidden: bool) -> Option<String> {
         self.engine.open = if hidden { None } else { self.open };
-        self.engine.open_group = if hidden { None } else { self.group };
+        match (!hidden).then(|| self.open_group()).flatten() {
+            Some(g) => {
+                let _ = self
+                    .engine
+                    .open_group_feed(g, GroupFeed::Channel(GENERAL_CHANNEL));
+            }
+            None => self.engine.close_group_feed(),
+        }
         let mut moved = false;
         while let Ok(ev) = self.engine.events.try_recv() {
             self.engine.on_relay(ev);
@@ -346,9 +353,6 @@ impl Chat {
         }
         if let Some(i) = self.engine.open.and_then(|k| self.engine.index(&k)) {
             self.engine.data.contacts[i].unread = 0;
-        }
-        if !hidden && let Some(g) = self.open_group() {
-            self.engine.data.groups[g].unread = 0;
         }
         self.toasts.retain(|t| t.until > Instant::now());
         // A note is news, not a state: it goes after a while, as on Android.

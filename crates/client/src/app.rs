@@ -1073,10 +1073,14 @@ impl Main {
     /// Takes in what the engine reported since the last call.
     fn absorb(&mut self) {
         self.refresh_threads();
-        // An open group is read as it comes.
-        self.engine.open_group = self.current_group().map(|g| g.id);
+        // An open group feed is read as it comes (ADR-074).
         if let Some(g) = self.group_index() {
-            self.engine.data.groups[g].unread = 0;
+            let _ = self.engine.open_group_feed(
+                g,
+                engine::GroupFeed::Channel(termchat_core::proto::GENERAL_CHANNEL),
+            );
+        } else {
+            self.engine.close_group_feed();
         }
         // The link is done or gone: the "confirmed, waiting" line has said its piece.
         if self.status.starts_with(LINK_CONFIRMED) && self.engine.pending_link().is_none() {
@@ -1738,7 +1742,12 @@ impl Main {
         self.close_thread();
         self.compose = Compose::New;
         match i.checked_sub(n) {
-            Some(g) => self.engine.data.groups[g].unread = 0,
+            Some(g) => {
+                let _ = self.engine.open_group_feed(
+                    g,
+                    engine::GroupFeed::Channel(termchat_core::proto::GENERAL_CHANNEL),
+                );
+            }
             None => self.engine.data.contacts[i].unread = 0,
         }
         if moved {
