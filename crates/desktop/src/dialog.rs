@@ -4,7 +4,7 @@
 use eframe::egui::{self, RichText};
 use termchat_core::{fingerprint, safety_number};
 use termchat_engine::engine::{
-    AiFilePreview, Hit, clean_text, find_reminded, later_label, later_text, news,
+    AiFilePreview, GroupFeed, Hit, clean_text, find_reminded, later_label, later_text, news,
 };
 use termchat_engine::icons::Icon;
 use termchat_engine::settings::{LOCK_CHOICES, Settings};
@@ -173,6 +173,14 @@ pub enum Dialog {
     },
     /// The open group's members.
     Members,
+    /// ADR-074: the open group's channels; `name` is a new channel's name,
+    /// `editing` a channel being renamed.
+    Channels {
+        name: String,
+        editing: Option<([u8; 16], String)>,
+    },
+    /// ADR-074: remove this channel for everyone?
+    DeleteChannel([u8; 16]),
     /// ADR-067: our own nickname and icon in the open group.
     GroupProfile {
         nickname: String,
@@ -296,6 +304,13 @@ impl Dialog {
         }
     }
 
+    pub fn channels() -> Self {
+        Self::Channels {
+            name: String::new(),
+            editing: None,
+        }
+    }
+
     pub fn backup() -> Self {
         Self::Backup {
             path: String::new(),
@@ -403,7 +418,11 @@ impl Chat {
                         .filter(|opt| !opt.is_empty())
                         .map(str::to_owned)
                         .collect();
-                    match self.engine.poll(g, question, options, *multi) {
+                    let channel = self.write_channel(g);
+                    match self
+                        .engine
+                        .poll_in_channel(g, channel, question, options, *multi)
+                    {
                         Ok(_) => return false,
                         Err(e) => *error = e,
                     }
@@ -475,8 +494,9 @@ impl Chat {
                             }
                             None => self
                                 .engine
-                                .event(
+                                .event_in_channel(
                                     g,
+                                    self.write_channel(g),
                                     title,
                                     at,
                                     duration,
@@ -2251,6 +2271,119 @@ impl Chat {
                 }
                 stay
             }
+            Dialog::Channels { name, editing } => {
+                let Some(g) = self.open_group() else {
+                    return false;
+                };
+                ui.set_width(460.0);
+                ui.heading("Channels");
+                let admin = self.engine.can_edit_channels(g);
+                let rows = self.engine.channel_rows(g);
+                let customs = rows.iter().filter(|(_, c)| !c.former).count() - 1;
+                let mut open_feed = None;
+                let mut result: Option<Result<(), String>> = None;
+                let mut next = None;
+                for (n, (feed, c)) in rows.iter().enumerate() {
+                    ui.horizontal(|ui| {
+                        let mut label = match feed {
+                            GroupFeed::Former => c.name.clone(),
+                            _ => format!("#{}", termchat_engine::clean(&c.name)),
+                        };
+                        if c.unread > 0 {
+                            label.push_str(&format!("  {}", c.unread));
+                        }
+                        let text = RichText::new(label);
+                        let text = if *feed == self.feed {
+                            text.strong()
+                        } else {
+                            text
+                        };
+                        if ui.selectable_label(*feed == self.feed, text).clicked() {
+                            open_feed = Some(*feed);
+                        }
+                        let GroupFeed::Channel(id) = *feed else {
+                            return;
+                        };
+                        let mute = termchat_engine::engine::mute_label(c.mute_until);
+                        if ui.button(format!("Mute: {mute}")).clicked() {
+                            result = Some(self.engine.cycle_channel_mute(g, id).map(|_| ()));
+                        }
+                        if !admin || n == 0 {
+                            return;
+                        }
+                        if ui.button("Rename").clicked() {
+                            *editing = Some((id, c.name.clone()));
+                        }
+                        if n > 1 && ui.button("Up").clicked() {
+                            result = Some(self.engine.move_group_channel(g, id, n - 2));
+                        }
+                        if n < customs && ui.button("Down").clicked() {
+                            result = Some(self.engine.move_group_channel(g, id, n));
+                        }
+                        if ui.button(RichText::new("Delete").color(p.danger)).clicked() {
+                            next = Some(Dialog::DeleteChannel(id));
+                        }
+                    });
+                }
+                if let Some((id, new)) = editing {
+                    ui.add_space(8.0);
+                    ui.horizontal(|ui| {
+                        ui.label("New name");
+                        ui.text_edit_singleline(new);
+                        if ui.button("Save").clicked() {
+                            result = Some(self.engine.rename_group_channel(g, *id, new.trim()));
+                        }
+                    });
+                }
+                if admin {
+                    ui.add_space(8.0);
+                    ui.horizontal(|ui| {
+                        ui.add(
+                            egui::TextEdit::singleline(name)
+                                .hint_text("new channel, e.g. dev")
+                                .desired_width(220.0),
+                        );
+                        if ui.button("Create channel").clicked() {
+                            result =
+                                Some(self.engine.create_group_channel(g, name.trim()).map(|_| ()));
+                        }
+                    });
+                }
+                match result {
+                    Some(Ok(())) => {
+                        name.clear();
+                        *editing = None;
+                    }
+                    Some(Err(e)) => self.status = e,
+                    None => {}
+                }
+                if let Some(feed) = open_feed {
+                    self.switch_feed(feed);
+                    return false;
+                }
+                if let Some(d) = next {
+                    self.dialog = Some(d);
+                    return false;
+                }
+                ui.add_space(6.0);
+                !ui.button("Close").clicked()
+            }
+            Dialog::DeleteChannel(id) => {
+                let Some(g) = self.open_group() else {
+                    return false;
+                };
+                ui.set_width(460.0);
+                ui.heading("Delete the channel");
+                ui.label("It goes for everyone. Its messages stay readable under Former channels on each device.");
+                let (go, stay) = buttons(ui, p, "Delete");
+                if go {
+                    if let Err(e) = self.engine.remove_group_channel(g, *id) {
+                        self.status = e;
+                    }
+                    return false;
+                }
+                stay
+            }
             Dialog::LeaveGroup => {
                 let Some(g) = self.open_group() else {
                     return false;
@@ -2855,7 +2988,11 @@ impl Chat {
                     let sent =
                         data::read_document(&data::expand(path)).and_then(|(name, bytes)| {
                             match (group, open) {
-                                (Some(g), _) => self.engine.send_group_file(g, &name, bytes),
+                                (Some(g), _) => {
+                                    let channel = self.write_channel(g);
+                                    self.engine
+                                        .send_group_file_in_channel(g, channel, &name, bytes)
+                                }
                                 (None, Some(i)) if self.engine.data.contacts[i].ai => {
                                     match self.engine.prepare_ai_file(i, &name, bytes) {
                                         Ok(preview) => {

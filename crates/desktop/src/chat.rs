@@ -30,6 +30,7 @@ pub(crate) enum Open {
 }
 
 const TOAST_FOR: Duration = Duration::from_secs(5);
+const FORMER_READ_ONLY: &str = "former channels are read-only; pick a channel to write";
 const MAX_TOASTS: usize = 4;
 
 /// Shown from an incognito invite asked for until it opens (ADR-014).
@@ -181,6 +182,8 @@ pub struct Chat {
     pub(crate) open: Option<Key>,
     /// The open group, when no chat is open (ADR-027).
     pub(crate) group: Option<[u8; 16]>,
+    /// ADR-074: the open group's channel, `#general` unless one was chosen.
+    pub(crate) feed: GroupFeed,
     pub(crate) input: String,
     toasts: Vec<Toast>,
     last_sound: Option<Instant>,
@@ -305,6 +308,7 @@ impl Chat {
             compose: Compose::New,
             thread: None,
             pin_jump: None,
+            feed: GroupFeed::default(),
             jump_highlight: None,
             threads: None,
             threads_dirty: true,
@@ -333,9 +337,11 @@ impl Chat {
         self.engine.open = if hidden { None } else { self.open };
         match (!hidden).then(|| self.open_group()).flatten() {
             Some(g) => {
-                let _ = self
-                    .engine
-                    .open_group_feed(g, GroupFeed::Channel(GENERAL_CHANNEL));
+                if self.engine.open_group_feed(g, self.feed).is_err() {
+                    // The open channel was removed (ADR-074, section 7).
+                    self.switch_feed(GroupFeed::default());
+                    self.status = "the channel is no longer available".into();
+                }
             }
             None => self.engine.close_group_feed(),
         }
@@ -573,9 +579,32 @@ impl Chat {
 
     pub(crate) fn select_group(&mut self, g: usize) {
         self.stash_draft();
-        self.group = self.engine.data.groups.get(g).map(|g| g.id);
+        let id = self.engine.data.groups.get(g).map(|g| g.id);
+        if id != self.group {
+            self.feed = GroupFeed::default();
+        }
+        self.group = id;
         self.open = None;
         self.switched();
+    }
+
+    /// ADR-074: where new content for group `g` goes: the open channel, or
+    /// `#general` when the group is not open or the former view is.
+    pub(crate) fn write_channel(&self, g: usize) -> [u8; 16] {
+        match self.open_group() == Some(g) {
+            true => self.feed.channel().unwrap_or_default(),
+            false => GENERAL_CHANNEL,
+        }
+    }
+
+    /// ADR-074: opens another feed of the open group; the typed text stays
+    /// with its channel, a thread or an answer in progress ends.
+    pub(crate) fn switch_feed(&mut self, feed: GroupFeed) {
+        let Some(g) = self.open_group() else { return };
+        self.stash_draft();
+        self.feed = feed;
+        self.switched();
+        let _ = self.engine.open_group_feed(g, feed);
     }
 
     /// A line that stands for something still going on, ended by its own event.
@@ -601,7 +630,9 @@ impl Chat {
     /// The unsent text of the open chat or group, where its draft is kept.
     fn draft_slot(&mut self) -> Option<&mut String> {
         if let Some(g) = self.open_group() {
-            return Some(&mut self.engine.data.groups[g].draft);
+            // ADR-074: one draft per channel; the former view takes none.
+            let channel = self.feed.channel()?;
+            return Some(self.engine.data.groups[g].channel_draft_slot(channel));
         }
         let i = self.open.and_then(|k| self.engine.index(&k))?;
         Some(&mut self.engine.data.contacts[i].draft)
@@ -1078,6 +1109,7 @@ impl Chat {
                             threads: self.threads.as_ref(),
                             rows: None,
                             can_pin,
+                            feed: matches!(at, Open::Group(_)).then_some(self.feed),
                             pinned,
                             jump,
                             jump_highlight: self.jump_highlight.map(|(key, _)| key),
@@ -1178,14 +1210,44 @@ impl Chat {
                         if self.engine.group_connecting(g) {
                             ui.label(caps("CONNECTING…", p.warn));
                         }
+                        // ADR-074: with one channel the header stays as it was.
+                        if self.engine.channels_offered(g) {
+                            let infos = self.engine.group_channel_infos(g).unwrap_or_default();
+                            let here = match self.feed {
+                                GroupFeed::Channel(id) => infos
+                                    .iter()
+                                    .find(|c| c.id == id)
+                                    .map(|c| format!("#{}", termchat_engine::clean(&c.name))),
+                                GroupFeed::Former => Some("Former channels".into()),
+                            }
+                            .unwrap_or_default();
+                            let others: usize = infos
+                                .iter()
+                                .filter(|c| GroupFeed::Channel(c.id) != self.feed)
+                                .map(|c| c.unread)
+                                .sum();
+                            let text = match others {
+                                0 => here,
+                                n => format!("{here}  ·  {n} unread elsewhere"),
+                            };
+                            if ui
+                                .link(RichText::new(text).color(p.accent))
+                                .on_hover_text("Channels")
+                                .clicked()
+                            {
+                                next = Some(Dialog::channels());
+                            }
+                        }
                     });
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         let more = sprites::button(ui, p, Icon::Menu, "Group menu");
                         let profile = self.engine.group_profile(g);
                         let pack_item =
                             self.engine.group_pack_menu(g) || self.engine.group_pack(g).is_some();
+                        let channels =
+                            self.engine.channels_offered(g) || self.engine.can_edit_channels(g);
                         egui::Popup::menu(&more).show(|ui| {
-                            match group_menu(ui, p, group, admin, &profile, pack_item) {
+                            match group_menu(ui, p, group, admin, &profile, pack_item, channels) {
                                 Some(Menu::Open(d)) => next = Some(d),
                                 Some(Menu::Search) => search = true,
                                 Some(Menu::SearchAll) => search_all = true,
@@ -1389,6 +1451,7 @@ impl Chat {
                     threads: self.threads.as_ref(),
                     rows: Some(&rows),
                     can_pin: self.engine.can_pin_group(g),
+                    feed: None,
                     pinned: self.engine.group_pin_view(g),
                     jump: self.pin_jump,
                     jump_highlight: self.jump_highlight.map(|(key, _)| key),
@@ -1801,6 +1864,16 @@ impl Chat {
 
     /// Scrolls to `key` once and marks it briefly, as every message jump does.
     pub(crate) fn jump_to_message(&mut self, key: MsgKey, menu: bool) {
+        // ADR-074: the target may live in another channel of the group.
+        if let Some(g) = self.open_group() {
+            let group = &self.engine.data.groups[g];
+            let feed = key
+                .row(&group.messages)
+                .map(|n| group.feed_of(&group.messages[n]));
+            if let Some(feed) = feed.filter(|f| *f != self.feed) {
+                self.switch_feed(feed);
+            }
+        }
         self.pin_jump = Some((key, menu));
         self.jump_highlight = Some((key, Instant::now()));
     }
@@ -2482,7 +2555,12 @@ impl Chat {
         {
             let done = match at {
                 Open::Chat(i) => self.engine.send_later(i, &self.input, at_time),
-                Open::Group(g) => self.engine.send_group_later(g, &self.input, at_time),
+                Open::Group(g) => self.engine.send_group_later_in_channel(
+                    g,
+                    self.feed.channel().unwrap_or_default(),
+                    &self.input,
+                    at_time,
+                ),
             };
             match done {
                 Ok(()) => {
@@ -2503,7 +2581,10 @@ impl Chat {
         let gone = "the message you answer is gone; Esc to write without it";
         let sent = match (self.compose, at) {
             (Compose::New, Open::Chat(i)) => self.engine.send(i, &text),
-            (Compose::New, Open::Group(g)) => self.engine.send_group(g, &text),
+            (Compose::New, Open::Group(g)) => match self.feed.channel() {
+                Some(channel) => self.engine.send_group_in_channel(g, channel, &text),
+                None => Err(FORMER_READ_ONLY.into()),
+            },
             (Compose::Reply(r), _) => match (self.locate(at, r), at) {
                 (Some(n), Open::Chat(i)) => self.engine.reply(i, n, &text),
                 (Some(n), Open::Group(g)) => self.engine.reply_group(g, n, &text),
@@ -2743,6 +2824,7 @@ fn group_menu(
     admin: bool,
     profile: &(Option<String>, Option<u8>),
     pack_item: bool,
+    channels: bool,
 ) -> Option<Menu> {
     ui.set_min_width(180.0);
     let mut next = None;
@@ -2777,6 +2859,14 @@ fn group_menu(
     pick(ui, RichText::new("Export"), Menu::Open(Dialog::Export));
     menu_heading(ui, p, "GROUP", false);
     pick(ui, RichText::new("Members"), Menu::Open(Dialog::Members));
+    // ADR-074, rule 18: once a group has channels, or for the main admin.
+    if channels {
+        pick(
+            ui,
+            RichText::new("Channels"),
+            Menu::Open(Dialog::channels()),
+        );
+    }
     if !group.left {
         pick(
             ui,
@@ -2855,6 +2945,8 @@ struct View<'a> {
     rows: Option<&'a [usize]>,
     /// ADR-064: the menu offers Pin, and Unpin on the pinned message.
     can_pin: bool,
+    /// ADR-074: the group feed on screen; `None` outside groups.
+    feed: Option<GroupFeed>,
     pinned: Option<MsgKey>,
     /// ADR-064: scroll to the row with this key once, or open its menu.
     jump: Option<(MsgKey, bool)>,
@@ -2897,6 +2989,13 @@ fn messages(ui: &mut egui::Ui, p: &Pal, v: View) -> Option<Act> {
         };
         // The Notes filter first: a hit it hides is no hit (L.2).
         if v.filter.is_some_and(|f| !note_shown(m, f)) {
+            continue;
+        }
+        // ADR-074: a group shows the open channel only, its search too.
+        if !in_panel
+            && let (Some(feed), Some(g)) = (v.feed, v.group)
+            && !feed.shows(g, m)
+        {
             continue;
         }
         // W2: a group's thread answers live in the thread; a search finds them all.
@@ -3646,6 +3745,43 @@ mod tests {
             Color32::from_rgb(0xc3, 0xe6, 0x6e)
         );
         assert_eq!(Pal::named("nope").bg, Pal::named(themes::THEMES[0].0).bg);
+    }
+
+    /// ADR-074: each channel keeps its own draft, new content goes to the
+    /// open channel, and the former view takes no text.
+    #[test]
+    fn a_channel_keeps_its_draft_and_takes_new_content() {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let _rt = rt.enter();
+        let dir =
+            std::env::temp_dir().join(format!("termchat-gui-channels-{}", std::process::id()));
+        let setup = termchat_engine::Setup {
+            relay_url: "ws://127.0.0.1:9/",
+            onion_url: None,
+            tor: false,
+            nickname: "me",
+            password: "correct horse battery staple violin",
+        };
+        let mut engine = Engine::setup(&dir.join("state"), &setup).unwrap();
+        engine.create_group("team").unwrap();
+        let dev = engine.create_group_channel(0, "dev").unwrap();
+        let mut chat = Chat::new(engine);
+        chat.select_group(0);
+        assert_eq!(chat.write_channel(0), GENERAL_CHANNEL);
+        chat.input = "for general".into();
+        chat.switch_feed(GroupFeed::Channel(dev));
+        assert_eq!(chat.input, "");
+        assert_eq!(chat.write_channel(0), dev);
+        chat.input = "for dev".into();
+        chat.switch_feed(GroupFeed::default());
+        assert_eq!(chat.input, "for general");
+        chat.switch_feed(GroupFeed::Channel(dev));
+        assert_eq!(chat.input, "for dev");
+        chat.engine.remove_group_channel(0, dev).unwrap();
+        chat.switch_feed(GroupFeed::Former);
+        assert_eq!(chat.input, "");
+        assert_eq!(chat.write_channel(0), GENERAL_CHANNEL);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
