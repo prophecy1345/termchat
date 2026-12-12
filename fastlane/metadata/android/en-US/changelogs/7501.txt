@@ -1,0 +1,1 @@
+Desktop: channel names line up on the left under their group. No changes on Android.

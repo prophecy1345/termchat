@@ -3,6 +3,12 @@
 Shown inside termchat.app: Ctrl+P, n in the terminal, Settings → What's new in
 the desktop app.
 
+## 0.75.1
+
+- **Channels line up under their group.** In the desktop app, channel names
+  now start on the left under the group name with a small indent, like files
+  in a folder, and the unread count sits at the right edge of the row.
+
 ## 0.75.0
 
 - **Channels in the chat list.** A group with channels now lists them under
