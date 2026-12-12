@@ -47,6 +47,9 @@ mod notes;
 mod packs;
 pub use ai_impl::{AiFilePreview, AiSettings};
 pub use notes::{NOTES_KEY, NoteFilter, note_shown, tags_of};
+#[path = "register.rs"]
+mod register;
+use data::{GroupChannelsWrite as Channels, GroupLabelsWrite as Labels};
 #[path = "receipts.rs"]
 mod receipts;
 #[path = "status.rs"]
@@ -1196,8 +1199,8 @@ impl Engine {
         engine.ensure_notes();
         engine.redraw_status_waits();
         engine.requeue_unheard_packs();
-        engine.requeue_unheard_labels();
-        engine.requeue_unheard_channels();
+        Labels::requeue_unheard(&mut engine);
+        Channels::requeue_unheard(&mut engine);
         // ADR-051 amendment 1, addition: late answers kept before it.
         if engine.data.redact_secrets() | ai_outbox {
             engine.persist();
@@ -3064,19 +3067,13 @@ impl Engine {
             Body::Understands { level } => {
                 let c = &mut self.data.contacts[i];
                 let news = level > c.understands;
-                let labels =
-                    c.understands < proto::GROUP_LABELS_LEVEL && level >= proto::GROUP_LABELS_LEVEL;
-                let channels = c.understands < proto::GROUP_CHANNELS_LEVEL
-                    && level >= proto::GROUP_CHANNELS_LEVEL;
+                let previous = c.understands;
                 // ADR-046 amendment 2: one of our devices reads notes from now.
                 let reads_notes =
                     c.own && c.understands < proto::NOTES_LEVEL && level >= proto::NOTES_LEVEL;
                 c.understands = level;
-                if labels && !got.request {
-                    self.catch_up_labels(i);
-                }
-                if channels && !got.request {
-                    self.catch_up_channels(i);
+                if !got.request {
+                    self.catch_up_registers(i, previous);
                 }
                 if reads_notes && !got.request {
                     self.catch_up_notes(i);
@@ -6785,11 +6782,11 @@ mod tests {
             send_id: [1; 16],
             token: [2; 32],
         });
-        assert!(e.labels_copy_for(g, &other).is_some());
+        assert!(Labels::copy_for(&e, g, &other).is_some());
         e.data.groups[g].labels_sent.push(other);
-        assert!(e.labels_copy_for(g, &other).is_none());
+        assert!(Labels::copy_for(&e, g, &other).is_none());
         e.reshare_after_restart(other);
-        assert!(e.labels_copy_for(g, &other).is_some());
+        assert!(Labels::copy_for(&e, g, &other).is_some());
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -6821,12 +6818,12 @@ mod tests {
         }
         e.group_body(g, main, wrong);
         assert!(e.data.groups[g].labels.is_none());
-        e.take_labels(g, main, labels(2, main, ordinary), false);
-        e.take_labels(g, main, labels(3, main, me), false);
-        e.take_labels(g, main, labels(2, main, ordinary), false);
+        e.take_register(g, main, labels(2, main, ordinary), false);
+        e.take_register(g, main, labels(3, main, me), false);
+        e.take_register(g, main, labels(2, main, ordinary), false);
         assert!(e.data.groups[g].modlog.is_empty());
         assert!(!group_body_alerts(&mut e, g, main, labels(3, main, me)));
-        e.take_labels(g, main, labels(4, main, ordinary), false);
+        e.take_register(g, main, labels(4, main, ordinary), false);
         e.group_body(g, main, labels(3, main, me));
         assert_eq!(e.data.groups[g].modlog.len(), 1);
         assert!(e.data.groups[g].messages.is_empty());
@@ -6890,19 +6887,19 @@ mod tests {
         e.set_member_labels(g, &member, "").unwrap();
         e.data.groups[g].outbox.clear();
         e.data.groups[g].labels_undo = None;
-        e.requeue_unheard_labels();
-        e.requeue_unheard_labels();
+        Labels::requeue_unheard(&mut e);
+        Labels::requeue_unheard(&mut e);
         assert_eq!(e.data.groups[g].outbox.len(), 1);
-        assert!(e.labels_copy_for(g, &member).is_none());
+        assert!(Labels::copy_for(&e, g, &member).is_none());
         e.set_member_labels(g, &me, "ops").unwrap();
-        assert!(e.labels_copy_for(g, &member).is_some());
+        assert!(Labels::copy_for(&e, g, &member).is_some());
         e.data.push_person(contact(4, "ordinary"));
         e.data.contacts[0].understands = 16;
-        assert!(e.labels_copy_for(g, &member).is_none());
+        assert!(Labels::copy_for(&e, g, &member).is_none());
         e.data.contacts[0].understands = 17;
-        assert!(e.labels_copy_for(g, &member).is_some());
+        assert!(Labels::copy_for(&e, g, &member).is_some());
         e.data.groups[g].labels_sent.push(member);
-        assert!(e.labels_copy_for(g, &member).is_none());
+        assert!(Labels::copy_for(&e, g, &member).is_none());
         let _ = std::fs::remove_dir_all(dir);
     }
     #[tokio::test]

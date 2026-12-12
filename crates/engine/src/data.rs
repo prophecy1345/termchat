@@ -2071,8 +2071,7 @@ impl Data {
             g.modlog.clear();
             g.modlog_dropped = 0;
             g.unreadable = 0;
-            g.rollback_labels();
-            g.rollback_channels();
+            g.rollback_registers();
             g.channels_sent.clear();
             let active: Vec<_> = g
                 .channels
@@ -3338,6 +3337,37 @@ mod tests {
                 .collect(),
             expires_in: None,
             signature: [0; 64],
+        }
+    }
+
+    #[test]
+    fn group_registers_round_trip_0_74_0_json() {
+        use serde_json::json;
+
+        let device = [1u8; 32];
+        let member = [2u8; 32];
+        let channel = [3u8; 16];
+        let reset = json!({"seq": 4, "device": device, "channels": [], "broadcast": true});
+        let fields = json!({
+            "labels": {"seq": 3, "device": device, "broadcast": true,
+                       "labels": [{"name": "ops", "members": [member]}]},
+            "labels_heard": {"seq": 2, "device": device, "labels": [], "broadcast": true},
+            "labels_undo": [null],
+            "labels_sent": [member],
+            "channels": {"seq": 5, "device": device, "broadcast": true,
+                         "channels": [{"id": channel, "name": "dev"}]},
+            "channels_heard": reset,
+            "channels_undo": [reset],
+            "channels_sent": [device, member]
+        });
+        let group: Group = serde_json::from_value(fields.clone()).unwrap();
+        assert_eq!(group.labels.as_ref().unwrap().labels[0].members, [member]);
+        assert_eq!(group.channels.as_ref().unwrap().channels[0].id, channel);
+        assert!(matches!(group.labels_undo, Some(None)));
+        assert!(matches!(group.channels_undo, Some(Some(ref w)) if w.seq == 4));
+        let saved = serde_json::to_value(group).unwrap();
+        for (key, value) in fields.as_object().unwrap() {
+            assert_eq!(&saved[key], value, "{key}");
         }
     }
 

@@ -1024,17 +1024,9 @@ impl Engine {
         while n < self.data.contacts[i].device_outbox.len() {
             let (d, body) = self.data.contacts[i].device_outbox[n].clone();
             // Membership may have changed while the device lacked a session.
-            if let Body::GroupLabels { group, .. } = &body
+            if let Body::GroupLabels { group, .. } | Body::GroupChannels { group, .. } = &body
                 && !self.data.groups.iter().enumerate().any(|(g, state)| {
-                    state.id == *group && state.owner(&d) == Some(key) && self.can_edit_labels(g)
-                })
-            {
-                self.data.contacts[i].device_outbox.remove(n);
-                continue;
-            }
-            if let Body::GroupChannels { group, .. } = &body
-                && !self.data.groups.iter().enumerate().any(|(g, state)| {
-                    state.id == *group && state.owner(&d) == Some(key) && self.can_edit_channels(g)
+                    state.id == *group && state.owner(&d) == Some(key) && self.can_edit_register(g)
                 })
             {
                 self.data.contacts[i].device_outbox.remove(n);
@@ -1254,17 +1246,9 @@ impl Engine {
         if let Some(i) = self.index(&key) {
             let c = &mut self.data.contacts[i];
             if !c.own && l.understands > c.understands {
-                let labels = c.understands < proto::GROUP_LABELS_LEVEL
-                    && l.understands >= proto::GROUP_LABELS_LEVEL;
-                let channels = c.understands < proto::GROUP_CHANNELS_LEVEL
-                    && l.understands >= proto::GROUP_CHANNELS_LEVEL;
+                let previous = c.understands;
                 c.understands = l.understands;
-                if labels {
-                    self.catch_up_labels(i);
-                }
-                if channels {
-                    self.catch_up_channels(i);
-                }
+                self.catch_up_registers(i, previous);
                 self.persist();
             }
             return;

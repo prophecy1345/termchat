@@ -942,11 +942,8 @@ impl Engine {
     /// register goes back only if it still is the newest of them.
     pub(crate) fn drop_pins_if_not_main(&mut self, g: usize) {
         self.drop_pack_if_not_main(g);
-        if !self.can_edit_labels(g) {
-            self.data.groups[g].rollback_labels();
-        }
-        if !self.can_edit_channels(g) {
-            self.data.groups[g].rollback_channels();
+        if !self.can_edit_register(g) {
+            self.data.groups[g].rollback_registers();
         }
         let own = self.identity_key();
         let group = &mut self.data.groups[g];
@@ -2161,20 +2158,8 @@ impl Engine {
         {
             self.data.groups[g].pin_undo = None;
         }
-        if !self.data.groups[g]
-            .outbox
-            .iter()
-            .any(|b| matches!(b, Body::GroupLabels { .. }))
-        {
-            self.data.groups[g].labels_undo = None;
-        }
-        if !self.data.groups[g]
-            .outbox
-            .iter()
-            .any(|b| matches!(b, Body::GroupChannels { .. }))
-        {
-            self.data.groups[g].channels_undo = None;
-        }
+        Labels::forget_sent_undo(&mut self.data.groups[g]);
+        Channels::forget_sent_undo(&mut self.data.groups[g]);
         if self.data.groups[g].pack_undo.is_some()
             && !self.data.groups[g]
                 .outbox
@@ -2224,6 +2209,29 @@ impl Engine {
         core.group_key_at(&gid, at)
     }
 
+    pub(super) fn send_to_member(
+        &mut self,
+        owner: Option<Ed25519Key>,
+        who: Ed25519Key,
+        body: Body,
+    ) -> bool {
+        if let Some(owner) = owner {
+            self.transmit_device(&owner, who, body);
+            true
+        } else {
+            self.transmit(&who, body).is_ok()
+        }
+    }
+
+    fn copy_sent_list(body: &Body) -> fn(&mut Group) -> &mut Vec<Ed25519Key> {
+        match body {
+            Body::GroupLabels { .. } => |s| &mut s.labels_sent,
+            Body::GroupChannels { .. } => |s| &mut s.channels_sent,
+            Body::GroupPack { .. } => |s| &mut s.packs_sent,
+            _ => |s| &mut s.profiles_sent,
+        }
+    }
+
     /// Hands our current key to each member who lacks it: over their chat if
     /// they are our contact, else through their reader, with a key claimed
     /// from it (the answer comes as `ClaimedKey`).
@@ -2265,57 +2273,21 @@ impl Engine {
                 // ADR-067, section 5: next to the first key share, one copy
                 // of our current winning write, byte-for-byte. `profiles_sent`
                 // survives rotations, so unchanged profiles never rebroadcast.
-                let copy = self.profile_copy_for(g, &m.ed25519);
-                // ADR-069, section 6: the main admin's copy of the pack, once.
-                let labels = self.labels_copy_for(g, &m.ed25519);
-                let channels = self.channels_copy_for(g, &m.ed25519);
-                let pack = self.pack_copy_for(g, &m.ed25519);
-                match owner.filter(|_| contact.is_none()) {
-                    Some(owner) => {
-                        self.transmit_device(&owner, m.ed25519, body);
-                        if let Some(copy) = copy {
-                            self.transmit_device(&owner, m.ed25519, copy);
-                            self.data.groups[g].profiles_sent.push(m.ed25519);
-                        }
-                        if let Some(body) = labels {
-                            self.transmit_device(&owner, m.ed25519, body);
-                            self.data.groups[g].labels_sent.push(m.ed25519);
-                        }
-                        if let Some(body) = channels {
-                            self.transmit_device(&owner, m.ed25519, body);
-                            self.data.groups[g].channels_sent.push(m.ed25519);
-                        }
-                        if let Some(pack) = pack {
-                            self.transmit_device(&owner, m.ed25519, pack);
-                            self.data.groups[g].packs_sent.push(m.ed25519);
-                        }
-                        self.data.groups[g].shared.push(m.ed25519);
-                    }
-                    None => {
-                        if self.transmit(&m.ed25519, body).is_ok() {
-                            if let Some(copy) = copy
-                                && self.transmit(&m.ed25519, copy).is_ok()
-                            {
-                                self.data.groups[g].profiles_sent.push(m.ed25519);
-                            }
-                            if let Some(body) = labels
-                                && self.transmit(&m.ed25519, body).is_ok()
-                            {
-                                self.data.groups[g].labels_sent.push(m.ed25519);
-                            }
-                            if let Some(body) = channels
-                                && self.transmit(&m.ed25519, body).is_ok()
-                            {
-                                self.data.groups[g].channels_sent.push(m.ed25519);
-                            }
-                            if let Some(pack) = pack
-                                && self.transmit(&m.ed25519, pack).is_ok()
-                            {
-                                self.data.groups[g].packs_sent.push(m.ed25519);
-                            }
-                            self.data.groups[g].shared.push(m.ed25519);
+                let copies = [
+                    self.profile_copy_for(g, &m.ed25519),
+                    Labels::copy_for(self, g, &m.ed25519),
+                    Channels::copy_for(self, g, &m.ed25519),
+                    self.pack_copy_for(g, &m.ed25519),
+                ];
+                let owner = owner.filter(|_| contact.is_none());
+                if self.send_to_member(owner, m.ed25519, body) {
+                    for copy in copies.into_iter().flatten() {
+                        let sent = Self::copy_sent_list(&copy);
+                        if self.send_to_member(owner, m.ed25519, copy) {
+                            sent(&mut self.data.groups[g]).push(m.ed25519);
                         }
                     }
+                    self.data.groups[g].shared.push(m.ed25519);
                 }
             } else {
                 self.group_send(g, ClientFrame::ClaimKey { send_id: m.reader });
@@ -2635,19 +2607,11 @@ impl Engine {
                     let copies = [
                         self.profile_copy_for(g, &m.ed25519),
                         self.pack_copy_for(g, &m.ed25519),
-                        self.labels_copy_for(g, &m.ed25519),
-                        self.channels_copy_for(g, &m.ed25519),
+                        Labels::copy_for(self, g, &m.ed25519),
+                        Channels::copy_for(self, g, &m.ed25519),
                     ];
-                    for copy in copies {
-                        let Some(copy) = copy else {
-                            continue;
-                        };
-                        let sent_list: fn(&mut Group) -> &mut Vec<Ed25519Key> = match &copy {
-                            Body::GroupLabels { .. } => |s| &mut s.labels_sent,
-                            Body::GroupChannels { .. } => |s| &mut s.channels_sent,
-                            Body::GroupPack { .. } => |s| &mut s.packs_sent,
-                            _ => |s| &mut s.profiles_sent,
-                        };
+                    for copy in copies.into_iter().flatten() {
+                        let sent_list = Self::copy_sent_list(&copy);
                         let sealed = {
                             let mut core = self.core();
                             core.encrypt(&m.ed25519, copy).ok()
@@ -3049,15 +3013,9 @@ impl Engine {
             },
             body => (body, None),
         };
-        if matches!(body, Body::GroupChannels { .. }) {
+        if matches!(body, Body::GroupChannels { .. } | Body::GroupLabels { .. }) {
             if !self.removed() {
-                self.take_channels(g, device, body, true);
-            }
-            return;
-        }
-        if matches!(body, Body::GroupLabels { .. }) {
-            if !self.removed() {
-                self.take_labels(g, device, body, true);
+                self.take_register(g, device, body, true);
             }
             return;
         }
@@ -5430,8 +5388,7 @@ impl Engine {
         }
         self.data.groups[g].left = true;
         self.erase_group_pack(g);
-        self.data.groups[g].erase_labels();
-        self.data.groups[g].erase_channels();
+        self.data.groups[g].erase_registers();
         self.data.groups[g].modlog.clear();
         self.data.groups[g].modlog_dropped = 0;
         self.send_group_body(g, Body::GroupLeave { group: gid });
@@ -5446,8 +5403,7 @@ impl Engine {
         let group = &mut self.data.groups[g];
         group.left = true;
         self.erase_group_pack(g);
-        self.data.groups[g].erase_labels();
-        self.data.groups[g].erase_channels();
+        self.data.groups[g].erase_registers();
         self.core().group_forget(&self.data.groups[g].id);
     }
 
@@ -6076,14 +6032,9 @@ impl Engine {
                 self.group_system(g, "the admin removed you from the group".to_string());
                 self.lose_group_access(g);
             }
-            body @ Body::GroupLabels { group, .. } => {
+            body @ (Body::GroupLabels { group, .. } | Body::GroupChannels { group, .. }) => {
                 if let Some(g) = self.data.groups.iter().position(|x| x.id == group) {
-                    self.take_labels(g, from, body, false);
-                }
-            }
-            body @ Body::GroupChannels { group, .. } => {
-                if let Some(g) = self.data.groups.iter().position(|x| x.id == group) {
-                    self.take_channels(g, from, body, false);
+                    self.take_register(g, from, body, false);
                 }
             }
             // ADR-069, section 6: the main admin's copy of the group's pack,

@@ -1,20 +1,5 @@
 use super::*;
-use data::{GroupChannelsWrite, ModLogEvent};
-
-impl GroupChannelsWrite {
-    fn order(&self) -> (u64, Ed25519Key) {
-        (self.seq, self.device)
-    }
-
-    fn body(&self, group: proto::GroupId) -> Body {
-        Body::GroupChannels {
-            group,
-            seq: self.seq,
-            device: self.device,
-            channels: self.channels.clone(),
-        }
-    }
-}
+use data::ModLogEvent;
 
 impl GroupFeed {
     /// ADR-074: whether row `m` of `group` belongs to this feed.
@@ -69,14 +54,6 @@ impl Engine {
 }
 
 impl data::Group {
-    pub(super) fn erase_channels(&mut self) {
-        self.rollback_channels();
-        self.channels = None;
-        self.channels_heard = None;
-        self.channels_sent.clear();
-        self.channel_mutes.clear();
-    }
-
     /// ADR-074: whether `channel` is in the register currently shown.
     pub fn channel_known(&self, channel: &[u8; 16]) -> bool {
         *channel == proto::GENERAL_CHANNEL
@@ -247,18 +224,7 @@ impl data::Group {
         }
     }
 
-    pub(crate) fn rollback_channels(&mut self) {
-        self.outbox
-            .retain(|b| !matches!(b, Body::GroupChannels { .. }));
-        if let Some(undo) = self.channels_undo.take() {
-            self.channels = undo
-                .into_iter()
-                .chain(self.channels_heard.clone())
-                .max_by_key(GroupChannelsWrite::order);
-        }
-    }
-
-    fn log_channels(&mut self, by: Ed25519Key, write: &GroupChannelsWrite) {
+    pub(super) fn log_channels(&mut self, by: Ed25519Key, write: &Channels) {
         let old = self
             .channels_heard
             .as_ref()
@@ -339,7 +305,6 @@ impl data::Group {
                 },
             );
         }
-        self.channels_heard = Some(write.clone());
     }
 }
 
@@ -491,7 +456,7 @@ impl Engine {
     /// Applies the shown register to local sending and the open feed. Rows
     /// already on the wire finish; queued content not started in a removed
     /// channel stops where it is instead of falling back to `#general`.
-    fn after_channels_shown(&mut self, g: usize) {
+    pub(super) fn after_channels_shown(&mut self, g: usize) {
         let gid = self.data.groups[g].id;
         let open_gone = self.open_group == Some(gid)
             && match self.open_channel {
@@ -585,11 +550,7 @@ impl Engine {
     }
 
     pub fn can_edit_channels(&self, g: usize) -> bool {
-        self.data
-            .groups
-            .get(g)
-            .is_some_and(|group| !group.left && group.main_admin() == Some(self.identity_key()))
-            && !self.removed()
+        self.can_edit_register(g)
     }
 
     /// ADR-074: replaces the whole channel list of group `g`. The vector is
@@ -602,17 +563,10 @@ impl Engine {
         if !self.can_edit_channels(g) {
             return Err("only the main admin can change channels".into());
         }
-        let group = &self.data.groups[g];
-        let seq = group
-            .channels
-            .as_ref()
-            .map_or(0, |w| w.seq)
-            .checked_add(1)
-            .ok_or("channel ordering exhausted")?
-            .max(now());
+        let seq = Channels::next_seq(&self.data.groups[g]).ok_or("channel ordering exhausted")?;
         proto::check_group_channels(seq, &channels)
             .map_err(|_| "invalid or duplicate channel names, or group limit exceeded")?;
-        let write = GroupChannelsWrite {
+        let write = Channels {
             seq,
             device: self.me(),
             channels,
@@ -620,15 +574,7 @@ impl Engine {
         };
         let before = self.data.groups[g].clone();
         let before_open = (self.open_group, self.open_channel);
-        let group = &mut self.data.groups[g];
-        group
-            .channels_undo
-            .get_or_insert_with(|| group.channels.clone());
-        group
-            .outbox
-            .retain(|b| !matches!(b, Body::GroupChannels { .. }));
-        group.outbox.push(write.body(group.id));
-        group.channels = Some(write);
+        write.queue(&mut self.data.groups[g]);
         self.after_channels_shown(g);
         if !self.persist() {
             self.data.groups[g] = before;
@@ -709,133 +655,6 @@ impl Engine {
         let row = channels.remove(from);
         channels.insert(position.min(channels.len()), row);
         self.set_group_channels(g, channels)
-    }
-
-    pub(super) fn take_channels(
-        &mut self,
-        g: usize,
-        from: Ed25519Key,
-        body: Body,
-        broadcast: bool,
-    ) {
-        let Body::GroupChannels {
-            group,
-            seq,
-            device,
-            channels,
-        } = body
-        else {
-            return;
-        };
-        let state = &mut self.data.groups[g];
-        let Some(by) = state.owner(&from) else { return };
-        if state.left
-            || state.id != group
-            || state.main_admin() != Some(by)
-            || (broadcast && device != from)
-            || seq.saturating_sub(now()) > PIN_CLOCK_AHEAD
-            || proto::check_group_channels(seq, &channels).is_err()
-        {
-            return;
-        }
-        let write = GroupChannelsWrite {
-            seq,
-            device,
-            channels,
-            broadcast,
-        };
-        if !broadcast && state.channels_heard.is_some() {
-            return;
-        }
-        if broadcast
-            && state
-                .channels_heard
-                .as_ref()
-                .is_none_or(|h| h.order() < write.order())
-        {
-            state.log_channels(by, &write);
-        }
-        if let Some(old) = &mut state.channels {
-            if broadcast && old.order() == write.order() && old.channels == write.channels {
-                old.broadcast = true;
-            }
-            if old.order() >= write.order() || (!broadcast && old.broadcast) {
-                return;
-            }
-        }
-        state.channels = Some(write);
-        state.channels_undo = None;
-        state
-            .outbox
-            .retain(|b| !matches!(b, Body::GroupChannels { .. }));
-        self.after_channels_shown(g);
-    }
-
-    pub(super) fn channels_copy_for(&self, g: usize, who: &Ed25519Key) -> Option<Body> {
-        let group = &self.data.groups[g];
-        let owner = group.owner(who)?;
-        // ADR-074: only a write heard back from the group is confirmed;
-        // an optimistic local write is never a catch-up copy.
-        let w = group.channels_heard.as_ref()?;
-        if !self.can_edit_channels(g)
-            || group.channels_sent.contains(who)
-            || self.index(&owner).is_some_and(|i| {
-                matches!(
-                    self.data.contacts[i].understands,
-                    1..proto::GROUP_CHANNELS_LEVEL
-                )
-            })
-        {
-            return None;
-        }
-        Some(w.body(group.id))
-    }
-
-    pub(super) fn catch_up_channels(&mut self, i: usize) {
-        let key = self.data.contacts[i].key;
-        for g in 0..self.data.groups.len() {
-            if !self.can_edit_channels(g) {
-                continue;
-            }
-            for m in self.data.groups[g].devices() {
-                let who = m.ed25519;
-                if who != self.me()
-                    && self.data.groups[g].owner(&who) == Some(key)
-                    && let Some(body) = self.channels_copy_for(g, &who)
-                {
-                    if who == key {
-                        if self.transmit(&key, body).is_err() {
-                            continue;
-                        }
-                    } else {
-                        self.transmit_device(&key, who, body);
-                    }
-                    self.data.groups[g].channels_sent.push(who);
-                }
-            }
-        }
-    }
-
-    pub(super) fn requeue_unheard_channels(&mut self) {
-        let (own, me) = (self.identity_key(), self.me());
-        for group in &mut self.data.groups {
-            if !group.left
-                && group.main_admin() == Some(own)
-                && let Some(w) = &group.channels
-                && w.broadcast
-                && w.device == me
-                && group
-                    .channels_heard
-                    .as_ref()
-                    .is_none_or(|h| h.order() < w.order())
-                && !group
-                    .outbox
-                    .iter()
-                    .any(|b| matches!(b, Body::GroupChannels { .. }))
-            {
-                group.outbox.push(w.body(group.id));
-            }
-        }
     }
 }
 
@@ -1229,7 +1048,7 @@ mod tests {
         add_linked_device(&mut e, g, main, linked);
         let copied = write_body(gid, 5, linked, vec![channel(1, "dev")]);
 
-        e.take_channels(g, main, copied.clone(), false);
+        e.take_register(g, main, copied.clone(), false);
         assert_eq!(
             e.data.groups[g].channels.as_ref().map(|w| w.broadcast),
             Some(false)
@@ -1249,7 +1068,7 @@ mod tests {
         assert!(e.data.groups[g].messages.is_empty());
         assert_eq!(e.data.groups[g].unread, 0);
 
-        e.take_channels(
+        e.take_register(
             g,
             main,
             write_body(gid, 6, main, vec![channel(2, "ops")]),
@@ -1260,7 +1079,7 @@ mod tests {
         let current = e.data.groups[g].channels.as_ref().unwrap();
         assert!(current.channels.is_empty());
         assert_eq!(current.seq, 6);
-        e.take_channels(
+        e.take_register(
             g,
             main,
             write_body(gid, 7, main, vec![channel(2, "ops")]),
@@ -1286,7 +1105,7 @@ mod tests {
         let linked = [9; 32];
         add_linked_device(&mut e, g, main, linked);
         let newer_copy = write_body(gid, 7, linked, vec![channel(2, "ops")]);
-        e.take_channels(g, main, newer_copy, false);
+        e.take_register(g, main, newer_copy, false);
         assert_eq!(e.data.groups[g].channels.as_ref().map(|w| w.seq), Some(7));
         assert!(e.data.groups[g].channels_heard.is_none());
 
@@ -1418,7 +1237,7 @@ mod tests {
         e.data.groups[g].admins[0].admins = vec![me];
         e.set_group_channels(g, vec![]).unwrap();
         e.data.groups[g].outbox.clear();
-        e.requeue_unheard_channels();
+        Channels::requeue_unheard(&mut e);
         assert_eq!(
             e.data.groups[g]
                 .outbox
@@ -1427,7 +1246,7 @@ mod tests {
                 .count(),
             1
         );
-        e.requeue_unheard_channels();
+        Channels::requeue_unheard(&mut e);
         assert_eq!(
             e.data.groups[g]
                 .outbox
@@ -1444,16 +1263,16 @@ mod tests {
         };
         let i = e.data.push_person(contact);
         e.data.contacts[i].understands = proto::GROUP_LABELS_LEVEL;
-        assert!(e.channels_copy_for(g, &ordinary).is_none());
+        assert!(Channels::copy_for(&e, g, &ordinary).is_none());
         assert!(!e.data.groups[g].channels_sent.contains(&ordinary));
         e.data.contacts[i].understands = proto::GROUP_CHANNELS_LEVEL;
-        let copy = e.channels_copy_for(g, &ordinary).unwrap();
+        let copy = Channels::copy_for(&e, g, &ordinary).unwrap();
         let Body::GroupChannels { channels, .. } = copy else {
             unreachable!();
         };
         assert_eq!(channels[0].name, "dev");
         e.data.groups[g].channels_sent.push(ordinary);
-        assert!(e.channels_copy_for(g, &ordinary).is_none());
+        assert!(Channels::copy_for(&e, g, &ordinary).is_none());
         e.data.groups[g].reader = Some(proto::ReaderGrant {
             recv_id: [0; 16],
             send_id: [1; 16],
@@ -1462,7 +1281,7 @@ mod tests {
         e.reshare_after_restart(ordinary);
         assert!(!e.data.groups[g].channels_sent.contains(&ordinary));
         e.set_group_channels(g, vec![channel(3, "reset")]).unwrap();
-        let copy = e.channels_copy_for(g, &ordinary).unwrap();
+        let copy = Channels::copy_for(&e, g, &ordinary).unwrap();
         let Body::GroupChannels { channels, .. } = copy else {
             unreachable!();
         };
@@ -1582,7 +1401,7 @@ mod tests {
                 .count(),
             1
         );
-        e.requeue_unheard_channels();
+        Channels::requeue_unheard(&mut e);
         assert_eq!(
             e.data.groups[g]
                 .outbox

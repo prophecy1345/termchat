@@ -1,20 +1,6 @@
 use super::*;
-use data::{GroupLabelsWrite, ModLogEvent};
+use data::ModLogEvent;
 use proto::GroupLabel;
-
-impl GroupLabelsWrite {
-    fn order(&self) -> (u64, Ed25519Key) {
-        (self.seq, self.device)
-    }
-    fn body(&self, group: proto::GroupId) -> Body {
-        Body::GroupLabels {
-            group,
-            seq: self.seq,
-            device: self.device,
-            labels: self.labels.clone(),
-        }
-    }
-}
 
 impl data::Group {
     pub fn labels_of(&self, who: &Ed25519Key) -> impl Iterator<Item = &str> {
@@ -26,25 +12,7 @@ impl data::Group {
             .map(|l| l.name.as_str())
     }
 
-    pub(super) fn erase_labels(&mut self) {
-        self.rollback_labels();
-        self.labels = None;
-        self.labels_heard = None;
-        self.labels_sent.clear();
-    }
-
-    pub(crate) fn rollback_labels(&mut self) {
-        self.outbox
-            .retain(|b| !matches!(b, Body::GroupLabels { .. }));
-        if let Some(undo) = self.labels_undo.take() {
-            self.labels = undo
-                .into_iter()
-                .chain(self.labels_heard.clone())
-                .max_by_key(GroupLabelsWrite::order);
-        }
-    }
-
-    fn log_labels(&mut self, by: Ed25519Key, write: &GroupLabelsWrite) {
+    pub(super) fn log_labels(&mut self, by: Ed25519Key, write: &Labels) {
         let mut changes = std::collections::BTreeMap::new();
         for (added, labels) in [(false, self.labels_heard.as_ref()), (true, Some(write))] {
             for l in labels.into_iter().flat_map(|w| &w.labels) {
@@ -78,17 +46,12 @@ impl data::Group {
                 },
             );
         }
-        self.labels_heard = Some(write.clone());
     }
 }
 
 impl Engine {
     pub fn can_edit_labels(&self, g: usize) -> bool {
-        self.data
-            .groups
-            .get(g)
-            .is_some_and(|group| !group.left && group.main_admin() == Some(self.identity_key()))
-            && !self.removed()
+        self.can_edit_register(g)
     }
 
     pub fn set_member_labels(
@@ -104,13 +67,7 @@ impl Engine {
         if !group.members().iter().any(|m| m.ed25519 == *who) {
             return Err("no such member".into());
         }
-        let seq = group
-            .labels
-            .as_ref()
-            .map_or(0, |w| w.seq)
-            .checked_add(1)
-            .ok_or("mention label ordering exhausted")?
-            .max(now());
+        let seq = Labels::next_seq(group).ok_or("mention label ordering exhausted")?;
         let mut labels = group
             .labels
             .as_ref()
@@ -153,142 +110,15 @@ impl Engine {
         {
             return Err("mention label matches a member name".into());
         }
-        let write = GroupLabelsWrite {
+        let write = Labels {
             seq,
             device: self.me(),
             labels,
             broadcast: true,
         };
-        let group = &mut self.data.groups[g];
-        group
-            .labels_undo
-            .get_or_insert_with(|| group.labels.clone());
-        group
-            .outbox
-            .retain(|b| !matches!(b, Body::GroupLabels { .. }));
-        group.outbox.push(write.body(group.id));
-        group.labels = Some(write);
+        write.queue(&mut self.data.groups[g]);
         self.persist();
         self.flush_group(g);
         Ok(())
-    }
-
-    pub(super) fn take_labels(&mut self, g: usize, from: Ed25519Key, body: Body, broadcast: bool) {
-        let Body::GroupLabels {
-            group,
-            seq,
-            device,
-            labels,
-        } = body
-        else {
-            return;
-        };
-        let state = &mut self.data.groups[g];
-        let Some(by) = state.owner(&from) else { return };
-        if state.left
-            || state.id != group
-            || state.main_admin() != Some(by)
-            || (broadcast && device != from)
-            || seq.saturating_sub(now()) > PIN_CLOCK_AHEAD
-            || proto::check_group_labels(seq, &labels).is_err()
-        {
-            return;
-        }
-        let write = GroupLabelsWrite {
-            seq,
-            device,
-            labels,
-            broadcast,
-        };
-        if !broadcast && state.labels_heard.is_some() {
-            return;
-        }
-        if broadcast
-            && state
-                .labels_heard
-                .as_ref()
-                .is_none_or(|h| h.order() < write.order())
-        {
-            state.log_labels(by, &write);
-        }
-        if let Some(old) = &mut state.labels {
-            if broadcast && old.order() == write.order() && old.labels == write.labels {
-                old.broadcast = true;
-            }
-            if old.order() >= write.order() || (!broadcast && old.broadcast) {
-                return;
-            }
-        }
-        state.labels = Some(write);
-        state.labels_undo = None;
-        state
-            .outbox
-            .retain(|b| !matches!(b, Body::GroupLabels { .. }));
-    }
-
-    pub(super) fn labels_copy_for(&self, g: usize, who: &Ed25519Key) -> Option<Body> {
-        let group = &self.data.groups[g];
-        let owner = group.owner(who)?;
-        let w = group.labels.as_ref()?;
-        if !self.can_edit_labels(g)
-            || group.labels_sent.contains(who)
-            || w.labels.is_empty()
-            || self.index(&owner).is_some_and(|i| {
-                matches!(
-                    self.data.contacts[i].understands,
-                    1..proto::GROUP_LABELS_LEVEL
-                )
-            })
-        {
-            return None;
-        }
-        Some(w.body(group.id))
-    }
-
-    pub(super) fn catch_up_labels(&mut self, i: usize) {
-        let key = self.data.contacts[i].key;
-        for g in 0..self.data.groups.len() {
-            if !self.can_edit_labels(g) {
-                continue;
-            }
-            for m in self.data.groups[g].devices() {
-                let who = m.ed25519;
-                if who != self.me()
-                    && self.data.groups[g].owner(&who) == Some(key)
-                    && let Some(body) = self.labels_copy_for(g, &who)
-                {
-                    if who == key {
-                        if self.transmit(&key, body).is_err() {
-                            continue;
-                        }
-                    } else {
-                        self.transmit_device(&key, who, body);
-                    }
-                    self.data.groups[g].labels_sent.push(who);
-                }
-            }
-        }
-    }
-
-    pub(super) fn requeue_unheard_labels(&mut self) {
-        let (own, me) = (self.identity_key(), self.me());
-        for group in &mut self.data.groups {
-            if !group.left
-                && group.main_admin() == Some(own)
-                && let Some(w) = &group.labels
-                && w.broadcast
-                && w.device == me
-                && group
-                    .labels_heard
-                    .as_ref()
-                    .is_none_or(|h| h.order() < w.order())
-                && !group
-                    .outbox
-                    .iter()
-                    .any(|b| matches!(b, Body::GroupLabels { .. }))
-            {
-                group.outbox.push(w.body(group.id));
-            }
-        }
     }
 }

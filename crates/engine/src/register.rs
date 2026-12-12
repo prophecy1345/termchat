@@ -1,0 +1,236 @@
+//! ADR-072 and ADR-074. Keep the public Group fields and their JSON names.
+use super::*;
+use data::Group;
+
+impl Group {
+    pub(crate) fn rollback_registers(&mut self) {
+        Labels::rollback(self);
+        Channels::rollback(self);
+    }
+
+    pub(super) fn erase_registers(&mut self) {
+        Labels::erase(self);
+        Channels::erase(self);
+        self.channel_mutes.clear();
+    }
+}
+
+impl Engine {
+    pub(super) fn can_edit_register(&self, g: usize) -> bool {
+        self.data
+            .groups
+            .get(g)
+            .is_some_and(|group| !group.left && group.main_admin() == Some(self.identity_key()))
+            && !self.removed()
+    }
+
+    pub(super) fn take_register(
+        &mut self,
+        g: usize,
+        from: Ed25519Key,
+        body: Body,
+        broadcast: bool,
+    ) {
+        let state = &mut self.data.groups[g];
+        if matches!(body, Body::GroupLabels { .. }) {
+            Labels::take(state, from, body, broadcast);
+        } else if Channels::take(state, from, body, broadcast) {
+            self.after_channels_shown(g);
+        }
+    }
+
+    pub(super) fn catch_up_registers(&mut self, i: usize, previous: u16) {
+        Labels::catch_up(self, i, previous);
+        Channels::catch_up(self, i, previous);
+    }
+}
+
+impl Labels {
+    fn copy(group: &Group) -> Option<&Self> {
+        group.labels.as_ref().filter(|w| !w.labels.is_empty())
+    }
+}
+
+impl Channels {
+    fn copy(group: &Group) -> Option<&Self> {
+        // Only confirmed channels, including a reset to #general.
+        group.channels_heard.as_ref()
+    }
+}
+
+macro_rules! register {
+    ($write:ident { $value:ident, $heard:ident, $undo:ident, $sent:ident };
+     $body:ident, $check:ident, $level:ident, $log:ident) => {
+        impl $write {
+            fn order(&self) -> (u64, Ed25519Key) {
+                (self.seq, self.device)
+            }
+
+            pub(super) fn next_seq(group: &Group) -> Option<u64> {
+                let seq = group.$value.as_ref().map_or(0, |w| w.seq);
+                Some(seq.checked_add(1)?.max(now()))
+            }
+
+            fn unheard(&self, group: &Group) -> bool {
+                group
+                    .$heard
+                    .as_ref()
+                    .is_none_or(|h| h.order() < self.order())
+            }
+
+            fn body(&self, group: proto::GroupId) -> Body {
+                Body::$body {
+                    group,
+                    seq: self.seq,
+                    device: self.device,
+                    $value: self.$value.clone(),
+                }
+            }
+
+            fn queued(body: &Body) -> bool {
+                matches!(body, Body::$body { .. })
+            }
+
+            pub(super) fn queue(self, group: &mut Group) {
+                group.$undo.get_or_insert_with(|| group.$value.clone());
+                group.outbox.retain(|b| !Self::queued(b));
+                group.outbox.push(self.body(group.id));
+                group.$value = Some(self);
+            }
+
+            pub(super) fn forget_sent_undo(group: &mut Group) {
+                if !group.outbox.iter().any(Self::queued) {
+                    group.$undo = None;
+                }
+            }
+
+            fn rollback(group: &mut Group) {
+                group.outbox.retain(|b| !Self::queued(b));
+                if let Some(undo) = group.$undo.take() {
+                    group.$value = undo
+                        .into_iter()
+                        .chain(group.$heard.clone())
+                        .max_by_key(Self::order);
+                }
+            }
+
+            fn erase(group: &mut Group) {
+                group.outbox.retain(|b| !Self::queued(b));
+                group.$undo = None;
+                group.$value = None;
+                group.$heard = None;
+                group.$sent.clear();
+            }
+
+            // Only a winning write replaces the displayed register.
+            fn take(state: &mut Group, from: Ed25519Key, body: Body, broadcast: bool) -> bool {
+                let Body::$body {
+                    group,
+                    seq,
+                    device,
+                    $value,
+                } = body
+                else {
+                    return false;
+                };
+                let Some(by) = state.owner(&from) else {
+                    return false;
+                };
+                if state.left
+                    || state.id != group
+                    || state.main_admin() != Some(by)
+                    || (broadcast && device != from)
+                    || seq.saturating_sub(now()) > PIN_CLOCK_AHEAD
+                    || proto::$check(seq, &$value).is_err()
+                    || (!broadcast && state.$heard.is_some())
+                {
+                    return false;
+                }
+                let write = Self {
+                    seq,
+                    device,
+                    $value,
+                    broadcast,
+                };
+                // Log broadcasts even under a newer optimistic write or copy.
+                if broadcast && write.unheard(state) {
+                    state.$log(by, &write);
+                    state.$heard = Some(write.clone());
+                }
+                if let Some(old) = &mut state.$value {
+                    if broadcast && old.order() == write.order() && old.$value == write.$value {
+                        old.broadcast = true;
+                    }
+                    if old.order() >= write.order() || (!broadcast && old.broadcast) {
+                        return false;
+                    }
+                }
+                state.$value = Some(write);
+                state.$undo = None;
+                state.outbox.retain(|b| !Self::queued(b));
+                true
+            }
+
+            pub(super) fn copy_for(e: &Engine, g: usize, who: &Ed25519Key) -> Option<Body> {
+                let group = &e.data.groups[g];
+                let owner = group.owner(who)?;
+                let w = Self::copy(group)?;
+                if !e.can_edit_register(g)
+                    || group.$sent.contains(who)
+                    || e.index(&owner)
+                        .is_some_and(|i| matches!(e.data.contacts[i].understands, 1..proto::$level))
+                {
+                    return None;
+                }
+                Some(w.body(group.id))
+            }
+
+            fn catch_up(e: &mut Engine, i: usize, previous: u16) {
+                if previous >= proto::$level || e.data.contacts[i].understands < proto::$level {
+                    return;
+                }
+                let key = e.data.contacts[i].key;
+                for g in 0..e.data.groups.len() {
+                    if !e.can_edit_register(g) {
+                        continue;
+                    }
+                    for m in e.data.groups[g].devices() {
+                        let who = m.ed25519;
+                        if who != e.me()
+                            && e.data.groups[g].owner(&who) == Some(key)
+                            && let Some(body) = Self::copy_for(e, g, &who)
+                            && e.send_to_member((who != key).then_some(key), who, body)
+                        {
+                            e.data.groups[g].$sent.push(who);
+                        }
+                    }
+                }
+            }
+
+            pub(super) fn requeue_unheard(e: &mut Engine) {
+                let (own, me) = (e.identity_key(), e.me());
+                for group in &mut e.data.groups {
+                    if !group.left
+                        && group.main_admin() == Some(own)
+                        && let Some(w) = &group.$value
+                        && w.broadcast
+                        && w.device == me
+                        && w.unheard(group)
+                        && !group.outbox.iter().any(Self::queued)
+                    {
+                        group.outbox.push(w.body(group.id));
+                    }
+                }
+            }
+        }
+    };
+}
+
+register!(
+    Labels { labels, labels_heard, labels_undo, labels_sent };
+    GroupLabels, check_group_labels, GROUP_LABELS_LEVEL, log_labels
+);
+register!(
+    Channels { channels, channels_heard, channels_undo, channels_sent };
+    GroupChannels, check_group_channels, GROUP_CHANNELS_LEVEL, log_channels
+);
