@@ -813,6 +813,13 @@ pub enum Body {
         device: Ed25519Key,
         pack: Option<Vec<u8>>,
     },
+    /// ADR-072: full replacement, including an empty reset.
+    GroupLabels {
+        group: GroupId,
+        seq: u64,
+        device: Ed25519Key,
+        labels: Vec<GroupLabel>,
+    },
     /// A kind this version does not know, from a newer client (ADR-025): its
     /// `seq` counts, nothing is shown. Never on the wire; keep it last, and
     /// put new kinds above it.
@@ -829,7 +836,56 @@ pub const MAX_GROUP_MEMBERS: usize = 32;
 pub const GROUP_ICON_COUNT: u8 = 15;
 
 /// Kinds of `Body` on the wire: every variant but `Unknown`.
-const KNOWN_KINDS: u32 = 56;
+const KNOWN_KINDS: u32 = 57;
+
+pub const GROUP_LABELS_LEVEL: u16 = 17;
+pub const MAX_GROUP_LABELS: usize = 16;
+pub const MAX_GROUP_LABEL_NAME_CHARS: usize = 24;
+pub const MAX_GROUP_LABEL_NAME_BYTES: usize = 64;
+pub const MAX_GROUP_LABEL_LINKS: usize = 64;
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GroupLabel {
+    pub name: String,
+    pub members: Vec<Ed25519Key>,
+}
+
+impl std::fmt::Debug for GroupLabel {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("GroupLabel")
+    }
+}
+
+pub fn check_group_labels(seq: u64, labels: &[GroupLabel]) -> Result<(), Error> {
+    if seq == 0 || labels.len() > MAX_GROUP_LABELS {
+        return Err(Error::Malformed);
+    }
+    let mut names = std::collections::BTreeSet::new();
+    let mut links = 0;
+    for GroupLabel { name, members } in labels {
+        links += members.len();
+        if links > MAX_GROUP_LABEL_LINKS
+            || !(1..=MAX_GROUP_MEMBERS).contains(&members.len())
+            || members
+                .iter()
+                .enumerate()
+                .any(|(i, k)| members[..i].contains(k))
+            || name.len() > MAX_GROUP_LABEL_NAME_BYTES
+            || name.chars().count() > MAX_GROUP_LABEL_NAME_CHARS
+            || !name.starts_with(char::is_alphanumeric)
+            || !name
+                .chars()
+                .all(|c| c.is_alphanumeric() || matches!(c, '_' | '-'))
+        {
+            return Err(Error::Malformed);
+        }
+        let folded = name.to_lowercase();
+        if matches!(folded.as_str(), "all" | "here") || !names.insert(folded) {
+            return Err(Error::Malformed);
+        }
+    }
+    Ok(())
+}
 
 /// What `Understands` says this version reads: 1 = ADR-025, 2 = groups
 /// (ADR-027), 3 = devices (ADR-028), 4 = devices that prove themselves and
@@ -1603,6 +1659,7 @@ fn check_body(body: &Body) -> Result<(), Error> {
                         | Body::ModMute { .. }
                         | Body::GroupProfile { .. }
                         | Body::GroupPack { .. }
+                        | Body::GroupLabels { .. }
                 )
                 || direct_only(body) =>
         {
@@ -1637,6 +1694,7 @@ fn check_body(body: &Body) -> Result<(), Error> {
             }
             Ok(())
         }
+        Body::GroupLabels { seq, labels, .. } => check_group_labels(*seq, labels),
         Body::GroupPack { pack, .. } => match pack {
             Some(p) if p.is_empty() => Err(Error::Malformed),
             Some(p) if p.len() > MAX_GROUP_PACK_BYTES => Err(Error::TooLarge),
@@ -2032,8 +2090,9 @@ mod tests {
             pack: None,
         }))
         .unwrap();
-        assert_eq!(u32::from(raw[head.len()]), KNOWN_KINDS - 1);
         assert_eq!(raw[head.len()], 55);
+        let raw = postcard::to_allocvec(&with(labels_body(1, vec![]))).unwrap();
+        assert_eq!(u32::from(raw[head.len()]), KNOWN_KINDS - 1);
     }
 
     fn status(dnd: bool, text: Option<String>, until: Option<u64>) -> Body {
@@ -2505,6 +2564,88 @@ mod tests {
                 Err(Error::Malformed)
             );
         }
+    }
+
+    fn labels_body(seq: u64, labels: Vec<GroupLabel>) -> Body {
+        Body::GroupLabels {
+            group: [2; 16],
+            device: [1; 32],
+            seq,
+            labels,
+        }
+    }
+
+    #[test]
+    fn group_labels_validate_both_directions() {
+        let label = |name: &str, n: u8| GroupLabel {
+            name: name.into(),
+            members: (0..n).map(|i| [i; 32]).collect(),
+        };
+        let full: Vec<_> = (0..16)
+            .map(|i| label(&format!("{}{:04}", "界".repeat(20), i), 4))
+            .collect();
+        let inner = with(labels_body(u64::MAX, full.clone()));
+        let bytes = inner.to_padded().unwrap();
+        assert_eq!(bytes.len(), 4096);
+        assert_eq!(Inner::from_padded(&bytes), Ok(inner.clone()));
+        let group = GroupInner {
+            sender: [1; 32],
+            group: [2; 16],
+            body: inner.body,
+        };
+        let bytes = group.to_padded().unwrap();
+        assert_eq!(bytes.len(), 4096);
+        assert_eq!(GroupInner::from_padded(&bytes), Ok(group));
+        let bad = |body| {
+            let inner = with(body);
+            assert!(inner.to_padded().is_err());
+            assert_eq!(
+                Inner::from_padded(&pad(postcard::to_allocvec(&inner).unwrap())),
+                Err(Error::Malformed)
+            );
+        };
+        for name in [
+            "",
+            "_x",
+            "-x",
+            "a b",
+            "b!",
+            "x\n",
+            "ALL",
+            "Here",
+            &"a".repeat(25),
+            &"界".repeat(22),
+        ] {
+            bad(labels_body(1, vec![label(name, 1)]));
+        }
+        bad(labels_body(0, vec![]));
+        bad(labels_body(1, vec![label("Я", 1), label("я", 1)]));
+        bad(labels_body(1, vec![label("a", 0)]));
+        bad(labels_body(1, vec![label("a", 33)]));
+        let mut dup = label("a", 1);
+        dup.members.push([0; 32]);
+        bad(labels_body(1, vec![dup]));
+        bad(labels_body(
+            1,
+            (0..17).map(|i| label(&i.to_string(), 1)).collect(),
+        ));
+        let mut over = full;
+        over[0].members.push([4; 32]);
+        bad(labels_body(1, over));
+        let reset = labels_body(1, vec![]);
+        bad(Body::Copy {
+            contact: [1; 32],
+            body: Box::new(reset.clone()),
+        });
+        bad(Body::Note {
+            body: Box::new(reset.clone()),
+        });
+        let mut raw = postcard::to_allocvec(&with(reset)).unwrap();
+        raw.push(0);
+        assert_eq!(Inner::from_padded(&pad(raw.clone())), Err(Error::Malformed));
+        let n = raw.len();
+        raw[n - 2] = 128;
+        assert_eq!(Inner::from_padded(&pad(raw)), Err(Error::Malformed));
     }
 
     fn group_pack(seq: u64, pack: Option<Vec<u8>>) -> Body {

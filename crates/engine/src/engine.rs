@@ -3066,6 +3066,7 @@ impl Engine {
             | Body::GroupAdminKeys { .. }
             | Body::GroupProfile { .. }
             | Body::GroupPack { .. }
+            | Body::GroupLabels { .. }
                 if got.request =>
             {
                 return self.persist();
@@ -3079,7 +3080,8 @@ impl Engine {
             | Body::GroupModerators { .. }
             | Body::GroupAdminKeys { .. }
             | Body::GroupProfile { .. }
-            | Body::GroupPack { .. }) => {
+            | Body::GroupPack { .. }
+            | Body::GroupLabels { .. }) => {
                 self.group_from_contact(i, body);
                 return self.persist();
             }
