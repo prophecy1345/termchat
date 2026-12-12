@@ -611,7 +611,7 @@ impl Engine {
         }
         channels.push(proto::Channel {
             id,
-            name: name.to_owned(),
+            name: channel_name(name),
         });
         self.set_group_channels(g, channels)?;
         Ok(id)
@@ -627,7 +627,7 @@ impl Engine {
         let Some(row) = channels.iter_mut().find(|c| c.id == channel) else {
             return Err("no such channel".into());
         };
-        row.name = name.to_owned();
+        row.name = channel_name(name);
         self.set_group_channels(g, channels)
     }
 
@@ -656,6 +656,12 @@ impl Engine {
         channels.insert(position.min(channels.len()), row);
         self.set_group_channels(g, channels)
     }
+}
+
+/// The interface shows `#dev`, so people type it: the stored name has no `#`.
+fn channel_name(name: &str) -> String {
+    let name = name.trim();
+    name.strip_prefix('#').unwrap_or(name).to_owned()
 }
 
 #[cfg(test)]
@@ -1146,6 +1152,26 @@ mod tests {
             3,
             "a repeat older than the base adds nothing"
         );
+        drop(e);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_typed_hash_is_not_part_of_the_name() {
+        let (mut e, dir) = offline("hash-name");
+        let (g, ..) = channel_group(&mut e);
+        let me = e.me();
+        e.data.groups[g].admins[0].admins = vec![me];
+        let id = e.create_group_channel(g, " #weekend ").unwrap();
+        e.rename_group_channel(g, id, "#trips").unwrap();
+        assert!(e.create_group_channel(g, "##twice").is_err());
+        let names: Vec<_> = e
+            .channel_list(g)
+            .unwrap()
+            .into_iter()
+            .map(|c| c.name)
+            .collect();
+        assert_eq!(names, vec!["trips".to_string()]);
         drop(e);
         std::fs::remove_dir_all(dir).unwrap();
     }
