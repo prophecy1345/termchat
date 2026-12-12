@@ -863,6 +863,8 @@ pub const MAX_GROUP_LABEL_LINKS: usize = 64;
 /// ADR-074: the level from which a member takes a group's channel register.
 /// This implementation accepts the register before it advertises the level.
 pub const GROUP_CHANNELS_LEVEL: u16 = 18;
+/// The implicit `#general` channel's reserved id.
+pub const GENERAL_CHANNEL: [u8; 16] = [0; 16];
 /// Channels in one group, the implicit `#general` included.
 pub const MAX_GROUP_CHANNELS: usize = 16;
 /// Entries in the wire vector: `#general` is implicit and never appears there.
