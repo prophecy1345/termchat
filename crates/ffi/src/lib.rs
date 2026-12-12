@@ -140,6 +140,53 @@ fn hex<const N: usize>(key: &[u8; N]) -> String {
     key.iter().map(|b| format!("{b:02x}")).collect()
 }
 
+/// A channel id in the hex form the views carry.
+fn channel_key(id: &str) -> std::result::Result<[u8; 16], String> {
+    let hex = id.as_bytes();
+    if hex.len() != 32 {
+        return Err("no such channel".into());
+    }
+    let digit = |b: u8| match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        _ => None,
+    };
+    let mut out = [0; 16];
+    for (n, b) in out.iter_mut().enumerate() {
+        let hi = digit(hex[n * 2]).ok_or_else(|| String::from("no such channel"))?;
+        let lo = digit(hex[n * 2 + 1]).ok_or_else(|| String::from("no such channel"))?;
+        *b = hi << 4 | lo;
+    }
+    Ok(out)
+}
+
+/// ADR-074: one active or former group channel for the selector.
+#[derive(uniffi::Record)]
+pub struct ChannelView {
+    /// Opaque id as 32 lowercase hex characters; zero is `#general`.
+    pub id: String,
+    /// Active name; a former channel without a known name shows a short id prefix.
+    pub name: String,
+    pub unread: u32,
+    pub muted_until: Option<u64>,
+    /// The channel itself is open for writing. False for former channels;
+    /// group access and a write timeout are still checked when sending.
+    pub write_open: bool,
+    /// It was removed; rows remain under this id in the former view.
+    pub former: bool,
+}
+
+fn channel_view(channel: engine::ChannelInfo) -> ChannelView {
+    ChannelView {
+        id: hex(&channel.id),
+        name: channel.name,
+        unread: u32::try_from(channel.unread).unwrap_or(u32::MAX),
+        muted_until: channel.mute_until,
+        write_open: channel.write_open,
+        former: channel.former,
+    }
+}
+
 /// ADR-046 amendment 1: a tag in Notes and how many notes carry it.
 #[derive(uniffi::Record)]
 pub struct TagCount {
@@ -448,6 +495,8 @@ pub struct LaterView {
     pub message: Option<MessageKey>,
     /// That message answers in a thread: Show opens the thread at it.
     pub thread_root: Option<MessageKey>,
+    /// ADR-074: the channel a group send-later belongs to, as hex.
+    pub channel: String,
 }
 
 fn still_planned(
@@ -481,6 +530,7 @@ fn views(later: &[termchat_engine::data::Later], messages: &[Msg]) -> Vec<LaterV
                 thread_root: row
                     .and_then(|row| threads.root(row).filter(|&root| root != row))
                     .map(key_of),
+                channel: hex(&l.channel),
             }
         })
         .collect()
@@ -550,6 +600,7 @@ fn pin_view(msgs: &[Msg], pin: Option<termchat_engine::data::Pin>) -> Option<Pin
                 .as_ref()
                 .map_or_else(|| m.text.clone(), |f| f.label()),
         ),
+        channel: hex(&m.channel),
     })
 }
 
@@ -628,6 +679,9 @@ pub struct MessageView {
     pub secret_code: String,
     pub poll: Option<PollView>,
     pub event: Option<EventView>,
+    /// ADR-074: the group channel id as 32 lowercase hex characters; zero
+    /// outside groups and for `#general`.
+    pub channel: String,
 }
 
 /// ADR-064: the pinned message of a chat or a group, for the bar above the
@@ -639,6 +693,8 @@ pub struct PinView {
     /// It is a thread's reply: tapping opens the thread at it (ADR-064).
     pub thread_root: Option<MessageKey>,
     pub text: String,
+    /// ADR-074: the channel the pinned row belongs to, as hex.
+    pub channel: String,
 }
 
 /// ADR-071: the stable identifier of the conversation a hit belongs to.
@@ -659,6 +715,8 @@ pub struct SearchHitView {
     pub snippet: String,
     /// Display-ready author in a group; none in a one-to-one chat or Notes.
     pub author: Option<String>,
+    /// ADR-074: the hit's group channel as hex; zero outside groups and in `#general`.
+    pub channel: String,
 }
 
 /// ADR-071: where a hit is now, resolved by its stable key under the lock.
@@ -668,6 +726,8 @@ pub struct MessageTargetView {
     pub row: u32,
     /// The hit answers in this group thread: open the thread at the row.
     pub thread_root: Option<MessageKey>,
+    /// ADR-074: the channel of the row found, as hex.
+    pub channel: String,
 }
 
 fn search_hit_view(hit: engine::Hit) -> SearchHitView {
@@ -685,6 +745,7 @@ fn search_hit_view(hit: engine::Hit) -> SearchHitView {
         at: hit.at,
         snippet: hit.snippet,
         author: hit.author,
+        channel: hex(&hit.channel),
     }
 }
 
@@ -707,6 +768,7 @@ fn message_target(
         place,
         row: u32::try_from(row).unwrap_or(u32::MAX),
         thread_root,
+        channel: hex(&msgs[row].channel),
     })
 }
 
@@ -1507,6 +1569,7 @@ fn msg_view(
         counts,
         poll: None,
         event: None,
+        channel: hex(&m.channel),
     }
 }
 
@@ -1602,13 +1665,42 @@ fn group_msg_view(
     Some(view)
 }
 
-fn group_msg_views(e: &Engine, g: usize) -> Vec<MessageView> {
+fn group_msg_views_where(
+    e: &Engine,
+    g: usize,
+    mut keep: impl FnMut(&Msg) -> bool,
+) -> Vec<MessageView> {
     let x = &e.data.groups[g];
     let reactions = x.reactions_by_message();
     let threads = e.group_threads(g);
     let quotes = quote_rows(&x.messages);
     (0..x.messages.len())
+        .filter(|row| keep(&x.messages[*row]))
         .filter_map(|row| group_msg_view(e, g, row, &reactions, threads.as_ref(), &quotes))
+        .collect()
+}
+
+fn group_msg_views(e: &Engine, g: usize) -> Vec<MessageView> {
+    group_msg_views_where(e, g, |_| true)
+}
+
+/// Positions of full-history `rows` in the filtered view `keep` builds.
+/// Search results are display positions only; mutations still use stable keys.
+fn filtered_view_rows(
+    messages: &[Msg],
+    rows: Vec<usize>,
+    mut keep: impl FnMut(&Msg) -> bool,
+) -> Vec<u32> {
+    let positions: std::collections::HashMap<usize, usize> = messages
+        .iter()
+        .enumerate()
+        .filter(|(_, m)| keep(m))
+        .enumerate()
+        .map(|(view, (row, _))| (row, view))
+        .collect();
+    rows.into_iter()
+        .filter_map(|row| positions.get(&row))
+        .map(|row| u32::try_from(*row).unwrap_or(u32::MAX))
         .collect()
 }
 
@@ -2186,6 +2278,123 @@ impl Account {
         self.with_group(group, |e, g| group_msg_views(e, g))
     }
 
+    /// ADR-074: active channels first, then former channels with rows left.
+    pub fn group_channels(&self, group: u32) -> Result<Vec<ChannelView>> {
+        self.with_group(group, |e, g| {
+            let mut out: Vec<ChannelView> = e
+                .group_channel_infos(g)
+                .unwrap_or_default()
+                .into_iter()
+                .map(channel_view)
+                .collect();
+            out.extend(
+                e.former_channel_infos(g)
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(channel_view),
+            );
+            out
+        })
+    }
+
+    /// ADR-074: whether this device may write the channel register. This is
+    /// deliberately separate from `GroupView.main_admin`: unlike token-based
+    /// group administration, every device of the main admin may write it.
+    pub fn can_edit_group_channels(&self, group: u32) -> Result<bool> {
+        self.with_group(group, |e, g| e.can_edit_channels(g))
+    }
+
+    /// ADR-074: creates a custom channel; its id in the hex form views use.
+    pub fn create_group_channel(&self, group: u32, name: String) -> Result<String> {
+        Ok(self.with_group(group, |e, g| {
+            e.create_group_channel(g, &name).map(|id| hex(&id))
+        })??)
+    }
+
+    pub fn rename_group_channel(&self, group: u32, channel: String, name: String) -> Result<()> {
+        let channel = channel_key(&channel)?;
+        Ok(self.with_group(group, |e, g| e.rename_group_channel(g, channel, &name))??)
+    }
+
+    pub fn remove_group_channel(&self, group: u32, channel: String) -> Result<()> {
+        let channel = channel_key(&channel)?;
+        Ok(self.with_group(group, |e, g| e.remove_group_channel(g, channel))??)
+    }
+
+    /// Moves `channel` to zero-based `position` among the custom channels.
+    pub fn move_group_channel(&self, group: u32, channel: String, position: u32) -> Result<()> {
+        let channel = channel_key(&channel)?;
+        Ok(self.with_group(group, |e, g| {
+            e.move_group_channel(g, channel, position as usize)
+        })??)
+    }
+
+    /// Rows of exactly one channel, oldest first.
+    pub fn group_channel_messages(&self, group: u32, channel: String) -> Result<Vec<MessageView>> {
+        let channel = channel_key(&channel)?;
+        Ok(self.with_group(group, |e, g| {
+            if !e.data.groups[g].channel_known(&channel) {
+                return Err(String::from("no such channel"));
+            }
+            Ok(group_msg_views_where(e, g, |m| m.channel == channel))
+        })??)
+    }
+
+    /// Rows of every former channel together, oldest first; each view carries
+    /// its channel id, so the app can group them without trusting names.
+    pub fn former_group_messages(&self, group: u32) -> Result<Vec<MessageView>> {
+        self.with_group(group, |e, g| {
+            let active: Vec<_> = e.data.groups[g]
+                .channels
+                .as_ref()
+                .map(|w| w.channels.iter().map(|c| c.id).collect())
+                .unwrap_or_default();
+            group_msg_views_where(e, g, |m| {
+                m.channel != termchat_core::proto::GENERAL_CHANNEL && !active.contains(&m.channel)
+            })
+        })
+    }
+
+    /// ADR-074: rows matching `query` in one channel, oldest first. Each
+    /// number is a position in `group_channel_messages` for that channel.
+    pub fn search_group_channel_rows(
+        &self,
+        group: u32,
+        channel: String,
+        query: String,
+    ) -> Result<Vec<u32>> {
+        let channel = channel_key(&channel)?;
+        Ok(self.with_group(group, |e, g| {
+            if !e.data.groups[g].channel_known(&channel) {
+                return Err(String::from("no such channel"));
+            }
+            let rows = engine::search_channel_rows(&e.data.groups[g].messages, channel, &query);
+            Ok::<_, String>(filtered_view_rows(&e.data.groups[g].messages, rows, |m| {
+                m.channel == channel
+            }))
+        })??)
+    }
+
+    /// Rows matching `query` in the shared former-channel view. Each number
+    /// is a position in `former_group_messages`.
+    pub fn search_former_group_rows(&self, group: u32, query: String) -> Result<Vec<u32>> {
+        Ok(self.with_group(group, |e, g| {
+            let active: Vec<_> = e.data.groups[g]
+                .channels
+                .as_ref()
+                .map(|w| w.channels.iter().map(|c| c.id).collect())
+                .unwrap_or_default();
+            let keep = |m: &Msg| {
+                m.channel != termchat_core::proto::GENERAL_CHANNEL && !active.contains(&m.channel)
+            };
+            let rows = engine::search_rows(&e.data.groups[g].messages, &query)
+                .into_iter()
+                .filter(|row| keep(&e.data.groups[g].messages[*row]))
+                .collect();
+            Ok::<_, String>(filtered_view_rows(&e.data.groups[g].messages, rows, keep))
+        })??)
+    }
+
     /// ADR-071: rows matching `query` in one contact's visible history,
     /// oldest first. The per-chat filter is transient, not an identity.
     pub fn search_rows(&self, index: u32, query: String) -> Result<Vec<u32>> {
@@ -2357,6 +2566,12 @@ impl Account {
         Ok(self.with_group(group, |e, g| e.send_group(g, &text))??)
     }
 
+    /// ADR-074: `text` in one channel. It is never silently moved to `#general`.
+    pub fn send_group_in_channel(&self, group: u32, channel: String, text: String) -> Result<()> {
+        let channel = channel_key(&channel)?;
+        Ok(self.with_group(group, |e, g| e.send_group_in_channel(g, channel, &text))??)
+    }
+
     pub fn poll(
         &self,
         group: String,
@@ -2385,6 +2600,22 @@ impl Account {
         self.with_poll(&group, &author, id, Engine::close_poll)
     }
 
+    /// ADR-074: a poll in one channel.
+    pub fn poll_in_channel(
+        &self,
+        group: String,
+        channel: String,
+        question: String,
+        options: Vec<String>,
+        multi: bool,
+    ) -> Result<()> {
+        let channel = channel_key(&channel)?;
+        self.with_group_id(&group, |e, g| {
+            e.poll_in_channel(g, channel, &question, options, multi)
+                .map(|_| ())
+        })
+    }
+
     pub fn event(
         &self,
         group: String,
@@ -2395,6 +2626,23 @@ impl Account {
     ) -> Result<()> {
         self.with_group_id(&group, |e, g| {
             e.event(g, &title, starts_at, duration, place).map(|_| ())
+        })
+    }
+
+    /// ADR-074: an event in one channel.
+    pub fn event_in_channel(
+        &self,
+        group: String,
+        channel: String,
+        title: String,
+        starts_at: u64,
+        duration: Option<u32>,
+        place: Option<String>,
+    ) -> Result<()> {
+        let channel = channel_key(&channel)?;
+        self.with_group_id(&group, |e, g| {
+            e.event_in_channel(g, channel, &title, starts_at, duration, place)
+                .map(|_| ())
         })
     }
 
@@ -2441,6 +2689,29 @@ impl Account {
                 .collect();
             match now == id {
                 true => e.send_group_file(g, &name, bytes),
+                false => Err(MOVED.into()),
+            }
+        })??)
+    }
+
+    /// As `send_group_file`, into one channel (ADR-074).
+    pub fn send_group_file_in_channel(
+        &self,
+        group: u32,
+        id: String,
+        channel: String,
+        name: String,
+        bytes: Vec<u8>,
+    ) -> Result<()> {
+        let channel = channel_key(&channel)?;
+        Ok(self.with_group(group, |e, g| {
+            let now: String = e.data.groups[g]
+                .id
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect();
+            match now == id {
+                true => e.send_group_file_in_channel(g, channel, &name, bytes),
                 false => Err(MOVED.into()),
             }
         })??)
@@ -2681,15 +2952,40 @@ impl Account {
         Ok(n as u32)
     }
 
-    /// The group on screen (`None`: none): its messages are read as they come.
+    /// The group's `#general` channel on screen (`None`: none): its messages
+    /// are read as they come. Kept for existing callers; new channel screens
+    /// call `open_group_channel` or `open_former_group_channels`.
     pub fn open_group(&self, group: Option<u32>) {
         let mut e = self.lock();
-        let g = group.and_then(|g| usize::try_from(g).ok());
-        let id = g.and_then(|g| e.data.groups.get(g)).map(|x| x.id);
-        if let Some(g) = g.filter(|_| id.is_some()) {
-            e.data.groups[g].unread = 0;
+        let Some(g) = group.and_then(|g| usize::try_from(g).ok()) else {
+            e.close_group_feed();
+            return;
+        };
+        if g < e.data.groups.len() {
+            let _ = e.open_group_feed(
+                g,
+                engine::GroupFeed::Channel(termchat_core::proto::GENERAL_CHANNEL),
+            );
+        } else {
+            e.close_group_feed();
         }
-        e.open_group = id;
+    }
+
+    /// ADR-074: one channel of the group on screen; only its unread count clears.
+    pub fn open_group_channel(&self, group: u32, channel: String) -> Result<()> {
+        let channel = channel_key(&channel)?;
+        self.with_group(group, |e, g| {
+            e.open_group_feed(g, engine::GroupFeed::Channel(channel))
+        })?
+        .map_err(Into::into)
+    }
+
+    /// ADR-074: the shared former-channel view on screen.
+    pub fn open_former_group_channels(&self, group: u32) -> Result<()> {
+        self.with_group(group, |e, g| {
+            e.open_group_feed(g, engine::GroupFeed::Former)
+        })?
+        .map_err(Into::into)
     }
 
     /// The chat on screen (`None`: none): its messages are read as they come.
@@ -2711,6 +3007,21 @@ impl Account {
 
     pub fn send_group_later(&self, group: u32, text: String, at: u64) -> Result<()> {
         Ok(self.with_group(group, |e, g| e.send_group_later(g, &text, at))??)
+    }
+
+    /// ADR-074: send `text` later in one channel. The entry keeps that id even
+    /// if the channel is removed before the time comes.
+    pub fn send_group_later_in_channel(
+        &self,
+        group: u32,
+        channel: String,
+        text: String,
+        at: u64,
+    ) -> Result<()> {
+        let channel = channel_key(&channel)?;
+        Ok(self.with_group(group, |e, g| {
+            e.send_group_later_in_channel(g, channel, &text, at)
+        })??)
     }
 
     /// PLAN Q4: remind us of message `msg` (its `MessageView` id) there at
@@ -2785,6 +3096,31 @@ impl Account {
 
     pub fn set_group_draft(&self, group: u32, text: String) {
         let _ = self.with_group(group, |e, g| e.data.groups[g].draft = text);
+    }
+
+    /// ADR-074: the draft of one channel; zero is the group's general draft.
+    /// Former channels keep theirs while their rows remain.
+    pub fn group_channel_draft(&self, group: u32, channel: String) -> Result<String> {
+        let channel = channel_key(&channel)?;
+        Ok(self.with_group(group, |e, g| {
+            let x = &e.data.groups[g];
+            if !x.channel_visible(&channel) {
+                return Err(String::from("no such channel"));
+            }
+            Ok(x.channel_draft(&channel).to_string())
+        })??)
+    }
+
+    pub fn set_group_channel_draft(&self, group: u32, channel: String, text: String) -> Result<()> {
+        let channel = channel_key(&channel)?;
+        Ok(self.with_group(group, |e, g| {
+            let x = &mut e.data.groups[g];
+            if !x.channel_visible(&channel) {
+                return Err(String::from("no such channel"));
+            }
+            x.set_channel_draft(channel, text);
+            Ok(())
+        })??)
     }
 
     pub fn send(&self, index: u32, text: String) -> Result<()> {
@@ -3139,6 +3475,25 @@ impl Account {
         }?)
     }
 
+    /// ADR-074: as `forward` into a group, but into exactly one channel.
+    pub fn forward_group_in_channel(
+        &self,
+        from: Place,
+        msg: MessageKey,
+        group: u32,
+        channel: String,
+    ) -> Result<()> {
+        let _rt = runtime().enter();
+        let channel = channel_key(&channel)?;
+        let mut e = self.lock();
+        let what = forward_at(&e, &from, msg)?;
+        let g = usize::try_from(group).unwrap_or(usize::MAX);
+        if g >= e.data.groups.len() {
+            return Err(String::from("no such chat").into());
+        }
+        Ok(e.forward_group_in_channel(g, channel, what)?)
+    }
+
     /// The list is sorted by the app; the order of indices stays.
     pub fn set_pinned(&self, index: u32, on: bool) -> Result<()> {
         self.with(index, |e, i| e.edit(i, |c| c.pinned = on))
@@ -3193,6 +3548,34 @@ impl Account {
         self.with_group(group, |e, g| {
             e.cycle_group_mute(g);
         })
+    }
+
+    /// ADR-074: cycle one channel's mute like the group's: off, 1h, 1d,
+    /// always, off. Group and channel settings never replace each other.
+    pub fn next_group_channel_mute(&self, group: u32, channel: String) -> Result<()> {
+        let channel = channel_key(&channel)?;
+        self.with_group(group, |e, g| e.cycle_channel_mute(g, channel).map(|_| ()))?
+            .map_err(Into::into)
+    }
+
+    /// ADR-074: mute one channel for exactly `seconds` (`u64::MAX` means always).
+    pub fn mute_group_channel(&self, group: u32, channel: String, seconds: u64) -> Result<()> {
+        let channel = channel_key(&channel)?;
+        self.with_group(group, |e, g| {
+            let until = match seconds {
+                u64::MAX => u64::MAX,
+                seconds => engine::now().saturating_add(seconds),
+            };
+            e.set_channel_mute(g, channel, Some(until))
+        })?
+        .map_err(Into::into)
+    }
+
+    /// ADR-074: take one channel's mute off; the group mute is untouched.
+    pub fn unmute_group_channel(&self, group: u32, channel: String) -> Result<()> {
+        let channel = channel_key(&channel)?;
+        self.with_group(group, |e, g| e.set_channel_mute(g, channel, None))?
+            .map_err(Into::into)
     }
 
     /// Cycles the disappearing timer like Ctrl+T; returns the new one.
@@ -3397,6 +3780,31 @@ mod tests {
 
     fn wrapper() -> Arc<dyn StateWrapper> {
         Arc::new(TestWrap)
+    }
+
+    #[test]
+    fn filtered_search_positions_match_the_filtered_message_view() {
+        let mut general = Msg::default();
+        general.text = "general".into();
+        let mut dev = Msg::default();
+        dev.text = "dev".into();
+        dev.channel = [1; 16];
+        let messages = vec![general, dev];
+        assert_eq!(
+            filtered_view_rows(&messages, vec![1], |m| m.channel == [1; 16]),
+            vec![0]
+        );
+    }
+
+    #[test]
+    fn a_channel_key_reads_only_32_hex_characters() {
+        let id = [7; 16];
+        assert_eq!(channel_key(&hex(&id)).unwrap(), id);
+        assert!(channel_key("00").is_err());
+        assert!(channel_key(&"0".repeat(32)).is_ok());
+        assert!(channel_key(&"g0".repeat(16)).is_err());
+        assert!(channel_key(&"00".repeat(17)).is_err());
+        assert!(channel_key(&"é".repeat(16)).is_err());
     }
 
     #[test]
