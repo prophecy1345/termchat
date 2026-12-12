@@ -31,6 +31,8 @@ Website: [termchat.app](https://termchat.app).
 brew install prophecy1345/tap/termchat    # or: curl -fsSL https://raw.githubusercontent.com/prophecy1345/termchat/main/scripts/install.sh | sh
 ```
 
+<p align="center"><img src="docs/demo/demo.gif" alt="termchat.app demo: two terminals chat, compare safety numbers, and termchat ask waits for a yes" width="800"></p>
+
 <table>
 <tr>
 <td width="50%" valign="top"><img src="site/public/preview.png" alt="termchat.app in the terminal"></td>

@@ -30,6 +30,8 @@ English: [README.md](README.md).
 brew install prophecy1345/tap/termchat    # или: curl -fsSL https://raw.githubusercontent.com/prophecy1345/termchat/main/scripts/install.sh | sh
 ```
 
+<p align="center"><img src="docs/demo/demo.gif" alt="демо termchat.app: два терминала переписываются, сверяют номер безопасности, termchat ask ждёт «да»" width="800"></p>
+
 <table>
 <tr>
 <td width="50%" valign="top"><img src="site/public/preview.png" alt="termchat.app в терминале"></td>
