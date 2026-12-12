@@ -4770,7 +4770,8 @@ mod tests {
     }
     #[tokio::test(flavor = "multi_thread")]
     async fn former_channels_take_no_later_send() {
-        let dir = std::env::temp_dir().join(format!("termchat-channels-{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("termchat-former-channels-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap_or_default();
         let setup = termchat_engine::Setup {

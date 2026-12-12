@@ -4338,7 +4338,10 @@ mod tests {
     fn a_search_hit_in_another_channel_keeps_its_thread() {
         let rt = tokio::runtime::Runtime::new().unwrap();
         let _rt = rt.enter();
-        let dir = std::env::temp_dir().join(format!("termchat-gui-search-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!(
+            "termchat-gui-search-channel-{}",
+            std::process::id()
+        ));
         let setup = termchat_engine::Setup {
             relay_url: "ws://127.0.0.1:9/",
             onion_url: None,
