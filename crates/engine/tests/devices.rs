@@ -1361,3 +1361,68 @@ async fn a_reader_refused_for_one_device_refuses_them_all() {
     assert_eq!(e[2].invite_to_group(g, i), Ok(()), "can be asked again");
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+/// ADR-074, test 4: the confirmed channel register reaches a member's linked
+/// device through the contact's device channel, byte-for-byte and once.
+#[tokio::test(flavor = "multi_thread")]
+async fn channel_copy_reaches_a_members_linked_device() {
+    let url = start_relay().await;
+    let dir =
+        std::env::temp_dir().join(format!("termchat-devices-channels-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut e = linked_with_bob(&dir, &url).await;
+    let (alice, laptop) = (e[0].me(), e[1].me());
+    pump(&mut e, |e| {
+        let i = e[2].index(&alice).unwrap();
+        e[2].data.contacts[i]
+            .their_devices
+            .as_ref()
+            .is_some_and(|d| d.devices.len() == 2)
+    })
+    .await;
+    let i = e[2].index(&alice).unwrap();
+    e[2].data.contacts[i].understands = termchat_core::proto::GROUP_CHANNELS_LEVEL;
+
+    let g = e[2].create_group("trip").unwrap();
+    pump(&mut e, |e| e[2].data.groups[0].reader.is_some()).await;
+    let dev = termchat_core::proto::Channel {
+        id: [1; 16],
+        name: "dev".into(),
+    };
+    e[2].set_group_channels(g, vec![dev]).unwrap();
+    pump(&mut e, |e| e[2].data.groups[0].channels_heard.is_some()).await;
+    let heard = e[2].data.groups[0].channels_heard.clone().unwrap();
+
+    let i = e[2].index(&alice).unwrap();
+    e[2].invite_to_group(g, i).unwrap();
+    pump(&mut e, |e| e[0].data.group_invites.len() == 1).await;
+    e[0].accept_group(0).unwrap();
+    pump(&mut e, |e| {
+        e[1].data
+            .groups
+            .first()
+            .and_then(|g| g.channels.as_ref())
+            .is_some_and(|w| !w.broadcast)
+    })
+    .await;
+
+    let copied = e[1].data.groups[0].channels.as_ref().unwrap();
+    assert_eq!(copied.seq, heard.seq);
+    assert_eq!(copied.device, heard.device);
+    assert_eq!(copied.channels, heard.channels);
+    assert!(e[1].data.groups[0].channels_heard.is_none());
+    assert!(
+        e[1].group_modlog(0)
+            .iter()
+            .all(|r| !r.action.contains("channel"))
+    );
+    assert_eq!(
+        e[2].data.groups[0]
+            .channels_sent
+            .iter()
+            .filter(|k| **k == laptop)
+            .count(),
+        1
+    );
+    std::fs::remove_dir_all(&dir).unwrap();
+}

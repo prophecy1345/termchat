@@ -759,3 +759,60 @@ async fn a_reader_the_relay_refused_can_be_asked_again() {
     );
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+/// ADR-074, test 4: with no contact path to the main admin, the confirmed
+/// channel register rides the reader-queue key share as a one-to-one copy.
+#[tokio::test(flavor = "multi_thread")]
+async fn channel_copy_reaches_a_stranger_through_the_reader_queue() {
+    let (mut e, _url, dir) = world("channel-reader").await;
+    group_with_helper(&mut e).await;
+    let dev = termchat_proto::Channel {
+        id: [1; 16],
+        name: "dev".into(),
+    };
+    e[ALICE].set_group_channels(0, vec![dev]).unwrap();
+    pump(&mut e, |e| {
+        [ALICE, BOB, CAROL]
+            .iter()
+            .all(|&x| e[x].data.groups[0].channels_heard.is_some())
+    })
+    .await;
+    let heard = e[ALICE].data.groups[0].channels_heard.clone().unwrap();
+
+    befriend(&mut e, DAVE, BOB).await;
+    assert!(e[ALICE].index(&e[DAVE].me()).is_none());
+    invite(&mut e, BOB, DAVE).await;
+    pump(&mut e, |e| {
+        members(&e[ALICE]) == 4
+            && e[DAVE]
+                .data
+                .groups
+                .first()
+                .and_then(|g| g.channels.as_ref())
+                .is_some_and(|w| !w.broadcast)
+    })
+    .await;
+
+    let copied = e[DAVE].data.groups[0].channels.as_ref().unwrap();
+    assert_eq!(copied.seq, heard.seq);
+    assert_eq!(copied.device, heard.device);
+    assert_eq!(copied.channels, heard.channels);
+    assert!(e[DAVE].data.groups[0].channels_heard.is_none());
+    assert!(
+        e[DAVE]
+            .group_modlog(0)
+            .iter()
+            .all(|r| !r.action.contains("channel"))
+    );
+    assert_eq!(
+        e[ALICE].data.groups[0]
+            .channels_sent
+            .iter()
+            .filter(|k| **k == e[DAVE].me())
+            .count(),
+        1
+    );
+    assert!(e[BOB].data.groups[0].channels_sent.is_empty());
+
+    std::fs::remove_dir_all(&dir).unwrap();
+}
