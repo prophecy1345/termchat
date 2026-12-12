@@ -207,7 +207,7 @@ fun News(m: Model) = Panel(m, "What's new") {
     LaunchedEffect(Unit) { a?.newsSeen() }
     a?.update()?.let {
         Text("termchat.app $it is out", style = Tc.name.copy(color = Tc.lime))
-        Text("Update from where you installed it: F-Droid, or the APK on github.com/prophecy1345/termchat/releases.", style = Tc.mono)
+        Text("Update from where you installed it: Google Play, or the APK on github.com/prophecy1345/termchat/releases.", style = Tc.mono)
         Line()
     }
     val entries = remember {
