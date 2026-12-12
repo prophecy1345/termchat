@@ -209,6 +209,8 @@ internal fun LaterStrip(
                     val label = when {
                         l.rung -> "Reminder"
                         l.remind -> "Remind ${laterAt(context, l.at)}"
+                        // Past due and still here: held, as for a removed channel (ADR-074).
+                        l.at.toLong() * 1000 <= System.currentTimeMillis() -> "Due, not sent"
                         else -> "Later ${laterAt(context, l.at)}"
                     }
                     Text("$label · ${l.text.lineSequence().first()}", style = Tc.small, maxLines = 2,

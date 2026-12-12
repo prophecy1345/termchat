@@ -229,7 +229,7 @@ class Model(private val context: Context) : Listener {
             is Event.WipeAnyway -> { leaving = false; wipeAnyway = event.why }
             is Event.Wiped -> wiped(event.note)
             is Event.Alert -> alert(event.index)
-            is Event.GroupAlert -> alert(null, event.index)
+            is Event.GroupAlert -> alert(null, event.index, event.inView)
             is Event.Invite -> { readyInvite = event.text; syncPush() }
             is Event.Reminder -> reminded(event.at)
         }
@@ -296,10 +296,11 @@ class Model(private val context: Context) : Listener {
     }
 
     /** "New message", nothing else, and only when the chat is not in front of the user. */
-    private fun alert(index: UInt?, group: UInt? = null) {
+    private fun alert(index: UInt?, group: UInt? = null, inView: Boolean = true) {
         val open = (screen as? Screen.Chat)?.index
         val openGroup = (screen as? Screen.Group)?.index
-        val inFront = if (group != null) openGroup == group else open != null && open == index
+        // ADR-074: another channel of the open group still alerts.
+        val inFront = if (group != null) openGroup == group && inView else open != null && open == index
         if (!notify || (visible && inFront)) return
         context.getSystemService(android.app.NotificationManager::class.java)
             .notify(ID_MESSAGE, notification(context, CHANNEL_MESSAGES, "New message"))

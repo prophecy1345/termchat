@@ -38,22 +38,25 @@ fun Group(m: Model, index: UInt, target: JumpTarget? = null) {
     val a = m.account ?: return
     @Suppress("UNUSED_EXPRESSION") m.version
     val g = a.groups().firstOrNull { it.index == index } ?: return run { m.screen = Screen.Chats }
-    val all = runCatching { a.groupMessages(index) }.getOrDefault(emptyList())
     // ADR-074: the open channel; GENERAL_CHANNEL until another is chosen.
     val channel = m.groupChannel[g.id] ?: GENERAL_CHANNEL
     val channels = runCatching { a.groupChannels(index) }.getOrDefault(emptyList())
     val formerIds = channels.filter { it.former }.map { it.id }.toSet()
     val feedOf: (String) -> String = { id -> if (id in formerIds) FORMER_CHANNELS else id }
-    val messages = all.filter { feedOf(it.channel) == channel }
+    // Only the open channel crosses from Rust (audit 2026-12-12, finding 15).
+    val messages = runCatching {
+        if (channel == FORMER_CHANNELS) a.formerGroupMessages(index) else a.groupChannelMessages(index, channel)
+    }.getOrDefault(emptyList())
     // ADR-064: the pin bar and the menu items it drives.
     val canPinGroup = runCatching { a.canPinGroup(index) }.getOrDefault(false)
     val groupPin = runCatching { a.groupPinned(index) }.getOrNull()
     // ADR-064: a long press on the pin bar opens the pinned message's menu.
     var pinMenu by remember(index) { mutableStateOf(false) }
-    var text by remember(index, channel) {
+    val savedDraft = {
         val saved = if (channel == FORMER_CHANNELS) "" else runCatching { a.groupChannelDraft(index, channel) }.getOrDefault("")
-        mutableStateOf(TextFieldValue(saved, TextRange(saved.length)))
+        TextFieldValue(saved, TextRange(saved.length))
     }
+    var text by remember(index, channel) { mutableStateOf(savedDraft()) }
     val focus = remember(index) { FocusRequester() }
     // "members", "invite", "leave", "stepdown", "make:", "unmake:", "hand:" or
     // "handleave:" and a fingerprint (ADR-042), or a member's fingerprint to remove.
@@ -72,8 +75,9 @@ fun Group(m: Model, index: UInt, target: JumpTarget? = null) {
     var changeEvent by remember(g.id) { mutableStateOf<Triple<String, ULong, app.termchat.engine.EventView>?>(null) }
     // Messages picked to delete on this device; `null`: not picking.
     var picked by remember(index) { mutableStateOf<Set<Picked>?>(null) }
+    // The LaunchedEffect below opens the channel itself: opening the group
+    // first would read #general's unread (audit 2026-12-12, finding 11).
     DisposableEffect(index) {
-        a.openGroup(index)
         onDispose { if (m.account === a) a.openGroup(null) }
     }
     LaunchedEffect(m.version, channel) {
@@ -147,7 +151,8 @@ fun Group(m: Model, index: UInt, target: JumpTarget? = null) {
                 pendingTarget = null
             } else {
                 // ADR-074: the target may live in another channel.
-                val there = all.firstOrNull { sameMessageKey(messageKeyOf(it), wanted.key) }
+                val there = runCatching { a.groupMessages(index) }.getOrDefault(emptyList())
+                    .firstOrNull { sameMessageKey(messageKeyOf(it), wanted.key) }
                 if (there == null || feedOf(there.channel) == channel) pendingTarget = null
                 else m.groupChannel[g.id] = feedOf(there.channel)
             }
@@ -190,7 +195,8 @@ fun Group(m: Model, index: UInt, target: JumpTarget? = null) {
                             if (msg.fileName == null && msg.id != null) m.screen = Screen.Thread(index, msg.threadRoot ?: key)
                             else compose = Triple(key, false, msg.text.lineSequence().first())
                         }
-                        "edit" -> { compose = Triple(key, true, ""); text = TextFieldValue(msg.text, TextRange(msg.text.length)); a.setGroupDraft(index, "") }
+                        // The channel's draft stays saved while an edit borrows the field.
+                        "edit" -> { compose = Triple(key, true, ""); text = TextFieldValue(msg.text, TextRange(msg.text.length)) }
                         "delete" -> unsend = key
                         "mod-delete" -> moddelete = key
                         "copy" -> copySensitive(context, msg.text)
@@ -301,7 +307,7 @@ fun Group(m: Model, index: UInt, target: JumpTarget? = null) {
                     if (edit) "Editing your message" else "Answering: $label",
                     Tc.mono, Tc.lime, Modifier.weight(1f),
                 )
-                IconTap("close", "Cancel") { if (edit) text = TextFieldValue(); compose = null }
+                IconTap("close", "Cancel") { if (edit) text = savedDraft(); compose = null }
             }
         }
         picked?.let { p ->
@@ -352,7 +358,11 @@ fun Group(m: Model, index: UInt, target: JumpTarget? = null) {
                             cm.second -> a.editGroupMessage(index, cm.first, text.text)
                             else -> a.replyGroup(index, cm.first, text.text)
                         }
-                    }.onSuccess { a.setGroupChannelDraft(index, channel, ""); text = TextFieldValue(); compose = null; m.note = ""; m.changed() }.onFailure(fail)
+                    }.onSuccess {
+                        if (compose?.second == true) text = savedDraft()
+                        else { a.setGroupChannelDraft(index, channel, ""); text = TextFieldValue() }
+                        compose = null; m.note = ""; m.changed()
+                    }.onFailure(fail)
                 }
                 LaterMenu(later, { later = false }) { at ->
                     runCatching { a.sendGroupLaterInChannel(index, channel, text.text, at) }
@@ -366,10 +376,10 @@ fun Group(m: Model, index: UInt, target: JumpTarget? = null) {
     when (val d = dialog) {
         null -> {}
         "new-poll" -> NewPoll({ dialog = null }) { question, options, multi ->
-            runCatching { a.pollInChannel(g.id, writeChannel(channel), question, options, multi) }.onSuccess { m.changed() }
+            runCatching { a.pollInChannel(g.id, channel, question, options, multi) }.onSuccess { m.changed() }
         }
         "new-event" -> NewEvent(close = { dialog = null }) { title, at, duration, place ->
-            runCatching { a.eventInChannel(g.id, writeChannel(channel), title, at, duration, place) }.onSuccess { m.changed() }
+            runCatching { a.eventInChannel(g.id, channel, title, at, duration, place) }.onSuccess { m.changed() }
         }
         "members" -> Members(m, g, { dialog = it }) { dialog = null }
         "channels" -> Channels(m, g, channel, { m.groupChannel[g.id] = it; compose = null; dialog = null }) { dialog = null }
@@ -526,8 +536,9 @@ private fun GroupHeader(m: Model, g: GroupView, channels: List<app.termchat.engi
                 item("Members") { ask("members") }
                 if (offered || canEdit) item("Channels") { ask("channels") }
                 item("Moderation log") { ask("modlog") }
-                if (!g.left) item("New poll") { ask("new-poll") }
-                if (!g.left) item("New event") { ask("new-event") }
+                // Former channels are read-only (audit 2026-12-12, finding 7).
+                if (!g.left && channel != FORMER_CHANNELS) item("New poll") { ask("new-poll") }
+                if (!g.left && channel != FORMER_CHANNELS) item("New event") { ask("new-event") }
                 if (!g.left) item("Your group profile") { ask("profile") }
                 // ADR-069, rule 18: only the main admin with a pack to attach, or a group that has one.
                 if (runCatching { a.groupPackMenu(g.index) || a.groupPack(g.index) != null }.getOrDefault(false)) item("Group emoji pack") { ask("pack") }
@@ -849,9 +860,6 @@ fun Confirm(m: Model, title: String, body: String, yes: String, close: () -> Uni
 /** ADR-074: `#general`'s id in hex, and the shared view of former channels. */
 internal const val GENERAL_CHANNEL = "00000000000000000000000000000000"
 internal const val FORMER_CHANNELS = "former"
-
-/** Where new content goes: the former view is read-only, so `#general`. */
-private fun writeChannel(channel: String) = if (channel == FORMER_CHANNELS) GENERAL_CHANNEL else channel
 
 /** ADR-074: the group's channels; the main admin creates, renames, moves and deletes them. */
 @Composable
