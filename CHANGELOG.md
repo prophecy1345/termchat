@@ -3,6 +3,27 @@
 Shown inside termchat.app: Ctrl+P, n in the terminal, Settings → What's new in
 the desktop app.
 
+## 0.74.0
+
+- **Channels in a group.** A group starts with `#general` and looks as
+  before. The main admin can add up to 16 channels such as `#dev` from
+  Channels in the group menu (Ctrl+R, then c in the terminal). The group
+  header shows the open channel and the unread count in the others; each
+  channel keeps its own draft and can be muted on its own. A reply lands in
+  its parent's channel. A deleted channel's messages stay read-only under
+  Former channels. Every member reads every channel. The channel travels
+  inside the group's encryption, in the same message as the post. Everyone
+  in the group needs 0.74.0: older apps show only `#general`.
+- **Group messages no longer go missing for one member in a burst.** The
+  relay paced each member's copy of a group message a second time and could
+  skip it while the sender saw it accepted. It now paces a group once.
+- **Fixes from an internal review:** a group document could show Sent with
+  a chunk missing; a message held for later could vanish after a restart or
+  read "in 1m" for ever; the terminal could edit the wrong message when an
+  older one expired; removing an AI key or sending a document could report
+  success when the save failed; messages held while you were timed out now
+  go when the timeout ends.
+
 ## 0.73.0
 
 - **Mention labels in a group.** The main admin can give members labels

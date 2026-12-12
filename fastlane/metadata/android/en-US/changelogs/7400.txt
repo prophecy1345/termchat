@@ -1,0 +1,1 @@
+Channels in a group: the main admin can add up to 16 channels such as #dev. Each channel has its own draft, unread count and mute; every member reads every channel. The channel stays inside the group encryption. Group messages no longer go missing for one member in a burst. Everyone needs 0.74.0: older apps show only #general.

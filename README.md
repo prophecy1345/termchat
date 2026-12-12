@@ -62,7 +62,7 @@ The one exception is optional and off until you add it: an
 It is not a person and not end-to-end encrypted, and only what you send in
 its chat goes to the provider.
 
-So there is no bot platform, no channels, no directory and nothing to search:
+So there is no bot platform, no public channels, no directory and nothing to search:
 nobody reaches you unless you let them in. And every contact gets the same
 tools: verify, mute, block, report, disappearing messages, the same
 encryption.
