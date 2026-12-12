@@ -3,6 +3,15 @@
 Shown inside termchat.app: Ctrl+P, n in the terminal, Settings → What's new in
 the desktop app.
 
+## 0.73.0
+
+- **Mention labels in a group.** The main admin can give members labels
+  such as `backend` or `design` in Members (Mention labels; b in the
+  terminal). Anyone in the group can then write `@backend` to reach just
+  those people, even if they muted the group. Do not disturb still silences
+  it. Labels are shared inside the group's encryption; the relay sees only
+  ciphertext. Up to 16 labels and 64 assignments per group.
+
 ## 0.72.0
 
 - **@all in a group.** The main admin and the other admins can write `@all`
