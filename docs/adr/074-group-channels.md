@@ -1,6 +1,6 @@
 # ADR-074: channels inside a private group
 
-Status: **proposed**. Date: 2026-12-12. Русская версия: [074-group-channels.ru.md](074-group-channels.ru.md). PLAN.md W1. Builds on [ADR-027](027-small-private-groups.md), [ADR-042](042-group-admins.md), [ADR-069](069-group-emoji-pack.md) and [ADR-072](072-group-mentions.md). No relay change.
+Status: **accepted 2026-12-12**. Date: 2026-12-12. Русская версия: [074-group-channels.ru.md](074-group-channels.ru.md). PLAN.md W1. Builds on [ADR-027](027-small-private-groups.md), [ADR-042](042-group-admins.md), [ADR-069](069-group-emoji-pack.md) and [ADR-072](072-group-mentions.md). No relay change.
 
 ## Context
 
@@ -132,6 +132,8 @@ A name describes a topic inside E2EE. Rules 14 and 15 exclude personal fields, p
 
 ## Consequences and limits
 
+Later, when versions without W1 are gone, the two sends can become one wrapper body. That needs its own amendment; nothing changes now.
+
 W8 still needs a separate assessment of key sharing and queue load at 100–200 members. A avoids multiplying keys by channel count but extra frames still reach every reader. K2 can reuse ids and views where the whole organisation shares access. Neither larger groups nor restricted organisation channels are approved here.
 
 ## Rejected alternatives
@@ -162,3 +164,5 @@ First land decoding, register, catch-up, persistence and mixed-version tests. Th
 2. Keep list changes with the main admin, general fixed first, 16 channels in total and names up to 24 characters?
 3. Keep earlier history readable, one group pin and group-wide mention audiences with the same exceptions to both mutes?
 4. Treat channels as ordinary group conversation with a selector only from the second channel and launch creation on all three clients together?
+
+The owner answered yes to all four questions on 2026-12-12. The work is split into three slices: wire format and register, then engine and FFI, then the three interfaces and guides.
