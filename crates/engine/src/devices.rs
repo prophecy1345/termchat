@@ -1032,6 +1032,14 @@ impl Engine {
                 self.data.contacts[i].device_outbox.remove(n);
                 continue;
             }
+            if let Body::GroupChannels { group, .. } = &body
+                && !self.data.groups.iter().enumerate().any(|(g, state)| {
+                    state.id == *group && state.owner(&d) == Some(key) && self.can_edit_channels(g)
+                })
+            {
+                self.data.contacts[i].device_outbox.remove(n);
+                continue;
+            }
             let addr = self.data.contacts[i]
                 .device_addrs
                 .iter()
@@ -1248,9 +1256,14 @@ impl Engine {
             if !c.own && l.understands > c.understands {
                 let labels = c.understands < proto::GROUP_LABELS_LEVEL
                     && l.understands >= proto::GROUP_LABELS_LEVEL;
+                let channels = c.understands < proto::GROUP_CHANNELS_LEVEL
+                    && l.understands >= proto::GROUP_CHANNELS_LEVEL;
                 c.understands = l.understands;
                 if labels {
                     self.catch_up_labels(i);
+                }
+                if channels {
+                    self.catch_up_channels(i);
                 }
                 self.persist();
             }

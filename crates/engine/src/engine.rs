@@ -37,6 +37,8 @@ mod large;
 pub use large::{DocumentRead, PendingOffer, SealedOffer};
 #[path = "ai_impl.rs"]
 mod ai_impl;
+#[path = "channels.rs"]
+mod channels;
 #[path = "labels.rs"]
 mod labels;
 #[path = "notes.rs"]
@@ -1161,6 +1163,7 @@ impl Engine {
         engine.redraw_status_waits();
         engine.requeue_unheard_packs();
         engine.requeue_unheard_labels();
+        engine.requeue_unheard_channels();
         // ADR-051 amendment 1, addition: late answers kept before it.
         if engine.data.redact_secrets() | ai_outbox {
             engine.persist();
@@ -3029,12 +3032,17 @@ impl Engine {
                 let news = level > c.understands;
                 let labels =
                     c.understands < proto::GROUP_LABELS_LEVEL && level >= proto::GROUP_LABELS_LEVEL;
+                let channels = c.understands < proto::GROUP_CHANNELS_LEVEL
+                    && level >= proto::GROUP_CHANNELS_LEVEL;
                 // ADR-046 amendment 2: one of our devices reads notes from now.
                 let reads_notes =
                     c.own && c.understands < proto::NOTES_LEVEL && level >= proto::NOTES_LEVEL;
                 c.understands = level;
                 if labels && !got.request {
                     self.catch_up_labels(i);
+                }
+                if channels && !got.request {
+                    self.catch_up_channels(i);
                 }
                 if reads_notes && !got.request {
                     self.catch_up_notes(i);
@@ -3080,11 +3088,12 @@ impl Engine {
             | Body::GroupProfile { .. }
             | Body::GroupPack { .. }
             | Body::GroupLabels { .. }
+            | Body::GroupChannels { .. }
                 if got.request =>
             {
                 return self.persist();
             }
-            body @ Body::GroupLabels { .. } => {
+            body @ (Body::GroupLabels { .. } | Body::GroupChannels { .. }) => {
                 self.group_from(via.unwrap_or(sender), Some(i), body);
                 return self.persist();
             }
@@ -3113,6 +3122,8 @@ impl Engine {
             | Body::EventChange { .. } => return self.persist(),
             // ADR-042, amendment 5: these bodies only have meaning inside a group.
             Body::ModDelete { .. } | Body::ModMute { .. } => return self.persist(),
+            // ADR-074: a channel tag is group traffic only.
+            Body::ChannelOf { .. } => return self.persist(),
             Body::Status {
                 seq,
                 device,

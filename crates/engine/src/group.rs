@@ -922,6 +922,9 @@ impl Engine {
         if !self.can_edit_labels(g) {
             self.data.groups[g].rollback_labels();
         }
+        if !self.can_edit_channels(g) {
+            self.data.groups[g].rollback_channels();
+        }
         let own = self.identity_key();
         let group = &mut self.data.groups[g];
         if group.main_admin() == Some(own) {
@@ -1993,6 +1996,13 @@ impl Engine {
         {
             self.data.groups[g].labels_undo = None;
         }
+        if !self.data.groups[g]
+            .outbox
+            .iter()
+            .any(|b| matches!(b, Body::GroupChannels { .. }))
+        {
+            self.data.groups[g].channels_undo = None;
+        }
         if self.data.groups[g].pack_undo.is_some()
             && !self.data.groups[g]
                 .outbox
@@ -2086,6 +2096,7 @@ impl Engine {
                 let copy = self.profile_copy_for(g, &m.ed25519);
                 // ADR-069, section 6: the main admin's copy of the pack, once.
                 let labels = self.labels_copy_for(g, &m.ed25519);
+                let channels = self.channels_copy_for(g, &m.ed25519);
                 let pack = self.pack_copy_for(g, &m.ed25519);
                 match owner.filter(|_| contact.is_none()) {
                     Some(owner) => {
@@ -2097,6 +2108,10 @@ impl Engine {
                         if let Some(body) = labels {
                             self.transmit_device(&owner, m.ed25519, body);
                             self.data.groups[g].labels_sent.push(m.ed25519);
+                        }
+                        if let Some(body) = channels {
+                            self.transmit_device(&owner, m.ed25519, body);
+                            self.data.groups[g].channels_sent.push(m.ed25519);
                         }
                         if let Some(pack) = pack {
                             self.transmit_device(&owner, m.ed25519, pack);
@@ -2115,6 +2130,11 @@ impl Engine {
                                 && self.transmit(&m.ed25519, body).is_ok()
                             {
                                 self.data.groups[g].labels_sent.push(m.ed25519);
+                            }
+                            if let Some(body) = channels
+                                && self.transmit(&m.ed25519, body).is_ok()
+                            {
+                                self.data.groups[g].channels_sent.push(m.ed25519);
                             }
                             if let Some(pack) = pack
                                 && self.transmit(&m.ed25519, pack).is_ok()
@@ -2187,6 +2207,9 @@ impl Engine {
         let members: Vec<RosterMember> = self.data.groups[g].devices();
         self.data.groups[g]
             .labels_sent
+            .retain(|k| members.iter().any(|m| m.ed25519 == *k));
+        self.data.groups[g]
+            .channels_sent
             .retain(|k| members.iter().any(|m| m.ed25519 == *k));
         let mut core = self.core();
         let at = core.group_index(&gid).unwrap_or(0);
@@ -2441,6 +2464,7 @@ impl Engine {
                         self.profile_copy_for(g, &m.ed25519),
                         self.pack_copy_for(g, &m.ed25519),
                         self.labels_copy_for(g, &m.ed25519),
+                        self.channels_copy_for(g, &m.ed25519),
                     ];
                     for copy in copies {
                         let Some(copy) = copy else {
@@ -2448,6 +2472,7 @@ impl Engine {
                         };
                         let sent_list: fn(&mut Group) -> &mut Vec<Ed25519Key> = match &copy {
                             Body::GroupLabels { .. } => |s| &mut s.labels_sent,
+                            Body::GroupChannels { .. } => |s| &mut s.channels_sent,
                             Body::GroupPack { .. } => |s| &mut s.packs_sent,
                             _ => |s| &mut s.profiles_sent,
                         };
@@ -2703,6 +2728,7 @@ impl Engine {
             group.shared.retain(|k| *k != device);
             group.profiles_sent.retain(|k| *k != device);
             group.labels_sent.retain(|k| *k != device);
+            group.channels_sent.retain(|k| *k != device);
             group.packs_sent.retain(|k| *k != device);
             self.reshared.push((device, gid, Instant::now()));
             self.share_key(g);
@@ -2843,6 +2869,17 @@ impl Engine {
 
     /// What a member wrote in group `g`.
     pub(super) fn group_body(&mut self, g: usize, device: Ed25519Key, body: Body) {
+        if matches!(body, Body::GroupChannels { .. }) {
+            if !self.removed() {
+                self.take_channels(g, device, body, true);
+            }
+            return;
+        }
+        // ADR-074: sending channel tags is not enabled yet; one that arrives
+        // makes no row, notification or script entry by itself.
+        if matches!(body, Body::ChannelOf { .. }) {
+            return;
+        }
         if matches!(body, Body::GroupLabels { .. }) {
             if !self.removed() {
                 self.take_labels(g, device, body, true);
@@ -4892,6 +4929,31 @@ impl Engine {
                         Some(name(&member)),
                         false,
                     ),
+                    ModLogEvent::ChannelRemoved {
+                        by, name: channel, ..
+                    } => (
+                        name(&by),
+                        "removed the channel".to_string(),
+                        Some(format!("#{channel}")),
+                        false,
+                    ),
+                    ModLogEvent::ChannelCreated {
+                        by, name: channel, ..
+                    } => (
+                        name(&by),
+                        "created the channel".to_string(),
+                        Some(format!("#{channel}")),
+                        false,
+                    ),
+                    ModLogEvent::ChannelRenamed { by, old, new, .. } => (
+                        name(&by),
+                        "renamed the channel".to_string(),
+                        Some(format!("#{old} → #{new}")),
+                        false,
+                    ),
+                    ModLogEvent::ChannelsReordered { by, .. } => {
+                        (name(&by), "reordered the channels".to_string(), None, false)
+                    }
                     ModLogEvent::GroupPackSet {
                         by,
                         name: pack,
@@ -5131,6 +5193,7 @@ impl Engine {
         self.data.groups[g].left = true;
         self.erase_group_pack(g);
         self.data.groups[g].erase_labels();
+        self.data.groups[g].erase_channels();
         self.data.groups[g].modlog.clear();
         self.data.groups[g].modlog_dropped = 0;
         self.send_group_body(g, Body::GroupLeave { group: gid });
@@ -5146,6 +5209,7 @@ impl Engine {
         group.left = true;
         self.erase_group_pack(g);
         self.data.groups[g].erase_labels();
+        self.data.groups[g].erase_channels();
         self.core().group_forget(&self.data.groups[g].id);
     }
 
@@ -5528,6 +5592,7 @@ impl Engine {
             | Body::GroupAdminKeys { .. }
             | Body::GroupProfile { .. }
             | Body::GroupLabels { .. }
+            | Body::GroupChannels { .. }
             | Body::GroupPack { .. }) => self.group_from(from, None, body),
             _ => {}
         }
@@ -5776,6 +5841,11 @@ impl Engine {
             body @ Body::GroupLabels { group, .. } => {
                 if let Some(g) = self.data.groups.iter().position(|x| x.id == group) {
                     self.take_labels(g, from, body, false);
+                }
+            }
+            body @ Body::GroupChannels { group, .. } => {
+                if let Some(g) = self.data.groups.iter().position(|x| x.id == group) {
+                    self.take_channels(g, from, body, false);
                 }
             }
             // ADR-069, section 6: the main admin's copy of the group's pack,

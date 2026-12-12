@@ -307,6 +307,39 @@ pub enum ModLogEvent {
         member: Ed25519Key,
         seq: u64,
     },
+    /// ADR-074: a channel write heard from the group removed `channel`.
+    ChannelRemoved {
+        by: Ed25519Key,
+        seq: u64,
+        device: Ed25519Key,
+        channel: [u8; 16],
+        name: String,
+    },
+    /// ADR-074: a channel write heard from the group created `channel`.
+    ChannelCreated {
+        by: Ed25519Key,
+        seq: u64,
+        device: Ed25519Key,
+        channel: [u8; 16],
+        name: String,
+    },
+    /// ADR-074: a channel write heard from the group renamed `channel`.
+    ChannelRenamed {
+        by: Ed25519Key,
+        seq: u64,
+        device: Ed25519Key,
+        channel: [u8; 16],
+        old: String,
+        new: String,
+    },
+    /// ADR-074: a channel write heard from the group changed the relative
+    /// order of the channels that stayed.
+    ChannelsReordered {
+        by: Ed25519Key,
+        seq: u64,
+        device: Ed25519Key,
+        channels: Vec<[u8; 16]>,
+    },
     /// ADR-069: the main admin took the group's pack off.
     GroupPackRemoved {
         by: Ed25519Key,
@@ -555,6 +588,18 @@ pub struct Group {
     pub labels_heard: Option<GroupLabelsWrite>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub labels_sent: Vec<Ed25519Key>,
+    /// ADR-074: the channel register; the vector never names `#general`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub channels: Option<GroupChannelsWrite>,
+    /// ADR-074: the register before our oldest unsent channel write.
+    #[serde(default, skip_serializing_if = "Option::is_none", with = "undo")]
+    pub channels_undo: Option<Option<GroupChannelsWrite>>,
+    /// ADR-074: the highest write heard from the group, the moderation log's base.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub channels_heard: Option<GroupChannelsWrite>,
+    /// ADR-074: devices our one-to-one catch-up copy already went to.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub channels_sent: Vec<Ed25519Key>,
     /// ADR-069: when we last changed the pack, for the local 60 second wait.
     #[serde(skip)]
     pub pack_changed_at: u64,
@@ -569,6 +614,16 @@ pub struct GroupLabelsWrite {
     pub seq: u64,
     pub device: Ed25519Key,
     pub labels: Vec<termchat_proto::GroupLabel>,
+    pub broadcast: bool,
+}
+
+/// ADR-074: one full replacement of a group's channel list. `broadcast` is
+/// false only for a one-to-one catch-up copy.
+#[derive(Clone, Serialize, Deserialize)]
+pub struct GroupChannelsWrite {
+    pub seq: u64,
+    pub device: Ed25519Key,
+    pub channels: Vec<termchat_proto::Channel>,
     pub broadcast: bool,
 }
 
@@ -783,6 +838,7 @@ impl Group {
                         .collect();
                     self.profiles_sent.retain(|d| !devices.contains(d));
                     self.labels_sent.retain(|d| !devices.contains(d));
+                    self.channels_sent.retain(|d| !devices.contains(d));
                     self.packs_sent.retain(|d| !devices.contains(d));
                     self.former.retain(|(k, _)| *k != m.ed25519);
                     self.former.push((m.ed25519, name));
@@ -1965,6 +2021,8 @@ impl Data {
             g.modlog_dropped = 0;
             g.unreadable = 0;
             g.rollback_labels();
+            g.rollback_channels();
+            g.channels_sent.clear();
             g.pack_undo = None;
         }
         // ADR-030 amendment 1: facts about this device alone.
