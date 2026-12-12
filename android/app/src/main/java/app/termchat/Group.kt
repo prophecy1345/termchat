@@ -21,6 +21,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextRange
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.ui.text.input.TextFieldValue
@@ -36,14 +38,20 @@ fun Group(m: Model, index: UInt, target: JumpTarget? = null) {
     val a = m.account ?: return
     @Suppress("UNUSED_EXPRESSION") m.version
     val g = a.groups().firstOrNull { it.index == index } ?: return run { m.screen = Screen.Chats }
-    val messages = runCatching { a.groupMessages(index) }.getOrDefault(emptyList())
+    val all = runCatching { a.groupMessages(index) }.getOrDefault(emptyList())
+    // ADR-074: the open channel; GENERAL_CHANNEL until another is chosen.
+    val channel = m.groupChannel[g.id] ?: GENERAL_CHANNEL
+    val channels = runCatching { a.groupChannels(index) }.getOrDefault(emptyList())
+    val formerIds = channels.filter { it.former }.map { it.id }.toSet()
+    val feedOf: (String) -> String = { id -> if (id in formerIds) FORMER_CHANNELS else id }
+    val messages = all.filter { feedOf(it.channel) == channel }
     // ADR-064: the pin bar and the menu items it drives.
     val canPinGroup = runCatching { a.canPinGroup(index) }.getOrDefault(false)
     val groupPin = runCatching { a.groupPinned(index) }.getOrNull()
     // ADR-064: a long press on the pin bar opens the pinned message's menu.
     var pinMenu by remember(index) { mutableStateOf(false) }
-    var text by remember(index) {
-        val saved = runCatching { a.groupDraft(index) }.getOrDefault("")
+    var text by remember(index, channel) {
+        val saved = if (channel == FORMER_CHANNELS) "" else runCatching { a.groupChannelDraft(index, channel) }.getOrDefault("")
         mutableStateOf(TextFieldValue(saved, TextRange(saved.length)))
     }
     val focus = remember(index) { FocusRequester() }
@@ -53,7 +61,7 @@ fun Group(m: Model, index: UInt, target: JumpTarget? = null) {
     // An answer or an edit of a message, by key: rows move as older ones expire.
     var compose by remember(index) { mutableStateOf<Triple<MessageKey, Boolean, String>?>(null) }
     val updateText: (TextFieldValue) -> Unit = {
-        if (text.text != it.text && compose?.second != true) a.setGroupDraft(index, it.text)
+        if (text.text != it.text && compose?.second != true && channel != FORMER_CHANNELS) a.setGroupChannelDraft(index, channel, it.text)
         text = it
     }
     var unsend by remember(index) { mutableStateOf<MessageKey?>(null) }
@@ -68,14 +76,22 @@ fun Group(m: Model, index: UInt, target: JumpTarget? = null) {
         a.openGroup(index)
         onDispose { if (m.account === a) a.openGroup(null) }
     }
-    LaunchedEffect(m.version) { a.openGroup(index) }
+    LaunchedEffect(m.version, channel) {
+        runCatching {
+            if (channel == FORMER_CHANNELS) a.openFormerGroupChannels(index) else a.openGroupChannel(index, channel)
+        }.onFailure {
+            // ADR-074: the open channel was removed.
+            m.groupChannel[g.id] = GENERAL_CHANNEL
+            m.note = "the channel is no longer available"
+        }
+    }
     val fail: (Throwable) -> Unit = { m.note = it.message ?: "$it" }
     val context = androidx.compose.ui.platform.LocalContext.current
     // Documents in the group (ADR-027 amendment), as in a chat.
     // Audit 2026-11-30 F8, G8: off the main thread, and no more than a group takes.
     val attach = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         uri ?: return@rememberLauncherForActivityResult
-        m.slow({ readDocument(context, uri, MAX_GROUP_FILE).let { (name, bytes) -> a.sendGroupFile(index, g.id, name, bytes) } }) { r ->
+        m.slow({ readDocument(context, uri, MAX_GROUP_FILE).let { (name, bytes) -> a.sendGroupFileInChannel(index, g.id, channel, name, bytes) } }) { r ->
             r.onSuccess { m.note = "" }.onFailure(fail)
             m.changed()
         }
@@ -107,7 +123,7 @@ fun Group(m: Model, index: UInt, target: JumpTarget? = null) {
         )
     }
     Column(Modifier.fillMaxSize()) {
-        GroupHeader(m, g) { dialog = it }
+        GroupHeader(m, g, channels, channel) { dialog = it }
         Line()
         // ADR-064: the pinned message over the list; a tap scrolls to it or
         // opens its thread.
@@ -129,8 +145,11 @@ fun Group(m: Model, index: UInt, target: JumpTarget? = null) {
             if (pos >= 0) {
                 listState.animateScrollToItem(pos)
                 pendingTarget = null
-            } else if (messages.none { sameMessageKey(messageKeyOf(it), wanted.key) }) {
-                pendingTarget = null
+            } else {
+                // ADR-074: the target may live in another channel.
+                val there = all.firstOrNull { sameMessageKey(messageKeyOf(it), wanted.key) }
+                if (there == null || feedOf(there.channel) == channel) pendingTarget = null
+                else m.groupChannel[g.id] = feedOf(there.channel)
             }
         }
         groupPin?.let { pin ->
@@ -146,6 +165,8 @@ fun Group(m: Model, index: UInt, target: JumpTarget? = null) {
                 if (pos >= 0) {
                     jumpMark = pin.key
                     scope.launch { listState.animateScrollToItem(pos) }
+                } else {
+                    pendingTarget = JumpTarget(pin.key)
                 }
                 pinMenu = menu
             }
@@ -309,7 +330,10 @@ fun Group(m: Model, index: UInt, target: JumpTarget? = null) {
                 Text("Muted until ${laterAt(context, g.ownMutedUntil!!)}", style = Tc.mono.copy(color = Tc.warn))
             }
         }
-        if (picked == null && g.ownMutedUntil == null) Row(Modifier.fillMaxWidth().padding(12.dp), verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        if (picked == null && channel == FORMER_CHANNELS) {
+            Text("Former channels are read-only. Tap the channel name to pick another.", style = Tc.small, modifier = Modifier.padding(12.dp))
+        }
+        if (picked == null && g.ownMutedUntil == null && channel != FORMER_CHANNELS) Row(Modifier.fillMaxWidth().padding(12.dp), verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             if (g.expiresIn != null) IconText("timer", span(g.expiresIn), Tc.small, Tc.lime)
             Box(
                 Modifier.size(48.dp).border(1.dp, Tc.line, corner)
@@ -324,15 +348,15 @@ fun Group(m: Model, index: UInt, target: JumpTarget? = null) {
                     runCatching {
                         val cm = compose
                         when {
-                            cm == null -> a.sendGroup(index, text.text)
+                            cm == null -> a.sendGroupInChannel(index, channel, text.text)
                             cm.second -> a.editGroupMessage(index, cm.first, text.text)
                             else -> a.replyGroup(index, cm.first, text.text)
                         }
-                    }.onSuccess { a.setGroupDraft(index, ""); text = TextFieldValue(); compose = null; m.note = ""; m.changed() }.onFailure(fail)
+                    }.onSuccess { a.setGroupChannelDraft(index, channel, ""); text = TextFieldValue(); compose = null; m.note = ""; m.changed() }.onFailure(fail)
                 }
                 LaterMenu(later, { later = false }) { at ->
-                    runCatching { a.sendGroupLater(index, text.text, at) }
-                        .onSuccess { a.setGroupDraft(index, ""); text = TextFieldValue(); m.note = "" }
+                    runCatching { a.sendGroupLaterInChannel(index, channel, text.text, at) }
+                        .onSuccess { a.setGroupChannelDraft(index, channel, ""); text = TextFieldValue(); m.note = "" }
                         .onFailure(fail)
                     m.changed()
                 }
@@ -342,12 +366,13 @@ fun Group(m: Model, index: UInt, target: JumpTarget? = null) {
     when (val d = dialog) {
         null -> {}
         "new-poll" -> NewPoll({ dialog = null }) { question, options, multi ->
-            runCatching { a.poll(g.id, question, options, multi) }.onSuccess { m.changed() }
+            runCatching { a.pollInChannel(g.id, writeChannel(channel), question, options, multi) }.onSuccess { m.changed() }
         }
         "new-event" -> NewEvent(close = { dialog = null }) { title, at, duration, place ->
-            runCatching { a.event(g.id, title, at, duration, place) }.onSuccess { m.changed() }
+            runCatching { a.eventInChannel(g.id, writeChannel(channel), title, at, duration, place) }.onSuccess { m.changed() }
         }
         "members" -> Members(m, g, { dialog = it }) { dialog = null }
+        "channels" -> Channels(m, g, channel, { m.groupChannel[g.id] = it; compose = null; dialog = null }) { dialog = null }
         "profile" -> GroupProfile(m, g) { dialog = null }
         "pack" -> GroupPackDialog(m, g) { dialog = null }
         "modlog" -> ModLog(m, g) { dialog = null }
@@ -468,9 +493,12 @@ private fun MuteMember(m: Model, index: UInt, fp: String, name: String, fail: (T
 }
 
 @Composable
-private fun GroupHeader(m: Model, g: GroupView, ask: (String) -> Unit) {
+private fun GroupHeader(m: Model, g: GroupView, channels: List<app.termchat.engine.ChannelView>, channel: String, ask: (String) -> Unit) {
     val a = m.account ?: return
     var menu by remember { mutableStateOf(false) }
+    // ADR-074, rule 18: with one channel the header stays as it was.
+    val offered = channels.size > 1
+    val canEdit = runCatching { a.canEditGroupChannels(g.index) }.getOrDefault(false)
     Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 14.dp), verticalAlignment = Alignment.CenterVertically) {
         IconTap("back", "Back to chats") { m.screen = Screen.Chats }
         Avatar("# ${g.name}", icon = g.icon)
@@ -479,6 +507,15 @@ private fun GroupHeader(m: Model, g: GroupView, ask: (String) -> Unit) {
             Text(groupState(g) + if (g.mainAdmin) " · MAIN ADMIN" else if (g.admin) " · ADMIN" else "", style = Tc.caps.copy(color = if (g.left) Tc.dim else Tc.lime))
             // ADR-038: why its messages are not here yet.
             if (g.connecting) Text("CONNECTING…", style = Tc.caps.copy(color = Tc.warn))
+            if (offered) {
+                val here = if (channel == FORMER_CHANNELS) "Former channels" else "#" + (channels.firstOrNull { it.id == channel }?.name ?: "general")
+                val elsewhere = channels.filter { it.id != channel && !(channel == FORMER_CHANNELS && it.former) }.sumOf { it.unread.toInt() }
+                Text(
+                    if (elsewhere > 0) "$here · $elsewhere unread elsewhere" else here,
+                    style = Tc.mono.copy(color = Tc.lime),
+                    modifier = Modifier.clickable(onClickLabel = "Channels") { ask("channels") }.padding(vertical = 4.dp),
+                )
+            }
         }
         Box {
             IconTap("menu", "Group menu") { menu = true }
@@ -487,6 +524,7 @@ private fun GroupHeader(m: Model, g: GroupView, ask: (String) -> Unit) {
                     DropdownMenuItem({ Text(label, style = Tc.mono) }, { menu = false; go() })
                 }
                 item("Members") { ask("members") }
+                if (offered || canEdit) item("Channels") { ask("channels") }
                 item("Moderation log") { ask("modlog") }
                 if (!g.left) item("New poll") { ask("new-poll") }
                 if (!g.left) item("New event") { ask("new-event") }
@@ -805,5 +843,90 @@ fun Confirm(m: Model, title: String, body: String, yes: String, close: () -> Uni
         text = { Text(body, style = Tc.mono) },
         confirmButton = { Flat(yes, color = Tc.danger) { go(); close(); m.changed() } },
         dismissButton = { Flat("Cancel", color = Tc.dim, onClick = close) },
+    )
+}
+
+/** ADR-074: `#general`'s id in hex, and the shared view of former channels. */
+internal const val GENERAL_CHANNEL = "00000000000000000000000000000000"
+internal const val FORMER_CHANNELS = "former"
+
+/** Where new content goes: the former view is read-only, so `#general`. */
+private fun writeChannel(channel: String) = if (channel == FORMER_CHANNELS) GENERAL_CHANNEL else channel
+
+/** ADR-074: the group's channels; the main admin creates, renames, moves and deletes them. */
+@Composable
+private fun Channels(m: Model, g: GroupView, current: String, open: (String) -> Unit, close: () -> Unit) {
+    val a = m.account ?: return
+    @Suppress("UNUSED_EXPRESSION") m.version
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val channels = runCatching { a.groupChannels(g.index) }.getOrDefault(emptyList())
+    val active = channels.filterNot { it.former }
+    val former = channels.filter { it.former }
+    val admin = runCatching { a.canEditGroupChannels(g.index) }.getOrDefault(false)
+    var name by remember { mutableStateOf("") }
+    var renaming by remember { mutableStateOf<String?>(null) }
+    var deleting by remember { mutableStateOf<String?>(null) }
+    val run: (() -> Unit) -> Unit = { go ->
+        runCatching(go).onSuccess { m.note = "" }.onFailure { m.note = it.message ?: "$it" }
+        m.changed()
+    }
+    deleting?.let { id ->
+        Confirm(m, "Delete the channel?", "It goes for everyone. Its messages stay readable under Former channels on each device.", "Delete", { deleting = null }) {
+            run { a.removeGroupChannel(g.index, id) }
+        }
+        return
+    }
+    AlertDialog(
+        onDismissRequest = close,
+        containerColor = Tc.surface,
+        shape = corner,
+        title = { Text("Channels", style = Tc.name) },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                active.forEachIndexed { n, c ->
+                    val mute = when (val until = c.mutedUntil) {
+                        null -> "off"
+                        ULong.MAX_VALUE -> "always"
+                        else -> laterAt(context, until)
+                    }
+                    val label = "#${c.name}" + if (c.unread > 0u) " · ${c.unread}" else ""
+                    Text(
+                        label,
+                        style = if (c.id == current) Tc.name.copy(color = Tc.lime) else Tc.mono,
+                        modifier = Modifier.fillMaxWidth().clickable(onClickLabel = "Open") { open(c.id) }.padding(vertical = 4.dp)
+                            .semantics { contentDescription = "$label, mute $mute" },
+                    )
+                    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Flat("Mute: $mute") { run { a.nextGroupChannelMute(g.index, c.id) } }
+                        if (admin && n > 0) {
+                            Flat("Rename") { renaming = c.id; name = c.name }
+                            if (n > 1) Flat("Up") { run { a.moveGroupChannel(g.index, c.id, (n - 2).toUInt()) } }
+                            if (n < active.size - 1) Flat("Down") { run { a.moveGroupChannel(g.index, c.id, n.toUInt()) } }
+                            Flat("Delete", color = Tc.warn) { deleting = c.id }
+                        }
+                    }
+                }
+                if (former.isNotEmpty()) {
+                    val unread = former.sumOf { it.unread.toInt() }
+                    Text(
+                        "Former channels (${former.size})" + if (unread > 0) " · $unread" else "",
+                        style = if (current == FORMER_CHANNELS) Tc.name.copy(color = Tc.lime) else Tc.mono,
+                        modifier = Modifier.fillMaxWidth().clickable(onClickLabel = "Open") { open(FORMER_CHANNELS) }.padding(vertical = 4.dp),
+                    )
+                }
+                if (admin) {
+                    Field(name, { name = it }, if (renaming != null) "New name" else "New channel, e.g. dev")
+                    Flat(if (renaming != null) "Rename" else "Create channel", enabled = name.isNotBlank()) {
+                        val id = renaming
+                        run {
+                            if (id != null) a.renameGroupChannel(g.index, id, name.trim()) else a.createGroupChannel(g.index, name.trim())
+                        }
+                        renaming = null
+                        name = ""
+                    }
+                }
+            }
+        },
+        confirmButton = { Flat("Close", onClick = close) },
     )
 }
