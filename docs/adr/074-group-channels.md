@@ -1,0 +1,164 @@
+# ADR-074: channels inside a private group
+
+Status: **proposed**. Date: 2026-12-12. Русская версия: [074-group-channels.ru.md](074-group-channels.ru.md). PLAN.md W1. Builds on [ADR-027](027-small-private-groups.md), [ADR-042](042-group-admins.md), [ADR-069](069-group-emoji-pack.md) and [ADR-072](072-group-mentions.md). No relay change.
+
+## Context
+
+A team wants to read releases in `#general`, follow replies to a build failure in `#dev` and silence `#random`. Everyone already has an invitation to the same group. W2 collects replies under one message. A channel collects many such conversations and has its own unread count and mute.
+
+Two details of 0.73.0 constrain the design. In `crates/core/src/group.rs` **each sending device** has an outbound Megolm session for the group. In `crates/proto/src/lib.rs`, `GroupInner::from_padded` requires an exact postcard encoding. Adding a field to `Message` breaks old decoders even if the field has a default. Putting the only copy of the text in a new body makes old decoders skip the text.
+
+## Risks
+
+- A member can mistake silence for access control. Anyone with the group keys can read, copy and disclose every channel available during their membership.
+- The relay can delay, drop or reorder a channel tag separately from its message. That can change which mute applies. Two sends consume queue space and rotation budget faster.
+- A member can reuse an id or send invented channel ids. A stale admin device can overwrite a concurrent list edit. A filtered row number can refer to a different message after expiry.
+- Deleting a channel could hide history, strand a draft or send a queued document to the wrong place. No channel operation can retract copies already read.
+
+## Decision
+
+### 1. Choose A, an encrypted channel id
+
+Keep one group queue, one reader per device and the current vodozemac Olm and Megolm sessions. Each device shares its sending key as today. The engine files messages by channel after decryption. No channel membership, join operation or key change on create, rename, reorder, mute or delete. The creation form says **Everyone in the group can read this channel**.
+
+| | A. Shared group sessions | B. Separate sessions per channel |
+|---|---|---|
+| Member outside the channel | Even a device that never opens it receives and can decrypt all its traffic. | With keys distributed only to authorised devices, an excluded device on the same queue sees ciphertext, session ids, sizes and timing. A group-wide list still reveals names. Prior readers keep old keys and copies. An authorised reader can disclose content. |
+| Relay | Sees the sending connection, queue and readers, visible Megolm session id, times and padded sizes. A small frame followed by content can suggest a channel post. Neither name nor id is cleartext. | More distinct session ids let the relay cluster activity. Key-share bursts can suggest subsets and changes. Separate queues would reveal distinct reader sets. A shared queue still delivers to every reader. |
+| Compatibility | Existing content bodies reach old clients once in the common feed. Only metadata is new. | Requires channel-aware key binding, membership and recovery. An old client cannot safely participate in a restricted channel. Sending a group-readable fallback would disclose it. |
+| Implementation including tests | About 2,600–4,000 lines. | About 4,400–7,000 lines including the shared UI work. The extra work is mainly in core, key distribution, revocation and mixed-version tests. |
+
+For D devices and N channels, a full round of sharing by all senders costs at most D × (D − 1) directed key deliveries in A, before retries. With 32 devices that is 992. In B with full overlap it is 992 × N, or 15,872 at 16 channels. For smaller subsets sum the same product per subset. Losing access requires rotating each affected sender session, including after a device revocation. New members must start at their join index in each session. The current four retained inbound sessions per sender in a group cannot cover 16 active channels.
+
+A keeps the existing group rotation and removal rules. Its cost is per post instead. Section 3 adds one 512-byte plaintext bucket before encryption per non-default post, up to 32 reader deliveries, and one additional relay acknowledgement round trip. Fifty such pairs use the current 100-message rotation budget if there is no other traffic. A list change is one padded broadcast plus the usual catch-up traffic on joining. Timing, bursts and size buckets remain observable in both designs. Neither hides traffic analysis.
+
+This proposal covers **A only**. Any future restricted channel needs its own ADR and fresh keys. It cannot make the history of an open channel private. Rule 1 applies throughout. No new cipher, signature scheme, key derivation or dependency.
+
+### 2. One ordered list per group
+
+Reserve the all-zero 16-byte id for `#general`. It exists implicitly, always comes first and cannot be renamed, moved or removed. The **main admin alone**, on any of their current devices, creates, renames, removes and orders the other channels. Helpers can invite and moderators keep their moderation powers. Neither can change the list. Use `Group::main_admin()`. Before the first admin list this is the roster admin. Afterwards the first key of the accepted signed admin list decides even when another admin signed the roster.
+
+Append two body kinds immediately before `Unknown`. At level 17 there are 57 known kinds. Reserve tags 57 and 58 and level 18 for W1, raising `KNOWN_KINDS` to 59 and `UNDERSTANDS` to 18 if still free at implementation.
+
+```rust
+GroupChannels { group: GroupId, seq: u64, device: Ed25519Key, channels: Vec<Channel> }
+ChannelOf { channel: [u8; 16], target: ChannelTarget }
+```
+
+`Channel` holds an id and a name. `ChannelTarget` has four alternatives, `Message(u64)`, `Poll(u64)`, `Event(u64)` and `File(u32)`. The enclosing `GroupInner` binds group and sending device. Only `GroupChannels` also travels directly over Olm for catch-up. Reject both inside `Copy` and `Note`, and reject direct `ChannelOf`. Neither is a chat row, a script record or an alert.
+
+- At most **16 live channels including general**. The vector holds 0–15 entries in display order. An empty vector resets the group to general and retains its version. Generate a fresh random nonzero 128-bit id as for group ids. Renaming preserves the id. Reusing a name gets a fresh id.
+- A name has 1–24 Unicode scalar values and at most 64 UTF-8 bytes. Use Unicode alphanumeric characters with ASCII `-` and `_` allowed after the first character. Reject unsafe characters, whitespace and any `#`. The UI draws the single leading `#`. Reserve `general`, `all` and `here`. Reject reserved names and duplicate names under Rust `str::to_lowercase`, including `Dev` and `dev`. No Unicode normalisation or guarantee against lookalikes.
+- Check on send and receive. Reject the complete write on invalid input, zero sequence, zero or duplicate id, excessive count or invalid name. Bound lengths before allocation. Even 15 × (16 + 1 + 64) = 1,215 bytes of entries fit with either header in the 4,096-byte bucket. Reject trailing bytes and noncanonical encodings. A tag with the zero id is invalid.
+
+### 3. One readable copy of each post
+
+For example, a message in `#dev` travels as two ordinary group sends from the same device. First comes `ChannelOf(dev_id, Message(42))`, then the unchanged `Message` with id 42. Only the latter contains text. A poll, event or document uses its own target kind. A file needs one tag before chunk zero. General and all existing history need none. No prefix in text, Markdown, a filename or an id. All existing payload limits remain available.
+
+**Sender.** Save the selected id with the queued row. In `flush_group` and `send_group_chunks`, send the tag first and wait for its own `Accepted(client_id)` before releasing the content. Persist ratchet advances before sending. Give content its own client id. Only its usual acknowledgement can complete the send. A failed save, refusal or disconnect during the tag step leaves the content available for retry with a fresh tag. After a move recheck access and resend the tag on the new queue. Never send to general on failure. Keep existing content retry and file pacing rules. Recheck the group timer, membership and moderation timeout at transmission.
+
+**Receiver.** Treat tags as user content for the ADR-042 timeout on send and receive. After authentication and the member checks, remember a tag under (group, sending device, target kind, target id). A matching creation consumes it once, including a dropped or duplicate creation. Bind the id to the stored row, including an incomplete file. Other chunks follow the existing assembly checks. Another device, even of the same member, cannot supply the tag. Ignore identical repeats and keep the first pending value on conflict. Ignore later tags for an existing row. Save pending tags with replay state before acknowledging delivery. Keep at most 50 per device, evict oldest first, expire after 14 days and clear on device removal, move or history clearing. Apply existing duplicate checks across the whole group.
+
+**Failure cases.** A tag alone displays nothing. A creation without a tag appears immediately in general, except for a resolved reply in section 5. A dropped or late tag can therefore bypass a channel mute and different placement on two devices. An unknown nonzero id with a valid tag keeps the content accessible under section 6 until the list arrives. It never creates a channel. No second notification on resolution. Never wait for metadata to show readable content.
+
+**Older clients.** Group membership gives no reliable capability table for every device. Broadcasts cannot depend on `Contact.understands`. [ADR-030](030-keys-by-someones-word.md) amendment 1 clients skip the new kinds without a gap. Earlier builds may show an unreadable counter. A level-17 client gets one ordinary feed with the original bodies, edits and files, its existing group mute and one pin. Older levels retain their existing limits for polls and events. An upgrade cannot reconstruct tags skipped earlier. [ADR-033](033-scriptable-private-groups.md) sends to general and receives the original group texts from all channels, with the existing independent fetch markers and acknowledgement rules.
+
+The pair is not atomic. As today, missing keys, eviction and relay refusal can prevent delivery. In particular the current `MAX_EARLY = 50` holds only 25 pairs before a key arrives. Test this pressure explicitly. On upgraded receivers allow up to 100 frames with at most 50 larger than 1 KiB, regardless of arrival order. This bounds the extra storage to 50 KiB of ciphertext. Old receivers keep their original cap. No delivery guarantee beyond the existing transport.
+
+### 4. Register, joining and moderation log
+
+Follow `crates/engine/src/labels.rs`. A write replaces the entire vector. Use `seq = max(previous + 1, now)` in Unix seconds with checked addition. Compare `(seq, device)` lexicographically. Accept only a strictly higher pair, at most 24 hours ahead. On first read require the right group, current access, the authenticated sender mapped to the current main admin through the roster or signed device list, and `device == sender` on Megolm. Reject unproven or former admins immediately. Authority comes from the signed admin chain and authenticated delivery. No extra signature or change to signed roster bytes.
+
+Concurrent saves on two devices can lose an edit. Show the winning list. Keep the last accepted state across handover. Coalesce unsent local saves, preserve the value before the first in `channels_undo` and display the new list optimistically. Wait for the group echo before enabling posts to a newly created id. On loss of role remove unsent writes and restore the greater of undo and `channels_heard`. Discard undo once sent. A higher accepted write supersedes pending changes. Requeue an unheard local broadcast once on restart while still main admin. A persistence failure must leave the prior state recoverable.
+
+**Catch-up.** Each main-admin device sends the latest confirmed register, including a versioned reset, once per receiving device alongside the first key share over Olm. Use the contact, linked-device and reader paths. No copy for an untouched group. Keep the original writer and sequence. Skip known levels 1–17 without marking sent, try unknown levels and catch up on upgrade. Clear the per-device sent mark on departure and on [ADR-073](073-group-keys-after-restore.md) re-share under its hourly bound. No extra history, pin or earlier key index. Recheck membership at send time.
+
+The direct sender must currently represent the main admin. A copy may advance an earlier copy only until a local or received broadcast exists. An identical broadcast upgrades provenance. Copies never update the log baseline. A newcomer can wait for the main admin or the next broadcast. A restored device with an older broadcast may also need that next broadcast. A direct copy cannot roll back a verified list.
+
+**[ADR-065](065-group-moderation-log.md).** Diff each higher verified Megolm write, including own echo, against the complete highest broadcast `channels_heard` (initially general alone), even under an optimistic local write. Advance that baseline once. Emit `ChannelRemoved`, `ChannelCreated`, `ChannelRenamed` in that order, sorted by id within kind, then one `ChannelsReordered` if the relative order of surviving ids changed. Record actor identity, version pair, affected ids and relevant old/new names. A rename never becomes a delete/create pair. Direct copies, tentative changes, repeats and broadcasts below the baseline make no rows. The first broadcast after a copy can describe existing channels. The log records what this device heard, up to 500 local rows, with no message text, transmission or backup.
+
+### 5. What belongs where
+
+Keep one `Group.messages` history and the existing group-wide id spaces. Add a defaulted channel id to `Msg`. Filtering is a view. Revalidate group, channel and stable message key at action time. Never use a filtered index to mutate the original history.
+
+| Operation | Scope |
+|---|---|
+| Text, Markdown, documents, [polls](057-group-polls.md), [events](066-group-events.md) | The selected channel at creation. Forwarding creates a fresh post at the chosen destination. Documents stay opaque with existing size, decoder and explicit-open rules. |
+| [Replies](025-replies-edits-reactions.md) and W2 | Send in the root's channel. Apply [ADR-062](062-group-quote-author.md) once across the group. A uniquely bound parent supplies the channel even for an old sender. On an explicit conflicting tag keep the text in its tagged channel with no quote or thread link. Missing or ambiguous parents stay unresolved. Clear `reply_to` on conflict so the load-time binding pass cannot restore the link. |
+| Edits, deletes, moderator deletes, reactions | Follow the stored target. No retagging. Preserve author, role and tombstone checks. A legacy reaction lacks the target author. On an id collision clear marks for that id and ignore ambiguous reactions so a later expiry cannot transfer them to the surviving row. |
+| Votes, close, RSVP, time changes and cancellation | Follow the original author and id. Keep existing permissions, reminder lifecycle and notification rules, applying the target channel's mute to alerts. |
+| [Pin](064-pinned-message.md) | One per group, main admin only. The bar in every channel names the destination when known. Open the target channel and thread if present. No jump or text when the target is unavailable. |
+| Membership, roles, timeout, timer, profiles, emoji pack, mention labels, moderation log | Group-wide. A timeout applies everywhere. Keep group system rows in general. No channel roles or local override of moderation. |
+
+### 6. Removing a channel and keeping history
+
+Removal drops the id from the live list. It sends no message deletes. One **Earlier channels** view in group history shows all locally held rows whose nonzero ids are absent, including late posts and messages received before catch-up. Group them by id, with a short distinguishing id when no name is available. Derive this view from retained rows. Never allocate an unbounded list of channels from incoming tags. A winning list containing the id restores its view. A reused name cannot collect the old rows.
+
+Reading, searching and existing target updates still work. Disable new posts and replies there. Keep author and moderation deletion available. A device with a stale list can still post. Preserve drafts and queued or scheduled work with the original id. Stop unsent creations, show the failed destination and allow explicit recovery or cancellation. Finish an already started file under its original id subject to group access. Never silently retarget a draft.
+
+Existing group expiry, retention and local **Clear history** cover every channel, including earlier ones. Keep the existing exception for in-flight work. Clear history resets counts and the log and preserves the live register. Erase live channel state, pending tags and mutes on leave or removal. A retained read-only history keeps row ids. Local group deletion, WIPE and account deletion erase the corresponding data.
+
+Store additions with serde defaults in encrypted state. A backup keeps the confirmed register, heard baseline and active mute preferences. Apply the unsent-write rollback to the backup copy first. Strip undo, pending tags, channel send state, rows, drafts, scheduled work, unread counts and log in `strip_conversations`. Reset catch-up bookkeeping on restore. A backup made before deletion can contain the previous list. Nobody can erase another member's exports.
+
+### 7. Unread counts and silence
+
+Track the open (group, channel) and local unread counts in the engine. Replace whole-group resets in the TUI, desktop and `ffi::open_group` with the same engine operation. Migrate the old unread total and draft to general. Count each accepted incoming row outside the open view once, including thread replies and completed documents. Opening a channel clears only its count, including its replies. Opening earlier history clears that aggregate. The group list sums all channels, including muted and earlier rows. On a list change transfer outstanding counts with their ids. If the open channel disappears, close its composer and return to the selector or the group list without marking another feed read. Bound unknown-id accounting by retained rows. No unread increment for metadata, own echoes or updates.
+
+A group mute **or** a channel mute silences the row. Use the existing mute durations. Earlier channels without a live preference follow group mute alone. Unmuting either leaves the other in effect. Mutes are local per device and keyed by id. Evaluate each new row separately, including batches decrypted after a key arrives. Apply moderation first. Then apply the [ADR-072](072-group-mentions.md) exceptions to both mutes at first read. Personal mentions and matching labels work for any member. Only main and helper admins can wake everyone with `@all` or `@here`. The audience is group-wide, even from `#dev`. Only that channel gains an unread and there is at most one alert. No such exception for non-text updates.
+
+[Do not disturb](068-status.md) suppresses every group alert, mentions included. Direct-contact exceptions never apply. No retrospective alerts on list, role or label changes. No names or ids in push payloads, notifications, errors or diagnostic logs. Use a local reference for navigation after unlock.
+
+### 8. Interface and privacy
+
+Channels are part of group conversation under rule 18. With general alone keep today's feed, header and group list. No empty selector, tab, badge or switch. The main admin starts from **Create channel** inside existing group management. Show **Earlier channels** only when there is retained material. With two live channels show the current destination above the composer and counts in the selector. Keep drafts by id. Switching closes the thread and clears reply mode without losing typed text.
+
+- **TUI** opens a list from group actions. Arrows and Enter select, Esc returns.
+- **Desktop (egui)** uses the group header as a keyboard-accessible selector. The existing group menu holds management actions.
+- **Android** opens a list from the group title. Back returns from thread to channel, then to group navigation. Expose the destination, mute and unread count to accessibility services.
+
+Use **Rename**, **Move up**, **Move down**, **Delete** and **Mute channel** without ellipses. Confirm removal with the history rule. The engine builds W2 threads on change from same-channel edges. In-channel search limits the rows before applying the result limit. [ADR-071](071-search-all-chats.md) global search visits each eligible row once and opens the channel or earlier history, then the thread. Recheck the target after expiry. No disk index or search over channel names.
+
+A name describes a topic inside E2EE. Rules 14 and 15 exclude personal fields, public channels, separate invitations, directories, discovery and scanning content for moderation. Keep rule 9 for documents and links. Members can type identifying text despite the naming rule. Only existing group access conveys channel state.
+
+## Required implementation tests
+
+1. Round-trip both kinds and the direct register. Pin old discriminants and bucket bounds. Reject invalid contexts, noncanonical bytes, truncation, trailing input, forged lengths, duplicate ids, reserved and case-colliding names, unsafe characters and zero sequence. Test 15/16/17 live channels, 0/1/24/25 Unicode scalar values and 64/65 bytes. Fuzz both decoders.
+2. Use the previous decoder and a mixed group. Read text from general and another channel, edits, a poll, an event and a maximum-size file exactly once. Check old state, upgrade, a legacy reply, scripts, unknown kinds and the next readable message.
+3. Exercise late and duplicate acknowledgements after retries, save failures, rate limits, disconnects, moves, missing keys, 50 pairs before a key, rotation between frames, replay, wrong device, missing, conflicting, late and orphan tags. Bound memory. Measure a 32-device burst. No false success or lost queued content.
+4. Test helpers, moderators, revoked devices, handover, clock bound, overflow, concurrent saves in both orders, rollback under a higher heard value, own echo, restart, reset, log order and cap. Check direct copies via every path, upgrade and restore without past messages.
+5. Cover cross-channel id collisions, unresolved and conflicting quotes across restart, deleted roots, ambiguous reactions, moderator tombstones, file assembly, reminders, poll and event updates, pin navigation and stale search hits.
+6. Cover removal and name reuse with unread replies, drafts and in-flight work. Check expiry, clear, backup inspection, restore, leave and WIPE. Check group/channel mute combinations, all mention roles, DND and mixed early batches.
+7. On all three clients verify the unchanged single feed, accessible selection, draft and reply reset, destination after a rename or deletion, filtered actions after expiry and private notifications.
+
+## Consequences and limits
+
+W8 still needs a separate assessment of key sharing and queue load at 100–200 members. A avoids multiplying keys by channel count but extra frames still reach every reader. K2 can reuse ids and views where the whole organisation shares access. Neither larger groups nor restricted organisation channels are approved here.
+
+## Rejected alternatives
+
+- B solves subset confidentiality at a cost W1 does not require. Hiding a channel in the UI cannot provide that property.
+- A wrapper around the only copy, a trailing field or a text prefix would respectively hide content on old clients, break exact decoding or change user data and script output.
+- Separate groups split invitations, roles and history management. Per-channel pins require a new register and would disagree with legacy unpin actions.
+
+## Rough implementation estimate
+
+Approximate changed lines including tests, excluding generated bindings and guides.
+
+| Part | Lines |
+|---|---:|
+| proto, validation, compatibility fixtures and fuzz | 240–360 |
+| engine, register, send and receive, storage, alerts, search and tests | 1,250–1,850 |
+| Rust FFI | 140–220 |
+| Android Kotlin | 350–550 |
+| desktop egui | 310–500 |
+| TUI | 310–520 |
+| **A total** | **2,600–4,000** |
+
+First land decoding, register, catch-up, persistence and mixed-version tests. Then complete routing, retries, unread counts, mute and navigation in the engine and FFI. Enable creation and publishing with all three clients together after the compatibility tests pass. Update both guides and threat models then. No implementation before owner approval and a separate task.
+
+## Questions for the owner
+
+1. Accept A with group-wide visibility and one extra send per non-default post, including possible fallback to general when a tag is missing?
+2. Keep list changes with the main admin, general fixed first, 16 channels in total and names up to 24 characters?
+3. Keep earlier history readable, one group pin and group-wide mention audiences with the same exceptions to both mutes?
+4. Treat channels as ordinary group conversation with a selector only from the second channel and launch creation on all three clients together?
