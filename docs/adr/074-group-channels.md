@@ -112,6 +112,8 @@ A group mute **or** a channel mute silences the row. Use the existing mute durat
 
 Channels are part of group conversation under rule 18. With general alone keep today's feed, header and group list. No empty selector, tab, badge or switch. The main admin starts from **Create channel** inside existing group management. Show **Earlier channels** only when there is retained material. With two live channels show the current destination above the composer and counts in the selector. Keep drafts by id. Switching closes the thread and clears reply mode without losing typed text.
 
+The chat list shows a group's channels when it has at least two live channels or retained history under **Earlier channels**. Selecting a channel opens that feed and uses the same unread count as the selector. The list starts expanded and selecting the group name toggles it in client memory only. This changes no protocol messages.
+
 - **TUI** opens a list from group actions. Arrows and Enter select, Esc returns.
 - **Desktop (egui)** uses the group header as a keyboard-accessible selector. The existing group menu holds management actions.
 - **Android** opens a list from the group title. Back returns from thread to channel, then to group navigation. Expose the destination, mute and unread count to accessibility services.

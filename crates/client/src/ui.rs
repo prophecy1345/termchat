@@ -34,7 +34,9 @@ const INPUT_ROWS: usize = 5;
 
 const HELP: &str = "\
 Enter        send message
-Up / Down    choose contact
+Up / Down    choose chat or channel, Enter opens a channel
+Left / Right fold / expand channels (empty input or browsing the list)
+Esc          return from the list without opening a channel
 Ctrl+A       add contact (paste their invite)
 Ctrl+O       show your invite
 Ctrl+F       safety number: verify the contact (q shows it as a QR code)
@@ -197,12 +199,21 @@ fn toasts(f: &mut Frame, t: &Palette, h: &mut Hits, toasts: &[Toast], clickable:
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GroupRow {
+    pub id: [u8; 16],
+    pub tree: bool,
+    pub feed: Option<engine::GroupFeed>,
+}
+
 /// Where things were drawn in the last frame, for mouse clicks.
 #[derive(Debug, Clone, Default)]
 pub struct Hits {
     /// Contact rows, and the index of the first one shown.
     pub list: Rect,
     pub list_offset: usize,
+    pub groups: Vec<GroupRow>,
+    pub focus: usize,
     /// The column between the list and the chat, for resizing.
     pub edge: Option<u16>,
     pub history: Rect,
@@ -501,7 +512,7 @@ fn main(f: &mut Frame, t: &Palette, h: &mut Hits, m: &Main, settings: &Settings)
     }
 }
 
-fn sidebar(f: &mut Frame, t: &Palette, h: &mut Hits, m: &Main, area: Rect) {
+pub(crate) fn sidebar(f: &mut Frame, t: &Palette, h: &mut Hits, m: &Main, area: Rect) {
     let edge = Block::new()
         .borders(Borders::RIGHT)
         .border_style(Style::new().fg(t.surface_dim));
@@ -590,7 +601,27 @@ fn sidebar(f: &mut Frame, t: &Palette, h: &mut Hits, m: &Main, area: Rect) {
     // ADR-027: groups follow the contacts, marked #, with their size.
     let n = m.engine.data.people();
     let mut items = items;
-    items.extend(m.engine.data.groups.iter().enumerate().map(|(gi, g)| {
+    let mut open = m.to_row(m.selected);
+    for (gi, g) in m.engine.data.groups.iter().enumerate() {
+        let rows = m.engine.channel_rows(gi);
+        let tree = rows.len() > 1;
+        let folded = m.folded_groups.contains(&g.id);
+        let header = GroupRow {
+            id: g.id,
+            tree,
+            feed: None,
+        };
+        h.groups.push(header);
+        if n + gi == m.selected {
+            open = items.len();
+        }
+        let mark = if !tree {
+            " # "
+        } else if folded {
+            " > "
+        } else {
+            " v "
+        };
         let colour = match (g.left, g.unread > 0) {
             (true, _) => t.overlay0,
             (false, true) => t.accent,
@@ -616,15 +647,56 @@ fn sidebar(f: &mut Frame, t: &Palette, h: &mut Hits, m: &Main, area: Rect) {
             true => Style::new().fg(t.text).add_modifier(Modifier::BOLD),
             false => Style::new().fg(t.subtext0),
         };
-        ListItem::new(Line::from(vec![
-            Span::styled(" # ", Style::new().fg(colour)),
+        items.push(ListItem::new(Line::from(vec![
+            Span::styled(mark, Style::new().fg(colour)),
             Span::styled(icon, Style::new().fg(t.overlay1)),
             Span::styled(label, style),
             Span::raw(" ".repeat(pad)),
             Span::styled(quiet, Style::new().fg(t.overlay0)),
             Span::styled(badge, Style::new().fg(t.overlay1)),
-        ]))
-    }));
+        ])));
+        if tree && !folded {
+            for (feed, c) in rows {
+                h.groups.push(GroupRow {
+                    feed: Some(feed),
+                    ..header
+                });
+                let active = n + gi == m.selected && m.feed == feed;
+                if active {
+                    open = items.len();
+                }
+                let name = if c.former {
+                    "Earlier channels".into()
+                } else {
+                    format!("#{}", clean(&c.name))
+                };
+                let quiet = engine::muted(g.muted_until) || engine::muted(c.mute_until);
+                let mut badge = if quiet { "~".to_owned() } else { String::new() };
+                if c.unread > 0 {
+                    badge.push_str(&c.unread.to_string());
+                }
+                let label = fit(&name, width.saturating_sub(6 + badge.len()));
+                let pad = width.saturating_sub(5 + Span::raw(&label).width() + badge.len());
+                let style = if active {
+                    Style::new().fg(t.text).add_modifier(Modifier::BOLD)
+                } else {
+                    Style::new().fg(t.subtext0)
+                };
+                items.push(ListItem::new(Line::from(vec![
+                    Span::styled(format!("    {label}"), style),
+                    Span::raw(" ".repeat(pad)),
+                    Span::styled(
+                        badge,
+                        if quiet {
+                            muted
+                        } else {
+                            Style::new().fg(t.accent)
+                        },
+                    ),
+                ])));
+            }
+        }
+    }
     if items.is_empty() {
         f.render_widget(
             Paragraph::new(Line::styled(" no contacts yet", muted)),
@@ -636,9 +708,22 @@ fn sidebar(f: &mut Frame, t: &Palette, h: &mut Hits, m: &Main, area: Rect) {
             let notes = items.remove(n);
             items.insert(0, notes);
         }
-        let mut state = ListState::default().with_selected(Some(m.to_row(m.selected)));
+        h.focus = m
+            .tree_cursor
+            .and_then(|cursor| h.groups.iter().position(|r| *r == cursor))
+            .map_or(open, |i| n + i);
+        if h.focus != open
+            && let Some(item) = items.get_mut(open)
+        {
+            *item = item.clone().style(Style::new().bg(t.active_row_bg));
+        }
+        let mut state = ListState::default().with_selected(Some(h.focus));
         f.render_stateful_widget(
-            List::new(items).highlight_style(Style::new().bg(t.active_row_bg)),
+            List::new(items).highlight_style(Style::new().bg(if h.focus == open {
+                t.active_row_bg
+            } else {
+                t.surface_dim
+            })),
             list,
             &mut state,
         );

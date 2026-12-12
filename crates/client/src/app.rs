@@ -421,6 +421,8 @@ pub struct Main {
     pub threads: Option<ThreadIndex>,
     /// ADR-074: the open group's channel, `#general` unless one was chosen.
     pub feed: engine::GroupFeed,
+    pub folded_groups: std::collections::HashSet<[u8; 16]>,
+    pub tree_cursor: Option<crate::ui::GroupRow>,
     pub idle: Idle,
     path: PathBuf,
     /// Everything was erased; the app returns to the first-run screen with this note.
@@ -660,6 +662,9 @@ impl App {
                 } else if let Some(by) = by.filter(|_| scrollable || m.popup.is_none()) {
                     scroll(m, by, &hits);
                 } else {
+                    if m.popup.is_none() && m.picked.is_none() && m.tree_key(k, &hits) {
+                        return;
+                    }
                     m.on_key(k, ctrl, &mut self.settings);
                     m.resort();
                     if let Some(note) = m.wiped.take() {
@@ -720,11 +725,11 @@ impl App {
         }
         match e.kind {
             MouseEventKind::Down(MouseButton::Left) if hits.list.contains(at) => {
-                m.select(m.from_row(row(hits.list)))
+                m.list_row(&hits, row(hits.list), true)
             }
             MouseEventKind::Down(MouseButton::Right) if hits.list.contains(at) => {
-                m.select(m.from_row(row(hits.list)));
-                if m.current().is_some() {
+                m.list_row(&hits, row(hits.list), true);
+                if row(hits.list) < m.engine.data.people() && m.current().is_some() {
                     m.popup = Some(Popup::Actions(0));
                 }
             }
@@ -738,8 +743,12 @@ impl App {
                     m.status = format!("cannot save settings: {e}");
                 }
             }
-            MouseEventKind::ScrollUp if hits.list.contains(at) => m.select(m.step(-1)),
-            MouseEventKind::ScrollDown if hits.list.contains(at) => m.select(m.step(1)),
+            MouseEventKind::ScrollUp if hits.list.contains(at) => {
+                m.list_row(&hits, hits.focus.saturating_add_signed(-1), false)
+            }
+            MouseEventKind::ScrollDown if hits.list.contains(at) => {
+                m.list_row(&hits, hits.focus.saturating_add_signed(1), false)
+            }
             MouseEventKind::ScrollUp => scroll(m, 3, &hits),
             MouseEventKind::ScrollDown => scroll(m, -3, &hits),
             _ => {}
@@ -887,6 +896,8 @@ impl Main {
             thread_draft: None,
             threads: None,
             feed: engine::GroupFeed::default(),
+            folded_groups: Default::default(),
+            tree_cursor: None,
             idle: Idle::default(),
             path: path.to_owned(),
             wiped: None,
@@ -1048,9 +1059,6 @@ impl Main {
                 // Opened in its own channel: #general's unread stays unread
                 // (audit 2026-12-12, finding 11).
                 self.select_in(at, feed);
-                if feed != self.feed {
-                    self.switch_feed(feed);
-                }
                 self.refresh_threads();
                 if in_thread {
                     self.open_thread(row);
@@ -1206,6 +1214,84 @@ impl Main {
             Some(n) if r <= n => r - 1,
             _ => r,
         }
+    }
+
+    fn list_row(&mut self, hits: &Hits, row: usize, activate: bool) {
+        let Some(offset) = row.checked_sub(self.engine.data.people()) else {
+            return self.select(self.from_row(row));
+        };
+        let Some(&target) = hits.groups.get(offset) else {
+            return;
+        };
+        let Some(g) = self
+            .engine
+            .data
+            .groups
+            .iter()
+            .position(|g| g.id == target.id)
+        else {
+            return;
+        };
+        let at = self.engine.data.people() + g;
+        if !target.tree {
+            self.select(at);
+        } else if !activate {
+            self.tree_cursor = Some(target);
+        } else if let Some(feed) = target.feed {
+            self.select_in(at, feed);
+        } else {
+            if !self.folded_groups.remove(&target.id) {
+                self.folded_groups.insert(target.id);
+            }
+            self.tree_cursor = Some(target);
+        }
+    }
+
+    fn tree_key(&mut self, k: KeyEvent, hits: &Hits) -> bool {
+        if !k.modifiers.is_empty() || hits.groups.is_empty() {
+            self.tree_cursor = None;
+            return false;
+        }
+        match k.code {
+            KeyCode::Up | KeyCode::Down => {
+                let d = if k.code == KeyCode::Up { -1 } else { 1 };
+                let row = hits.focus.saturating_add_signed(d);
+                self.list_row(hits, row, false);
+            }
+            KeyCode::Enter if self.tree_cursor.is_some() => {
+                if self
+                    .tree_cursor
+                    .take()
+                    .is_some_and(|r| hits.groups.contains(&r))
+                {
+                    self.list_row(hits, hits.focus, true);
+                }
+            }
+            KeyCode::Esc if self.tree_cursor.is_some() => self.tree_cursor = None,
+            KeyCode::Left | KeyCode::Right
+                if self.tree_cursor.is_some() || self.input.is_empty() =>
+            {
+                let Some(row) = hits
+                    .focus
+                    .checked_sub(self.engine.data.people())
+                    .and_then(|at| hits.groups.get(at))
+                    .filter(|r| r.tree)
+                else {
+                    return false;
+                };
+                if k.code == KeyCode::Left {
+                    self.folded_groups.insert(row.id);
+                } else {
+                    self.folded_groups.remove(&row.id);
+                }
+                self.tree_cursor = Some(crate::ui::GroupRow { feed: None, ..*row });
+            }
+            _ => {
+                self.tree_cursor = None;
+                return false;
+            }
+        }
+        true
     }
 
     /// The index `d` rows down (up if negative) from the selected one.
@@ -1830,7 +1916,14 @@ impl Main {
     }
 
     fn select(&mut self, i: usize) {
-        self.select_in(i, engine::GroupFeed::default());
+        self.select_in(
+            i,
+            if i == self.selected {
+                self.feed
+            } else {
+                engine::GroupFeed::default()
+            },
+        );
     }
 
     /// Selects chat `i`; a group moved to opens at `feed`.
@@ -1839,7 +1932,8 @@ impl Main {
         if i >= n + self.engine.data.groups.len() {
             return;
         }
-        let moved = i != self.selected;
+        self.tree_cursor = None;
+        let moved = i != self.selected || feed != self.feed;
         if moved {
             self.stash_draft();
         }
@@ -4567,11 +4661,53 @@ mod tests {
         let mut main = Main::new(engine, &dir);
         assert!(main.engine.create_group("team").is_ok());
         main.select(main.engine.data.people());
+        let draw = |main: &Main| {
+            use ratatui::{Terminal, backend::TestBackend};
+            let mut terminal = Terminal::new(TestBackend::new(30, 16)).unwrap();
+            let mut hits = Hits::default();
+            terminal
+                .draw(|f| {
+                    crate::ui::sidebar(
+                        f,
+                        crate::theme::by_name("catppuccin"),
+                        &mut hits,
+                        main,
+                        f.area(),
+                    )
+                })
+                .unwrap();
+            let buffer = terminal.backend().buffer();
+            let lines: Vec<String> = (0..16)
+                .map(|y| (0..30).map(|x| buffer[(x, y)].symbol()).collect())
+                .collect();
+            (hits, lines.join("\n"))
+        };
+        assert!(!draw(&main).1.contains("#general"));
         assert!(!main.engine.channels_offered(0));
         let Ok(dev) = main.engine.create_group_channel(0, "dev") else {
             panic!("create");
         };
         assert!(main.engine.channels_offered(0));
+        main.engine.data.groups[0].add_channel_unread(dev);
+        let (hits, text) = draw(&main);
+        assert!(text.contains("#general"));
+        assert!(
+            text.lines()
+                .any(|line| line.contains("#dev") && line.contains('1'))
+        );
+        let key = |code| KeyEvent::new(code, KeyModifiers::NONE);
+        assert!(main.tree_key(key(KeyCode::Down), &hits));
+        assert_eq!(main.engine.data.groups[0].channel_unread(&dev), 1);
+        assert!(main.tree_key(key(KeyCode::Enter), &draw(&main).0));
+        assert_eq!(main.feed, engine::GroupFeed::Channel(dev));
+        assert_eq!(main.engine.data.groups[0].channel_unread(&dev), 0);
+        assert!(main.tree_key(key(KeyCode::Left), &draw(&main).0));
+        let (hits, text) = draw(&main);
+        assert!(!text.contains("#dev") && !text.contains("#general"));
+        main.list_row(&hits, hits.focus, true);
+        let (hits, _) = draw(&main);
+        main.list_row(&hits, hits.focus + 1, true);
+        assert_eq!(main.feed, engine::GroupFeed::default());
         for (text, channel) in [("hello", [0; 16]), ("build broke", dev)] {
             let mut msg = data::Msg::default();
             msg.text = text.into();
@@ -4594,7 +4730,10 @@ mod tests {
         main.switch_feed(engine::GroupFeed::default());
         assert_eq!(&*main.input, "half a thought");
         assert!(main.engine.remove_group_channel(0, dev).is_ok());
-        main.switch_feed(engine::GroupFeed::Former);
+        let (hits, text) = draw(&main);
+        assert_eq!(text.matches("Earlier channels").count(), 1);
+        main.list_row(&hits, hits.focus + 1, true);
+        assert_eq!(main.feed, engine::GroupFeed::Former);
         assert_eq!(shown(&main), ["build broke"]);
         main.input = Input::from("text");
         main.send();
