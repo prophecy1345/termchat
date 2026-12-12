@@ -3274,11 +3274,7 @@ impl Engine {
                 }) == Ok(true)
                     && notify
                 {
-                    // shortcut: votes and answers alert as the group, not their channel.
-                    self.happened.push(Happened::GroupAlert {
-                        group: group.id,
-                        in_view: self.open_group == Some(group.id),
-                    });
+                    self.push_group_alert(g, Some(channel));
                 }
             }
             Body::EventChange { id, seq, change } => {
@@ -3345,11 +3341,7 @@ impl Engine {
                 }) == Ok(true)
                     && notify
                 {
-                    // shortcut: votes and answers alert as the group, not their channel.
-                    self.happened.push(Happened::GroupAlert {
-                        group: group.id,
-                        in_view: self.open_group == Some(group.id),
-                    });
+                    self.push_group_alert(g, Some(channel));
                 }
             }
             Body::PollClose { id } => {

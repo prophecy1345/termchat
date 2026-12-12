@@ -1532,6 +1532,59 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn vote_and_rsvp_alerts_follow_the_target_channel() {
+        let (mut e, dir) = offline("vote-rsvp-in-view");
+        let (g, main, helper, ..) = channel_group(&mut e);
+        let dev = [1; 16];
+        let general = proto::GENERAL_CHANNEL;
+        hear_channels(&mut e, g, main, 1, vec![channel(1, "dev")]);
+        let author = e.me();
+        for (posted, open, expected) in [
+            (dev, general, false),
+            (dev, dev, true),
+            (general, general, true),
+        ] {
+            let options = vec!["yes".into(), "no".into()];
+            let poll = e
+                .poll_in_channel(g, posted, "lunch?", options, false)
+                .unwrap();
+            let event = e
+                .event_in_channel(g, posted, "meet", now() + 3600, None, None)
+                .unwrap();
+            e.open_group_feed(g, GroupFeed::Channel(open)).unwrap();
+            for update in [
+                Body::Vote {
+                    target: proto::Ref {
+                        id: poll,
+                        theirs: true,
+                    },
+                    author,
+                    choices: vec![0],
+                    seq: 1,
+                },
+                Body::Rsvp {
+                    target: proto::Ref {
+                        id: event,
+                        theirs: true,
+                    },
+                    author,
+                    answer: proto::RSVP_GOING,
+                    seq: 1,
+                },
+            ] {
+                e.happened.clear();
+                e.group_body(g, helper, update);
+                let [Happened::GroupAlert { in_view, .. }] = e.happened.as_slice() else {
+                    panic!("expected one group alert");
+                };
+                assert_eq!(*in_view, expected);
+            }
+        }
+        drop(e);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test]
     async fn replies_inherit_only_the_found_parents_channel() {
         let (mut e, dir) = offline("reply-channels");
         let (g, main, helper, ..) = channel_group(&mut e);
