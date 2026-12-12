@@ -8,7 +8,7 @@ export PATH="${CARGO_TARGET_DIR:-$PWD/target}/release:$PATH"
 tmp=$(mktemp -d /tmp/termchat.XXXXXXXX)
 export HOME="$tmp"
 cd "$tmp"
-unset TMUX TERMCHAT_HOME XDG_CONFIG_HOME ENV BASH_ENV
+unset TMUX TERMCHAT_HOME XDG_CONFIG_HOME ENV BASH_ENV NO_COLOR
 export SHELL=/bin/bash PS1='$ ' LANG=en_US.UTF-8
 export password='demo-only-6R8!jQ9z'
 mux() { tmux -S "$HOME/socket" -f /dev/null "$@"; }
@@ -38,6 +38,7 @@ cli add "$invite"
 
 mux new-session -d -x 114 -y 30 'TERMCHAT_HOME=$HOME/alice exec termchat'
 mux set status off
+mux set -as terminal-features ',*:RGB'
 # Only one process can own Bob's profile. Switch to the daemon after Ctrl+Q.
 cat > bob.sh <<'BOB'
 export TERMCHAT_HOME="$HOME/bob"
@@ -71,7 +72,12 @@ done
 test "$(wc -w <number0)" -eq 12
 cmp number0 number1
 for pane in 0 1; do
-    mux send-keys -t "$pane" v
+    mux send-keys -t "$pane" v C-p b
+    wait_for "$pane" 'Save to'
+    mux send-keys -t "$pane" "$tmp/$pane.bak" Tab C-g Tab Tab Tab Enter
+    wait_for "$pane" 'Backup written'
+    test -s "$tmp/$pane.bak"
+    mux send-keys -t "$pane" Escape
 done
 mux select-pane -t 0
 # Insert the one-time approval code shown in Alice's chat.

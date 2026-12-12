@@ -1,5 +1,6 @@
 Output demo.gif
 Set Shell "bash"
+Set Theme { "name": "Catppuccin Mocha Mantle", "background": "#181825", "foreground": "#cdd6f4" }
 Set Width 1200
 Set Height 700
 Set FontSize 18
