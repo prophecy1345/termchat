@@ -14,9 +14,15 @@ export type Post = {
 /** Publication dates from GitHub; without them (offline, rate limit) the notes still build. */
 async function dates(): Promise<Record<string, Date>> {
   try {
-    const r = await fetch("https://api.github.com/repos/prophecy1345/termchat/releases?per_page=100");
-    if (!r.ok) return {};
-    const list: { tag_name: string; published_at: string | null; draft: boolean }[] = await r.json();
+    // Every page: past 100 releases the older ones lost their dates (audit 2026-12-12, finding 16).
+    const list: { tag_name: string; published_at: string | null; draft: boolean }[] = [];
+    for (let page = 1; page <= 20; page++) {
+      const r = await fetch(`https://api.github.com/repos/prophecy1345/termchat/releases?per_page=100&page=${page}`);
+      if (!r.ok) return {};
+      const batch: typeof list = await r.json();
+      list.push(...batch);
+      if (batch.length < 100) break;
+    }
     return Object.fromEntries(
       list.filter((x) => !x.draft && x.published_at).map((x) => [x.tag_name.replace(/^v/, ""), new Date(x.published_at!)]),
     );
