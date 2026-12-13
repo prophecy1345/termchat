@@ -3,12 +3,18 @@
 Shown inside termchat.app: Ctrl+P, n in the terminal, Settings → What's new in
 the desktop app.
 
-## Unreleased
+## 0.78.0
 
 - **Optional vim keys in the terminal.** The interface setting adds
   Normal/Insert modes with `hjkl`, `gg`/`G`, half-page scrolling, `/` for
-  search and `:` for the existing input commands. It is off by default;
-  off, the keys and help look exactly as before.
+  search and `:` for the existing input commands. Picking a message switches
+  to Normal, and `r` or `e` on it goes straight to typing the answer or edit.
+  It is off by default; off, the keys and help look exactly as before.
+- **Sign and verify in public.** `termchat sign` signs a text or, with
+  `--detached`, any file up to 1 MiB with your main identity; `termchat
+  verify` checks it offline and `--contacts` names the contact who signed.
+  A published signature shows your public key and cannot be revoked. The
+  daemon signs for other commands only with `--allow-sign`.
 - A mistyped terminal input command keeps its text in the field, so a
   message like `/etc/hosts is wrong` is not lost; send it with `//`. Tab
   adds the space after a command that takes an argument.

@@ -1,0 +1,1 @@
+No changes in the Android app. This release adds vim keys and public signatures to the terminal app.
