@@ -3475,6 +3475,9 @@ fn popup_pane(
                     if crate::engine::muted(c.mute_until) {
                         label.push_str("  muted");
                     }
+                    if c.admins_only {
+                        label.push_str("  only admins post");
+                    }
                     if !c.former && !c.write_open {
                         label.push_str("  sending…");
                     }

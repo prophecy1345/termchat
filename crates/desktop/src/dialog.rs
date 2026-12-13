@@ -2283,7 +2283,7 @@ impl Chat {
                 let Some(g) = self.open_group() else {
                     return false;
                 };
-                ui.set_width(460.0);
+                ui.set_width(560.0);
                 ui.heading("Channels");
                 let admin = self.engine.can_edit_channels(g);
                 let rows = self.engine.channel_rows(g);
@@ -2308,6 +2308,9 @@ impl Chat {
                         };
                         if ui.selectable_label(*feed == self.feed, text).clicked() {
                             open_feed = Some(*feed);
+                        }
+                        if c.admins_only {
+                            ui.label(RichText::new("only admins post").color(p.dim));
                         }
                         let GroupFeed::Channel(id) = *feed else {
                             return;
@@ -2357,6 +2360,8 @@ impl Chat {
                                 .hint_text("new channel, e.g. dev")
                                 .desired_width(220.0),
                         );
+                        // Beside the name: it is for the new channel, not the ones above.
+                        ui.checkbox(admins_only, "Only admins can post");
                         if ui.button("Create channel").clicked() {
                             result = Some(
                                 self.engine
@@ -2365,7 +2370,6 @@ impl Chat {
                             );
                         }
                     });
-                    ui.checkbox(admins_only, "Only admins can post");
                 }
                 match result {
                     Some(Ok(())) => {
@@ -2376,9 +2380,9 @@ impl Chat {
                     Some(Err(e)) => self.status = e,
                     None => {}
                 }
+                // The list stays open: the switch shows behind it.
                 if let Some(feed) = open_feed {
                     self.switch_feed(feed);
-                    return false;
                 }
                 if let Some(d) = next {
                     self.dialog = Some(d);

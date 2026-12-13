@@ -912,6 +912,7 @@ private fun Channels(m: Model, g: GroupView, current: String, open: (String) -> 
                         modifier = Modifier.fillMaxWidth().clickable(onClickLabel = "Open") { open(c.id) }.padding(vertical = 4.dp)
                             .semantics { contentDescription = "$label, mute $mute" },
                     )
+                    if (c.adminsOnly) Text("Only admins post", style = Tc.small.copy(color = Tc.dim))
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Flat("Mute: $mute") { run { a.nextGroupChannelMute(g.index, c.id) } }
                         if (admin && n > 0) {
