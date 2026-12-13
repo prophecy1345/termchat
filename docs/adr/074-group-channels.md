@@ -1,6 +1,6 @@
 # ADR-074: channels inside a private group
 
-Status: **accepted 2026-12-12**; section 3 amended by [ADR-075](075-group-fan-out-pace.md); announcement channels added by the [I17 amendment](#i17-announcement-channels) 2026-12-13. Date: 2026-12-12. Русская версия: [074-group-channels.ru.md](074-group-channels.ru.md). PLAN.md W1. Builds on [ADR-027](027-small-private-groups.md), [ADR-042](042-group-admins.md), [ADR-069](069-group-emoji-pack.md) and [ADR-072](072-group-mentions.md). No relay change.
+Status: **accepted 2026-12-12**; section 3 amended by [ADR-075](075-group-fan-out-pace.md); announcement channels added by the [I17 amendment](#i17-announcement-channels) 2026-12-13; slow mode and stage channels added by the [I16 amendment](#i16-slow-mode-and-stage-channels) 2026-12-13. Date: 2026-12-12. Русская версия: [074-group-channels.ru.md](074-group-channels.ru.md). PLAN.md W1. Builds on [ADR-027](027-small-private-groups.md), [ADR-042](042-group-admins.md), [ADR-069](069-group-emoji-pack.md) and [ADR-072](072-group-mentions.md). No relay change.
 
 ## Context
 
@@ -216,3 +216,75 @@ In the TUI, desktop and Android, only the main admin sees **Only admins can post
 ### I17.8. Backup
 
 Store the flag alongside the name in local state with `serde(default)`, including rollback and `channels_heard`. Under section 6 of the original decision the backup keeps the confirmed value. Restore preserves it and resets catch-up marks. Old state and backups default to off.
+
+## I16. Slow mode and stage channels
+
+**Amendment accepted by the owner 2026-12-13**, with the proposed answer to each question in I16.8. PLAN.md I16. Builds on I17 and on the timeout in [ADR-042](042-group-admins.md), amendment 5. No relay change, no new primitive, no new dependency.
+
+### I16.1. What it is
+
+- **Slow mode:** in one channel, a member may add new content at most once every N seconds.
+- **Stage:** an announcement channel (I17) where the main admin names extra **speakers** who may publish besides the admins. Everyone else asks in threads, as I17.4 already allows.
+
+Both are cooperative, like the timeout in ADR-042 amendment 5. A modified client can ignore them; the answer to that stays mute and removal. Documentation and UI say "slow mode" and "only speakers post", never that writing is impossible.
+
+### I16.2. One rules register per channel
+
+A new body kind, appended before `Unknown` as tag 60, with `UNDERSTANDS` 20 if still free at implementation:
+
+```rust
+ChannelRules {
+    group: GroupId,
+    channel: [u8; 16],
+    seq: u64,
+    device: Ed25519Key,
+    slow: u16,                  // seconds; 0 = off
+    speakers: Vec<Ed25519Key>,  // the complete set, not a delta
+}
+```
+
+- One register per channel, `#general` included, ordered by `(seq, device)` as the channel list in section 4. Only the main admin (`Group::main_admin()`) writes it, on any current device. A write from anyone else is dropped.
+- `slow` is one of 0, 10, 30, 60, 300, 900, 3600. Any other value is `Malformed`.
+- `speakers` has no duplicates and at most `MAX_GROUP_MEMBERS` keys (32 × 32 bytes fits the 4,096-byte bucket). Every speaker must be a current member who is not an admin; a key that stops being a member stops being a speaker even before the next write. Speakers matter only in a channel with `admins_only`; in `#general` and open channels the set must be empty, else the write is dropped.
+- A separate register, not a third channel-list format: the speaker sets of 15 channels do not fit one bucket with the names, and `#general` has no list entry to carry a flag.
+- Rules for an id not in the register yet wait, at most 16 per group, and apply when the id appears. Removing a channel drops its rules. Group traffic only, plus the Olm catch-up that already carries `GroupChannels`; rejected inside `Copy`, `Note` and direct chats.
+- Moderation log (ADR-065): one row per accepted change, `ChannelSlowSet { by, channel, slow }` and `ChannelSpeakers { by, channel, added, removed }`, keys only.
+
+### I16.3. Slow mode
+
+- Counted: new content, that is `Message` (thread replies too), `Poll`, `Event` and a first `File` chunk. Not counted: `Edit`, `Delete`, `React`, `Vote`, `Rsvp`, `PollClose`, `GroupLeave`.
+- Not limited: admins and moderators.
+- **Sender only.** The engine refuses to queue new content in that channel while the member's last own content there is younger than `slow`, by local time, across all of their devices (their own posts come back through the group). The refusal says when the next post is possible. A scheduled send that comes due too early waits, as it waits out a timeout.
+- **Receivers hide nothing.** A receiver cannot tell when a post was written: the sender's clock is not evidence, and after a time offline posts arrive together. Hiding by first-read time, as the timeout does, would drop honest posts after every catch-up.
+
+### I16.4. Stage
+
+- In a channel with `admins_only`, the posting check of I17.2 and I17.3 becomes: an admin **or a speaker** in the confirmed rules. Everything else in I17.3 to I17.5 applies unchanged: checks at enqueue and transmission, the decision once at first processing, no restore of discarded posts.
+- Non-speakers keep what I17.4 gives them: thread replies, reactions, votes, RSVP. There is no single questions thread; every post on the stage can collect its own.
+- A speaker removed from the set loses publishing at the next accepted rules write; posts accepted before it stay.
+
+### I16.5. Older clients
+
+- A client before level 20 skips `ChannelRules`. It does not slow its own user, and it drops a speaker's post in an announcement channel as a non-admin post (I17.3). Speakers' posts are therefore missing on those devices until they update. The main admin's form says so when a member's known level is below 20.
+- Nothing is sent as fallback text.
+
+### I16.6. Interface and rule 18
+
+- Only the main admin sees **Slow mode** (a plain list: Off, 10 s, 30 s, 1 min, 5 min, 15 min, 1 h) in the channel edit form, and **Speakers** (a member checklist) only when **Only admins can post** is on.
+- A member sees one line above the composer only while slow mode is on in that channel, **Slow mode: one message every 30 s**, and a countdown after posting. A speaker sees the normal composer. A group without these settings shows nothing new.
+
+### I16.7. Tests before release
+
+Register order and repeats; a write from a helper, a moderator or a former main admin dropped; bad `slow` values and an oversized or duplicate speaker list `Malformed`; rules that arrive before their channel; a speaker posting in a stage on a level-20 receiver and dropped on a level-19 one; a speaker removed from the group losing the role; slow-mode refusal and the scheduled send that waits; edits, votes and leaving not counted; admins and moderators not limited; restore from backup keeps the rules.
+
+### I16.8. Owner's answers (2026-12-13)
+
+1. Non-speakers ask in the threads of any stage post; no dedicated questions thread.
+2. Moderators are exempt from slow mode.
+3. Stage only in announcement channels; `#general` stays open.
+
+### I16.9. Rejected
+
+- **Receiver-side slow mode.** See I16.3: drops honest posts after a catch-up.
+- **Speakers inside `GroupChannelsV2`.** Does not fit one bucket and cannot cover `#general`.
+- **Making speakers helpers.** Helpers hold relay rights and can invite (ADR-042); a speaker only posts.
