@@ -223,7 +223,7 @@ pub fn show(ui: &mut egui::Ui, p: &Pal, text: &str, quote: bool, packs: &[Pack])
             Block::Quote { spans } => ("│ ".into(), spans),
             Block::Bullet { spans } => ("• ".into(), spans),
             Block::Numbered { number, spans } => (format!("{number}. "), spans),
-            Block::Code { text } => {
+            Block::Code { text, lines } => {
                 let text = if quote {
                     text.lines().next().unwrap_or_default()
                 } else {
@@ -237,11 +237,23 @@ pub fn show(ui: &mut egui::Ui, p: &Pal, text: &str, quote: bool, packs: &[Pack])
                             .fill(p.surface)
                             .inner_margin(4)
                             .show(ui, |ui| {
-                                ui.add(
-                                    egui::Label::new(egui::RichText::new(text).monospace())
-                                        .extend()
-                                        .selectable(false),
-                                );
+                                let mut job = LayoutJob::default();
+                                for (n, row) in text.split_inclusive('\n').enumerate() {
+                                    use termchat_engine::markdown::DiffLine::*;
+                                    let color = match lines.as_ref().and_then(|k| k.get(n)) {
+                                        Some(Added) => p.slots[12],
+                                        Some(Removed) => p.danger,
+                                        Some(Header) => p.dim,
+                                        Some(Hunk) => p.accent,
+                                        _ => normal.color,
+                                    };
+                                    job.append(
+                                        row,
+                                        0.0,
+                                        TextFormat::simple(text_style.clone(), color),
+                                    );
+                                }
+                                ui.add(egui::Label::new(job).extend().selectable(false));
                             });
                     });
                 continue;

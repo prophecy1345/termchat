@@ -283,6 +283,7 @@ enum Act {
     CancelEvent(usize),
     /// PLAN Q4: remind us of message `id` then (Unix seconds).
     Remind(u64, u64),
+    SaveBlock(termchat_engine::markdown::SavedBlock),
     Copied(&'static str),
     /// ADR-061: install a received `.emoji.txt`, or ask its author for one.
     AddPack(usize),
@@ -1586,6 +1587,14 @@ impl Chat {
             Open::Group(_) => true,
         };
         match act {
+            Act::SaveBlock(block) => {
+                if let Some(path) = rfd::FileDialog::new().set_file_name(block.name).save_file() {
+                    self.status = match data::save_new_at(&path, block.text.as_bytes()) {
+                        Ok(()) => format!("saved to {}", path.display()),
+                        Err(e) => format!("cannot save: {e}"),
+                    };
+                }
+            }
             Act::Copied(what) => self.status = what.into(),
             Act::AddPack(n) => {
                 let got = match at {
@@ -3289,6 +3298,21 @@ fn messages(ui: &mut egui::Ui, p: &Pal, v: View) -> Option<Act> {
                     false => menu,
                 };
                 menu.show(|ui| {
+                    if m.file.is_none() {
+                        let blocks = termchat_engine::markdown::save_blocks(&m.text);
+                        if !blocks.is_empty() {
+                            egui::ScrollArea::vertical()
+                                .max_height(150.0)
+                                .show(ui, |ui| {
+                                    for block in blocks {
+                                        if ui.button(&block.label).clicked() {
+                                            act = Some(Act::SaveBlock(block));
+                                            ui.close();
+                                        }
+                                    }
+                                });
+                        }
+                    }
                     if m.file.is_none() && ui.button("Copy text").clicked() {
                         ui.ctx().copy_text(clean_text(&m.text));
                         act = Some(Act::Copied("message copied"));

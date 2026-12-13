@@ -1837,6 +1837,14 @@ impl Main {
                     self.status = e;
                 }
             }
+            KeyCode::Char('b') if msg.file.is_none() && !msg.deleted => {
+                let blocks = crate::markdown::save_blocks(&msg.text);
+                if !blocks.is_empty() {
+                    let mut form = Form::new(Kind::SaveBlock);
+                    form.blocks = blocks;
+                    self.popup = Some(Popup::Form(form));
+                }
+            }
             KeyCode::Char('l') if k.modifiers.is_empty() => {
                 if !show_formatting {
                     self.status = "message formatting is off".into();
@@ -4234,6 +4242,16 @@ impl Main {
                     "Exported to {}. It is not encrypted: delete it when done.",
                     path.display()
                 ))
+            }
+            Kind::SaveBlock => {
+                let block = f.blocks.first().ok_or("no block selected")?;
+                let path = crate::data::save_new(
+                    &form::expand(&f.fields[0]),
+                    block.name,
+                    block.text.as_bytes(),
+                )
+                .map_err(|e| format!("cannot save: {e}"))?;
+                Ok(format!("saved to {}", path.display()))
             }
             Kind::SaveFile if self.group_index().is_some() => {
                 let g = self.group_index().ok_or("no group open")?;

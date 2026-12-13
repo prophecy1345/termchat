@@ -24,7 +24,10 @@ fuzz_target!(|text: &str| {
                 bytes += checked(&number);
                 spans
             }
-            Block::Code { text } => {
+            Block::Code { text, lines } => {
+                if let Some(lines) = lines {
+                    assert_eq!(lines.len(), text.split('\n').count());
+                }
                 bytes += checked(&text);
                 continue;
             }
@@ -47,12 +50,19 @@ fuzz_target!(|text: &str| {
                 } => {
                     assert!(reference.starts_with(':') && reference.ends_with(':'));
                     assert!(!name.is_empty());
-                    checked(&reference)
-                        + checked(&name)
-                        + pack.map_or(0, |pack| checked(&pack))
+                    checked(&reference) + checked(&name) + pack.map_or(0, |pack| checked(&pack))
                 }
             };
         }
     }
     assert!(bytes <= text.len());
+    for block in termchat_engine::markdown::save_blocks(text) {
+        assert!(block.text.ends_with('\n') && !block.text.ends_with("\n\n"));
+        assert!(
+            block
+                .text
+                .chars()
+                .all(|c| matches!(c, '\n' | '\t') || (!is_unsafe_char(c) && c != '\u{200b}'))
+        );
+    }
 });

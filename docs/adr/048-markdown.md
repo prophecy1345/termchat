@@ -87,3 +87,37 @@ None new.
 ## Amendment 1 (2026-12-05, accepted by the owner with ADR-061): emoji references
 
 `:name:` and `:pack/name:` are not a Markdown element. They are sprite references owned by [ADR-061](061-emoji-packs.md), found by this same engine parser in ordinary text, inside bold, italic, strikethrough, quotes and lists. They are not found in inline code, code blocks, link labels or link addresses, and `\:` never opens or closes one. A reference the engine cannot resolve stays plain text. The source text is still the truth for copying, forwarding and editing.
+
+## Amendment 2. Diff highlighting and Save block
+
+**Accepted by the owner on 2026-12-13.** This is the only exception to the code highlighting rule in §1. The theme controls the colours. The sender cannot choose them.
+
+### Detection and rendering
+
+The engine in `crates/engine/src/markdown.rs` accepts two additional opening lines, ```` ```diff ```` and ```` ```patch ````. Three backticks alone on a line still close the block. Unpaired fences remain text. A block is a diff if it has either tag or its first non-empty line starts with `diff --git ` including the trailing space. There are no other tests. Inferring a diff from leading `+` or `-` alone would misclassify lists and YAML.
+
+The engine checks prefixes at the start of each line in table order. The first match determines the line kind.
+
+| Prefix | Kind | Text colour |
+|---|---|---|
+| `diff --git`, `index `, `--- `, `+++ `, `new file`, `deleted file`, `rename ` | `Header` | muted |
+| `@@` | `Hunk` | accent |
+| `+` | `Added` | green |
+| `-` | `Removed` | red |
+| All other lines, including blank ones | `Context` | default code colour |
+
+After the first `@@` line, `--- ` and `+++ ` mean `Removed` and `Added`. A `diff --git` line starts a new file and enables both headers again.
+
+Add `lines: Option<Vec<DiffLine>>` to `Block::Code { text }`. Ordinary blocks have `None`. Diffs have one enum value per line. Keeping one block variant lets both kinds share rendering and saving without copying text into each entry. UniFFI exposes the same field and enum through `MarkdownBlock::Code`. Parsing LF and CRLF takes linear time without recursion. The message size limit (`MAX_TEXT_BYTES`) bounds the block size. No new dependencies or language syntax highlighting.
+
+The TUI, desktop and Android use the current theme palette wherever they render code blocks, including chats, groups, Notes, reply quotes and pinned messages. Clients never classify prefixes. The font and all markers stay intact so the diff remains readable in monochrome. The setting in §2 still disables formatting.
+
+The wire carries the original text. The protocol and relay stay unchanged. Older clients show an untagged diff as an ordinary code block. They may display a tagged fence literally because they recognise only bare fences.
+
+### Save block
+
+The owner confirmed on 2026-12-07 that formatting is part of messaging (rule 18). The existing message or note menu shows “Save block” only when there is a code block. No separate buttons or toggles. For multiple blocks desktop and Android list one menu action per block with its number and first display line. In the TUI, `b` opens the save form where ↑/↓ select a block by number and first line. Numbers distinguish duplicate or empty lines without a separate picker.
+
+The action remains available with “Show formatting” off. The engine removes controls, bidi overrides and U+200B from both display and export to mitigate hidden changes in patches (Trojan Source). UTF-8 files retain tabs, which display as spaces. Normalise line endings to LF with exactly one trailing LF. If hidden characters were removed, show “N hidden characters removed” in the menu or before saving. Tabs and CRLF normalisation do not count.
+
+Default to `block.diff` for diffs and `block.txt` otherwise. Message text never supplies a name or path. In the TUI the user enters a folder path as for documents. On collision `data::save_new` adds a number. Desktop uses the native save dialog via `rfd` and Android uses SAF `CreateDocument`. Never overwrite without confirmation. Clients neither open the file nor set execute bits (rule 9).

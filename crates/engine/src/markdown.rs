@@ -1,19 +1,31 @@
-//! ADR-048: display-only Markdown shared by the three clients.
+//! ADR-048: Markdown shared by the three clients.
 
 #![forbid(unsafe_code)]
 
 use crate::emoji::{self, Pack};
-use crate::engine::clean_text;
+use crate::engine::clean;
 use crate::icons::Icon;
 use termchat_proto::MAX_TEXT_BYTES;
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Block {
-    Line { spans: Vec<Span> },
-    Quote { spans: Vec<Span> },
-    Bullet { spans: Vec<Span> },
-    Numbered { number: String, spans: Vec<Span> },
-    Code { text: String },
+    Line {
+        spans: Vec<Span>,
+    },
+    Quote {
+        spans: Vec<Span>,
+    },
+    Bullet {
+        spans: Vec<Span>,
+    },
+    Numbered {
+        number: String,
+        spans: Vec<Span>,
+    },
+    Code {
+        text: String,
+        lines: Option<Vec<DiffLine>>,
+    },
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -62,28 +74,171 @@ pub fn parse_with_packs(text: &str, packs: &[Pack]) -> Option<Vec<Block>> {
     if text.len() > MAX_TEXT_BYTES {
         return None;
     }
-    let text = clean_text(text);
     let mut emoji = EmojiState {
         packs,
         message: 0,
         line: 0,
     };
-    let mut fences = text.split('\n').filter(|line| *line == FENCE).count();
-    let mut lines = text.split('\n');
     let mut blocks = Vec::new();
-    while let Some(line) = lines.next() {
-        if line == FENCE && fences >= 2 {
-            fences -= 2;
-            let code = lines.by_ref().take_while(|line| *line != FENCE);
-            blocks.push(Block::Code {
-                text: code.collect::<Vec<_>>().join("\n"),
-            });
-        } else {
-            emoji.line = 0;
-            blocks.push(block(line, packs, &mut emoji));
-        }
+    for part in parts(text) {
+        blocks.push(match part {
+            Part::Line(line) => {
+                emoji.line = 0;
+                block(&line, packs, &mut emoji)
+            }
+            Part::Code { body, diff, .. } => {
+                let text = body.replace('\t', " ");
+                let lines = diff.then(|| diff_lines(&text));
+                Block::Code { text, lines }
+            }
+        });
     }
     Some(blocks)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DiffLine {
+    Added,
+    Removed,
+    Hunk,
+    Header,
+    Context,
+}
+
+fn diff_lines(text: &str) -> Vec<DiffLine> {
+    let mut hunk = false;
+    text.split('\n')
+        .map(|line| {
+            if line.starts_with("diff --git") {
+                hunk = false;
+                DiffLine::Header
+            } else if line.starts_with("@@") {
+                hunk = true;
+                DiffLine::Hunk
+            } else if (!hunk && (line.starts_with("--- ") || line.starts_with("+++ ")))
+                || ["index ", "new file", "deleted file", "rename "]
+                    .iter()
+                    .any(|p| line.starts_with(p))
+            {
+                DiffLine::Header
+            } else if line.starts_with('+') {
+                DiffLine::Added
+            } else if line.starts_with('-') {
+                DiffLine::Removed
+            } else {
+                DiffLine::Context
+            }
+        })
+        .collect()
+}
+
+enum Part {
+    Line(String),
+    Code {
+        body: String,
+        diff: bool,
+        removed: usize,
+    },
+}
+
+// Use the same fence boundaries and sanitisation for rendering and export.
+// Count available closers once, so unmatched openers never rescan the suffix.
+fn parts(text: &str) -> impl Iterator<Item = Part> + '_ {
+    let mut lines = text
+        .lines()
+        .chain((text.is_empty() || text.ends_with('\n')).then_some(""));
+    // Android parses a display copy. A control inside a fence must not
+    // change where a saved block ends relative to that copy.
+    let closer = |row: &str| row == FENCE || (row.contains('`') && clean(row) == FENCE);
+    let mut fences = lines.clone().filter(|s| closer(s)).count();
+    std::iter::from_fn(move || {
+        let line = clean(lines.next()?);
+        let tagged = matches!(line.as_str(), "```diff" | "```patch");
+        if line == FENCE {
+            fences -= 1;
+        }
+        if fences == 0 || !(tagged || line == FENCE) {
+            return Some(Part::Line(line));
+        }
+        fences -= 1;
+        let mut removed = 0;
+        let mut body = String::new();
+        for (i, row) in lines.by_ref().take_while(|s| !closer(s)).enumerate() {
+            if i != 0 {
+                body.push('\n');
+            }
+            for c in row.chars() {
+                if c != '\t' && (termchat_proto::is_unsafe_char(c) || c == '\u{200b}') {
+                    removed += 1;
+                } else {
+                    body.push(c);
+                }
+            }
+        }
+        let diff = tagged
+            || body
+                .lines()
+                .find(|s| !s.trim().is_empty())
+                .is_some_and(|s| clean(s).starts_with("diff --git "));
+        Some(Part::Code {
+            body,
+            diff,
+            removed,
+        })
+    })
+}
+
+pub struct SavedBlock {
+    pub name: &'static str,
+    pub label: String,
+    pub text: String,
+}
+
+/// Menu entries are independent of the display formatting preference.
+pub fn save_blocks(text: &str) -> Vec<SavedBlock> {
+    if text.len() > MAX_TEXT_BYTES || !text.contains('`') {
+        return Vec::new();
+    }
+    let mut blocks: Vec<_> = parts(text)
+        .filter_map(|part| {
+            let Part::Code {
+                mut body,
+                diff,
+                removed,
+            } = part
+            else {
+                return None;
+            };
+            body.truncate(body.trim_end_matches('\n').len());
+            body.push('\n');
+            let mut label = String::from("Save block");
+            if removed > 0 {
+                label.push_str(&format!(" · {removed} hidden characters removed"));
+            }
+            Some(SavedBlock {
+                name: if diff { "block.diff" } else { "block.txt" },
+                label,
+                text: body,
+            })
+        })
+        .collect();
+    if blocks.len() > 1 {
+        for (i, block) in blocks.iter_mut().enumerate() {
+            let first: String = block
+                .text
+                .lines()
+                .next()
+                .unwrap_or_default()
+                .chars()
+                .take(32)
+                .collect();
+            block.label.insert_str(
+                "Save block".len(),
+                &format!(" {} · {}", i + 1, first.replace('\t', " ")),
+            );
+        }
+    }
+    blocks
 }
 
 fn list_prefix(line: &str) -> Option<(&str, &str)> {
@@ -508,6 +663,62 @@ pub fn apply(text: &mut String, selection: std::ops::Range<usize>, mark: Icon) -
 mod tests {
     use super::*;
 
+    #[test]
+    fn diff_fences_and_hunks() {
+        use DiffLine::*;
+        for tag in ["diff", "patch", ""] {
+            let input = format!(
+                "```{tag}\r\n\r\ndiff --git a b\r\nindex 1\n--- a\n+++ b\n@@ -1 +1 @@\n--- x\n+++ x\n same\ndiff --git b c\n--- b\n+++ c\n```"
+            );
+            let blocks = parse(&input).unwrap();
+            let Block::Code {
+                lines: Some(lines), ..
+            } = &blocks[0]
+            else {
+                panic!()
+            };
+            assert_eq!(
+                lines,
+                &[
+                    Context, Header, Header, Header, Header, Hunk, Removed, Added, Context, Header,
+                    Header, Header
+                ]
+            );
+            assert_eq!(save_blocks(&input)[0].name, "block.diff");
+        }
+        for tag in ["diff", "patch"] {
+            assert!(
+                matches!(&parse(&format!("```{tag}\n+x\n-y\n```")).unwrap()[..],
+                [Block::Code { lines: Some(k), .. }] if k == &[Added, Removed])
+            );
+        }
+        assert!(matches!(
+            &parse("```\n- пункт\ndiff --git a b\n```").unwrap()[..],
+            [Block::Code { lines: None, .. }]
+        ));
+        assert!(save_blocks("```diff\n+x").is_empty());
+    }
+
+    #[test]
+    fn saved_blocks_match_display_except_tabs_and_final_lf() {
+        let input = "```patch\r\n+\t\u{202e}x\u{200b}\r\n\r\n```\r\n```\n```";
+        let blocks = save_blocks(input);
+        assert_eq!(blocks.len(), 2);
+        assert_eq!(blocks[0].text, "+\tx\n");
+        assert!(blocks[0].label.contains("2 hidden characters removed"));
+        assert_eq!(blocks[1].text, "\n");
+        assert_eq!(blocks[1].name, "block.txt");
+        assert!(matches!(&parse(input).unwrap()[0], Block::Code { text, .. } if text == "+ x\n"));
+    }
+
+    #[test]
+    fn export_and_display_agree_on_sanitised_fences() {
+        let input = "```diff\n+ok\n`\u{202e}``\noutside\n```";
+        let saved = save_blocks(input);
+        assert_eq!(saved[0].text, "+ok\n");
+        assert_eq!(parse(input), parse(&crate::engine::clean_text(input)));
+    }
+
     fn plain(text: &str) -> Span {
         Span::Plain { text: text.into() }
     }
@@ -586,7 +797,8 @@ mod tests {
                     spans: vec![plain("numbered")]
                 },
                 Block::Code {
-                    text: "- `raw`\n\nlast".into()
+                    text: "- `raw`\n\nlast".into(),
+                    lines: None
                 },
                 Block::Line { spans: vec![] },
             ])
@@ -751,7 +963,8 @@ version: 1
         assert_eq!(
             parse("```\n:smile:\n```"),
             Some(vec![Block::Code {
-                text: ":smile:".into()
+                text: ":smile:".into(),
+                lines: None
             }])
         );
         assert_eq!(

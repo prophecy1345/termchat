@@ -2288,25 +2288,30 @@ pub fn save_new(dir: &Path, name: &str, bytes: &[u8]) -> io::Result<PathBuf> {
             0 => name.to_string(),
             n => format!("{stem} ({n}){ext}"),
         });
-        let mut opts = OpenOptions::new();
-        opts.write(true).create_new(true);
-        #[cfg(unix)]
-        std::os::unix::fs::OpenOptionsExt::mode(&mut opts, 0o600);
-        let mut file = match opts.open(&path) {
-            Ok(file) => file,
+        match save_new_at(&path, bytes) {
+            Ok(()) => return Ok(path),
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
             Err(e) => return Err(e),
-        };
-        if let Err(e) = file.write_all(bytes).and_then(|()| file.sync_all()) {
-            let _ = fs::remove_file(&path);
-            return Err(e);
         }
-        return Ok(path);
     }
     Err(io::Error::new(
         io::ErrorKind::AlreadyExists,
         "too many files with this name",
     ))
+}
+
+/// The same exclusive write for a full path from a native save dialog.
+pub fn save_new_at(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    let mut opts = OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut opts, 0o600);
+    let mut file = opts.open(path)?;
+    if let Err(e) = file.write_all(bytes).and_then(|()| file.sync_all()) {
+        let _ = fs::remove_file(path);
+        return Err(e);
+    }
+    Ok(())
 }
 
 mod b64_bytes {
@@ -4076,6 +4081,10 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("termchat-save-{}", std::process::id()));
         fs::create_dir_all(&dir).unwrap();
         let first = save_new(&dir, "a.pdf", b"one").unwrap();
+        assert_eq!(
+            save_new_at(&first, b"replace").unwrap_err().kind(),
+            io::ErrorKind::AlreadyExists
+        );
         let second = save_new(&dir, "a.pdf", b"two").unwrap();
         let bare = save_new(&dir, ".env", b"x").unwrap();
         let bare2 = save_new(&dir, ".env", b"y").unwrap();

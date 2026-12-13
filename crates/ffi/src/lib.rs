@@ -618,6 +618,7 @@ fn forward_at(e: &Engine, from: &Place, msg: MessageKey) -> std::result::Result<
 
 #[derive(uniffi::Record)]
 pub struct MessageView {
+    pub save_blocks: Vec<markdown::SavedBlock>,
     pub mine: bool,
     /// What a pick for `delete_here` names it by, with `mine`: rows move
     /// as older messages expire. `None`: it cannot be picked.
@@ -1505,6 +1506,18 @@ fn msg_view(
         .filter(|&root| root == row)
         .and_then(|root| threads.and_then(|index| index.summary(root)));
     MessageView {
+        save_blocks: if m.file.is_none() && !m.deleted {
+            termchat_engine::markdown::save_blocks(&m.text)
+                .into_iter()
+                .map(|b| markdown::SavedBlock {
+                    name: b.name.into(),
+                    label: b.label,
+                    text: b.text,
+                })
+                .collect()
+        } else {
+            Vec::new()
+        },
         mine: m.mine,
         author_key: m.author.map(Vec::from),
         id: m.id.filter(|_| !m.deleted),

@@ -16,6 +16,7 @@ pub enum Kind {
     Wipe,
     SendFile,
     SaveFile,
+    SaveBlock,
     Export,
     Ai,
     AiEdit,
@@ -31,6 +32,7 @@ pub struct Form {
     pub error: String,
     /// A passphrase we generated, shown once so it can be written down.
     pub generated: Option<Zeroizing<String>>,
+    pub blocks: Vec<crate::markdown::SavedBlock>,
     pub ai_index: Option<usize>,
 }
 
@@ -50,6 +52,7 @@ impl Kind {
             Self::Password => " change password ",
             Self::Wipe => " wipe everything ",
             Self::SendFile => " send a file ",
+            Self::SaveBlock => " Save block ",
             Self::SaveFile => " save a file ",
             Self::Export => " export this chat ",
             Self::Ai => " AI contact ",
@@ -90,7 +93,7 @@ impl Kind {
             Self::Wipe => &[("Type WIPE or MOVED", false)],
             Self::SendFile => &[("File", false)],
             Self::SaveFile => &[("Save into folder, or type DISCARD", false)],
-            Self::Export => &[("Save into folder", false)],
+            Self::SaveBlock | Self::Export => &[("Save into folder", false)],
             Self::Ai => &[
                 ("Base URL", false),
                 ("Model", false),
@@ -121,6 +124,7 @@ impl Kind {
             Self::SendFile => {
                 "In a chat or group: up to 25 MiB, end-to-end encrypted like a message. Up to\n1 MiB it goes at once; a larger one is offered. Groups: up to 1 MiB. For an\nAI contact only supported text and images are prepared, then shown for\nconfirmation before anything is sent."
             }
+            Self::SaveBlock => "Existing files are never overwritten.",
             Self::SaveFile => {
                 "The newest unsaved file in this chat. Files from contacts can be\nharmful: termchat never opens them, check before you do.\nAn existing file is never overwritten. Esc: keep it for later."
             }
@@ -151,6 +155,7 @@ impl Kind {
             Self::Restore
             | Self::Wipe
             | Self::SendFile
+            | Self::SaveBlock
             | Self::SaveFile
             | Self::Export
             | Self::Ai
@@ -168,7 +173,7 @@ impl Form {
             fields[1] = DEFAULT_ONION.into();
             fields[2] = "y".into();
         }
-        if matches!(kind, Kind::SaveFile | Kind::Export) {
+        if matches!(kind, Kind::SaveFile | Kind::SaveBlock | Kind::Export) {
             fields[0] = "~/Downloads".into();
         }
         Self {
@@ -177,6 +182,7 @@ impl Form {
             field: 0,
             error: String::new(),
             generated: None,
+            blocks: Vec::new(),
             ai_index: None,
         }
     }
@@ -207,6 +213,8 @@ impl Form {
         let ctrl = k.modifiers.contains(KeyModifiers::CONTROL);
         match k.code {
             KeyCode::Esc => return Action::Cancel,
+            KeyCode::Down if self.blocks.len() > 1 => self.blocks.rotate_left(1),
+            KeyCode::Up if self.blocks.len() > 1 => self.blocks.rotate_right(1),
             KeyCode::Tab | KeyCode::Down => self.field = (self.field + 1) % n,
             KeyCode::BackTab | KeyCode::Up => self.field = (self.field + n - 1) % n,
             KeyCode::Char('g') if ctrl => {

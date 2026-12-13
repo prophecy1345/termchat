@@ -422,6 +422,17 @@ fn form(f: &mut Frame, t: &Palette, h: &mut Hits, form: &Form) {
         .lines()
         .map(|l| Line::styled(l, Style::new().fg(t.subtext0)))
         .collect();
+    if let Some(block) = form.blocks.first() {
+        if form.blocks.len() > 1 {
+            lines.push(Line::from("↑/↓ choose block"));
+        }
+        lines.extend(
+            wrap(&block.label, usize::from(W) - 4, 0)
+                .0
+                .into_iter()
+                .map(Line::from),
+        );
+    }
     for (i, ((label, secret), value)) in form.kind.labels().iter().zip(&form.fields).enumerate() {
         let focused = i == form.field;
         let style = match focused {
@@ -1378,6 +1389,15 @@ fn chat_pane(
                 )
             }
         };
+        let hint = if msgs.get(at).is_some_and(|msg| {
+            msg.file.is_none()
+                && !msg.deleted
+                && !crate::markdown::save_blocks(&msg.text).is_empty()
+        }) {
+            format!(" b Save block ·{hint}")
+        } else {
+            hint
+        };
         let hint = Span::styled(hint, Style::new().bg(t.panel_bg).fg(t.accent));
         let row = Rect::new(pane.x, pane.bottom().saturating_sub(1), pane.width, 1);
         f.render_widget(Paragraph::new(hint), row);
@@ -1449,11 +1469,18 @@ fn message_lines(
             Block::Quote { spans } => ("│ ".into(), spans),
             Block::Bullet { spans } => ("• ".into(), spans),
             Block::Numbered { number, spans } => (format!("{number}. "), spans),
-            Block::Code { text } => {
-                lines.extend(
-                    text.split('\n')
-                        .map(|line| Line::from(Span::styled(fit(line, width), code))),
-                );
+            Block::Code { text, lines: kinds } => {
+                lines.extend(text.split('\n').enumerate().map(|(i, line)| {
+                    use crate::markdown::DiffLine::*;
+                    let style = match kinds.as_ref().and_then(|k| k.get(i)) {
+                        Some(Added) => code.fg(t.green),
+                        Some(Removed) => code.fg(t.red),
+                        Some(Header) => code.fg(t.overlay1),
+                        Some(Hunk) => code.fg(t.accent),
+                        _ => code,
+                    };
+                    Line::from(Span::styled(fit(line, width), style))
+                }));
                 continue;
             }
         };
@@ -3514,6 +3541,21 @@ mod tests {
             wrap("аб\n\nв", 4, 4),
             (vec!["аб".into(), String::new(), "в".into()], (2, 0))
         );
+    }
+
+    #[test]
+    fn diff_colours_follow_every_palette_and_keep_the_markers() {
+        let source = "```patch\n--- old\n+++ new\n@@\n-foo\n+bar\n```";
+        for (name, t) in crate::theme::THEMES.iter() {
+            let (lines, _) = message_lines(t, source, 40, true);
+            let expected = [t.overlay1, t.overlay1, t.accent, t.red, t.green];
+            assert_eq!(lines.len(), expected.len());
+            for (line, color) in lines.iter().zip(expected) {
+                assert_eq!(line.spans[0].style.fg, Some(color), "{name}");
+            }
+            assert_eq!(lines[3].to_string(), "-foo");
+            assert_eq!(lines[4].to_string(), "+bar");
+        }
     }
 
     #[test]

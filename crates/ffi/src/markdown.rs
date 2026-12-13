@@ -1,6 +1,35 @@
 use termchat_engine::markdown::{self, Block, Span};
 
 #[derive(uniffi::Enum)]
+pub enum DiffLine {
+    Added,
+    Removed,
+    Hunk,
+    Header,
+    Context,
+}
+
+impl From<markdown::DiffLine> for DiffLine {
+    fn from(line: markdown::DiffLine) -> Self {
+        use markdown::DiffLine::*;
+        match line {
+            Added => Self::Added,
+            Removed => Self::Removed,
+            Hunk => Self::Hunk,
+            Header => Self::Header,
+            Context => Self::Context,
+        }
+    }
+}
+
+#[derive(uniffi::Record)]
+pub struct SavedBlock {
+    pub name: String,
+    pub label: String,
+    pub text: String,
+}
+
+#[derive(uniffi::Enum)]
 pub enum MarkdownBlock {
     Line {
         spans: Vec<MarkdownSpan>,
@@ -16,6 +45,7 @@ pub enum MarkdownBlock {
         spans: Vec<MarkdownSpan>,
     },
     Code {
+        lines: Option<Vec<DiffLine>>,
         text: String,
     },
 }
@@ -139,7 +169,10 @@ pub fn convert_block(block: Block, packs: &[termchat_engine::emoji::Pack]) -> Ma
             number,
             spans: convert_spans(spans, packs),
         },
-        Block::Code { text } => MarkdownBlock::Code { text },
+        Block::Code { text, lines } => MarkdownBlock::Code {
+            text,
+            lines: lines.map(|v| v.into_iter().map(Into::into).collect()),
+        },
     }
 }
 
@@ -162,7 +195,10 @@ impl From<Block> for MarkdownBlock {
                 number,
                 spans: convert(spans),
             },
-            Block::Code { text } => Self::Code { text },
+            Block::Code { text, lines } => Self::Code {
+                text,
+                lines: lines.map(|v| v.into_iter().map(Into::into).collect()),
+            },
         }
     }
 }

@@ -818,6 +818,7 @@ internal fun Bubble(msg: MessageView, rich: Boolean, act: (String) -> Unit, grou
         return
     }
     var menu by remember { mutableStateOf(false) }
+    val saveBlock = if (msg.saveBlocks.isNotEmpty()) rememberBlockSaver() else null
     // ADR-064: asked from the pin bar's long press.
     LaunchedEffect(openMenu) { if (openMenu) { menu = true; menuShown() } }
     val gone = Tc.mono.copy(color = Tc.dim, fontStyle = FontStyle.Italic)
@@ -890,6 +891,12 @@ internal fun Bubble(msg: MessageView, rich: Boolean, act: (String) -> Unit, grou
                     if (pinned) item("Unpin", "unpin") else item("Pin", "pin")
                 }
                 if (msg.fileName == null) item("Copy", "copy")
+                msg.saveBlocks.forEach { block ->
+                    DropdownMenuItem({ Text(block.label, style = Tc.mono) }, {
+                        menu = false
+                        saveBlock?.invoke(block)
+                    })
+                }
                 if (msg.forwardable) item("Forward", "forward")
                 if (askPack) item("Ask for pack", "ask-pack")
                 if (msg.remindable && msg.id != null) item("Remind me", "remind")
@@ -1278,4 +1285,25 @@ internal fun ExportChat(m: Model, place: Place, done: () -> Unit) {
         confirmButton = { Flat("Choose where", color = Tc.lime) { save.launch(export.name) } },
         dismissButton = { Flat("Cancel", color = Tc.dim) { done() } },
     )
+}
+
+@Composable
+private fun rememberBlockSaver(): (app.termchat.engine.SavedBlock) -> Unit {
+    val context = LocalContext.current
+    var pending by remember { mutableStateOf<String?>(null) }
+    val save = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/plain")) { uri ->
+        val text = pending
+        pending = null
+        if (uri != null && text != null) {
+            val result = runCatching {
+                val stream = context.contentResolver.openOutputStream(uri, "wt") ?: error("Cannot open file")
+                stream.use { it.write(text.toByteArray()) }
+            }
+            android.widget.Toast.makeText(context, if (result.isSuccess) "Block saved" else "Cannot save block", android.widget.Toast.LENGTH_SHORT).show()
+        }
+    }
+    return { block ->
+        pending = block.text
+        save.launch(block.name)
+    }
 }

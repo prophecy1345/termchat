@@ -60,6 +60,7 @@ import androidx.compose.ui.window.PopupPositionProvider
 import androidx.compose.ui.window.Popup
 import androidx.compose.ui.unit.sp
 import app.termchat.engine.EmojiChoiceView
+import app.termchat.engine.DiffLine
 import app.termchat.engine.MarkdownBlock
 import app.termchat.engine.MarkdownSpan
 import app.termchat.engine.applyMark
@@ -193,8 +194,27 @@ internal fun MarkdownText(text: String, quote: Boolean = false, links: Boolean =
     Column {
         (if (quote) blocks.take(1) else blocks).forEach { block ->
             if (block is MarkdownBlock.Code) {
+                val code = if (quote) block.text.lineSequence().first() else block.text
+                val green = Tc.slots.getOrNull(12) ?: accent
+                val red = Tc.danger
                 Text(
-                    if (quote) block.text.lineSequence().first() else block.text,
+                    buildAnnotatedString {
+                        append(code)
+                        var start = 0
+                        block.lines?.forEach { kind ->
+                            if (start >= code.length) return@buildAnnotatedString
+                            val end = code.indexOf('\n', start).takeIf { it >= 0 } ?: code.length
+                            val color = when (kind) {
+                                DiffLine.ADDED -> green
+                                DiffLine.REMOVED -> red
+                                DiffLine.HEADER -> dim
+                                DiffLine.HUNK -> accent
+                                DiffLine.CONTEXT -> normal.color
+                            }
+                            if (end > start) addStyle(SpanStyle(color = color), start, end)
+                            start = end + 1
+                        }
+                    },
                     style = normal,
                     softWrap = false,
                     modifier = Modifier.background(surface, corner).horizontalScroll(rememberScrollState()).padding(4.dp),
