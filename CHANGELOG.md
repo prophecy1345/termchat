@@ -3,6 +3,12 @@
 Shown inside termchat.app: Ctrl+P, n in the terminal, Settings → What's new in
 the desktop app.
 
+## Unreleased
+
+- A mistyped terminal input command keeps its text in the field, so a
+  message like `/etc/hosts is wrong` is not lost; send it with `//`. Tab
+  adds the space after a command that takes an argument.
+
 ## 0.77.0
 
 - **Diffs in colour.** A code block marked `diff` or `patch`, or one that

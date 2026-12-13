@@ -57,7 +57,8 @@ Ctrl+S       search this chat (on this device only)
 Shift+Up     pick a message (or Ctrl+N): Enter answer, e edit, d delete,
              c copy text, l copy a link address, f forward, 1-7 react,
              m remind me, p add an .emoji.txt pack, u ask for a pack,
-             P pin / unpin, Space mark, x delete marked here;
+             P pin / unpin, b save a code block, Space mark,
+             x delete marked here;
              Esc back to typing
 Ctrl+P       menu: backup, password, duress, Tor, theme, mouse, wipe,
              q AI settings, d add AI contact, g new group

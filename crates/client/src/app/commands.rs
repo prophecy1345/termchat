@@ -87,9 +87,14 @@ impl Main {
             return false;
         }
         let line = self.input.take();
-        self.status = parse(&line)
-            .and_then(|(action, arg)| self.execute(action, arg))
-            .unwrap_or_else(|e| e);
+        self.status = match parse(&line).and_then(|(action, arg)| self.execute(action, arg)) {
+            Ok(done) => done,
+            Err(e) => {
+                // A mistyped command or `/etc/hosts …` meant as text must not be lost.
+                self.input = Input::from(line.as_str());
+                e
+            }
+        };
         true
     }
 
@@ -192,7 +197,14 @@ impl Main {
             COMMANDS
                 .iter()
                 .filter(|c| c.0.starts_with(word))
-                .map(|c| c.0.to_owned())
+                // A command that takes an argument gets its space, ready for it.
+                .map(|c| {
+                    if c.1.is_empty() {
+                        c.0.to_owned()
+                    } else {
+                        format!("{} ", c.0)
+                    }
+                })
                 .collect()
         } else if word.starts_with('@') {
             let Some(group) = self.current_group() else {
@@ -335,7 +347,7 @@ mod tests {
         press(&mut main, KeyCode::Enter);
 
         assert_eq!(main.status, "unknown command /expier, // sends text");
-        assert!(main.input.is_empty());
+        assert_eq!(&*main.input, "/expier 1h");
         assert_eq!(main.messages().len(), before);
         for (line, expected) in [
             ("//help", "/help"),
@@ -379,9 +391,10 @@ mod tests {
             });
         }
         for (line, outputs) in [
-            ("/ex", vec!["/expire"]),
+            ("/ex", vec!["/expire "]),
+            ("/he", vec!["/help"]),
             ("/z", vec!["/z"]),
-            ("/", vec!["/", "/expire", "/file"]),
+            ("/", vec!["/", "/expire ", "/file "]),
             ("Привет @alic", vec!["Привет @alice"]),
             ("@z", vec!["@z"]),
             ("@a", vec!["@ali", "@alice", "@alina", "@alice"]),
