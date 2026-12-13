@@ -868,6 +868,7 @@ internal const val GENERAL_CHANNEL = "00000000000000000000000000000000"
 internal const val FORMER_CHANNELS = "former"
 
 /** ADR-074: the group's channels; the main admin creates, renames, moves and deletes them. */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun Channels(m: Model, g: GroupView, current: String, open: (String) -> Unit, close: () -> Unit) {
     val a = m.account ?: return
@@ -911,7 +912,7 @@ private fun Channels(m: Model, g: GroupView, current: String, open: (String) -> 
                         modifier = Modifier.fillMaxWidth().clickable(onClickLabel = "Open") { open(c.id) }.padding(vertical = 4.dp)
                             .semantics { contentDescription = "$label, mute $mute" },
                     )
-                    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Flat("Mute: $mute") { run { a.nextGroupChannelMute(g.index, c.id) } }
                         if (admin && n > 0) {
                             Flat("Rename") { renaming = c.id; name = c.name; adminsOnly = c.adminsOnly }
