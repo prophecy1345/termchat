@@ -1,0 +1,65 @@
+# Installs the latest release on clean runners the way the README tells
+# people to, and checks that the binary starts. Runs after each release,
+# weekly, and by hand.
+name: Install
+
+on:
+  release:
+    types: [published]
+  schedule:
+    - cron: "17 6 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  script:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - name: install.sh
+        run: sh scripts/install.sh
+      - name: Run
+        run: |
+          ~/.local/bin/termchat --version
+          ~/.local/bin/termchat help >/dev/null
+
+  powershell:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - name: install.ps1
+        shell: pwsh
+        run: ./scripts/install.ps1
+      - name: Run
+        shell: pwsh
+        run: |
+          $exe = Join-Path $env:LOCALAPPDATA 'Programs\termchat\termchat.exe'
+          & $exe --version
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          & $exe help | Out-Null
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+
+  brew:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - name: Homebrew on Linux
+        if: runner.os == 'Linux'
+        run: echo "/home/linuxbrew/.linuxbrew/bin" >> "$GITHUB_PATH"
+      - name: brew install
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: "1"
+        run: brew install prophecy1345/tap/termchat
+      - name: Run
+        run: |
+          termchat --version
+          termchat help >/dev/null
