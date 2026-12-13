@@ -2568,7 +2568,8 @@ mod tests {
 
         // Someone else's tagged event keeps its channel through a time change;
         // its reminder follows the author's stable target, not a row number.
-        e.group_body(g, helper, in_ch(dev, event_body(152, now() + 3600)));
+        let t = now();
+        e.group_body(g, helper, in_ch(dev, event_body(152, t + 3600)));
         let row = e.data.groups[g]
             .messages
             .iter()
@@ -2584,7 +2585,7 @@ mod tests {
                 id: 152,
                 seq: 1,
                 change: proto::EventUpdate::Time {
-                    starts_at: now() + 7200,
+                    starts_at: t + 7200,
                     duration: Some(600),
                 },
             },
