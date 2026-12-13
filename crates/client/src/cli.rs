@@ -26,7 +26,9 @@ mod mcp;
 mod run;
 mod unit;
 
-pub const COMMANDS: [&str; 19] = [
+pub const COMMANDS: [&str; 21] = [
+    "--help",
+    "unread",
     "init",
     "daemon",
     "invite",
@@ -51,6 +53,7 @@ pub const COMMANDS: [&str; 19] = [
 const USAGE: &str = "usage:
   termchat init --nickname NAME [--relay URL] [--onion URL] [--tor]
   termchat daemon                       (keeps the identity open for the commands below)
+  termchat unread [--format plain|tmux|waybar]   (unmuted count, requires daemon)
   termchat invite
   termchat add INVITE
   termchat contacts
@@ -388,7 +391,66 @@ pub async fn run(args: &[String]) -> i32 {
     }
 }
 
+#[cfg(unix)]
+async fn unread(args: &[String]) -> Result<(), Fail> {
+    let format = match args {
+        [] => "plain",
+        [flag, value]
+            if flag == "--format" && matches!(value.as_str(), "plain" | "tmux" | "waybar") =>
+        {
+            value
+        }
+        _ => return fail(2, "usage: termchat unread [--format plain|tmux|waybar]"),
+    };
+    let home = data::home();
+    let request = serde_json::json!({"cmd": "unread"});
+    let reply = tokio::time::timeout(Duration::from_secs(2), daemon::call(&home, &request))
+        .await
+        .unwrap_or_else(|_| Err("termchat daemon timed out".into()));
+    let line = match reply {
+        Ok(line) => line,
+        Err(why) if format == "plain" => return fail(1, why),
+        Err(why) => {
+            eprintln!("termchat: {why}");
+            return Ok(());
+        }
+    };
+    let value: serde_json::Value =
+        serde_json::from_str(&line).map_err(|_| Fail(1, "daemon: bad answer".into()))?;
+    let count = value["unread"]
+        .as_u64()
+        .filter(|_| value["ok"] == true)
+        .ok_or_else(|| Fail(1, "daemon: expected unread count".into()))?;
+    println!("{}", unread_label(format, count));
+    Ok(())
+}
+
+#[cfg(unix)]
+fn unread_label(format: &str, count: u64) -> String {
+    match format {
+        "tmux" if count == 0 => String::new(),
+        "tmux" => format!("✉ {count}"),
+        "waybar" => serde_json::json!({
+            "text": if count == 0 { String::new() } else { count.to_string() },
+            "tooltip": format!("{count} unread"),
+            "class": if count == 0 { "none" } else { "unread" },
+        })
+        .to_string(),
+        _ => count.to_string(),
+    }
+}
+
 async fn command(args: &[String]) -> Result<(), Fail> {
+    if args.first().is_some_and(|c| c == "--help") {
+        println!("{USAGE}");
+        return Ok(());
+    }
+    if args.first().is_some_and(|c| c == "unread") {
+        #[cfg(unix)]
+        return unread(&args[1..]).await;
+        #[cfg(not(unix))]
+        return fail(2, "termchat unread needs Linux or macOS");
+    }
     if args.first().is_some_and(|c| c == "pack") {
         return pack_check(args);
     }

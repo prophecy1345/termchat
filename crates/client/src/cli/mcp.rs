@@ -3,14 +3,13 @@
 //! One recipient, fixed on the command line; nothing is read but answers.
 
 use std::collections::{HashMap, VecDeque};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
-use tokio::net::UnixStream;
 use tokio::sync::{mpsc, oneshot};
 
 use super::{Fail, daemon, data, fail, parse_expires, seconds};
@@ -363,7 +362,7 @@ async fn notify(
     if let Some(s) = target.expires {
         request["expires"] = json!(s);
     }
-    let line = call(&target.home, &request).await?;
+    let line = daemon::call(&target.home, &request).await?;
     let v: Value = serde_json::from_str(&line).map_err(|_| "termchat daemon: bad answer")?;
     match v["ok"].as_bool() {
         Some(true) => Ok("sent".into()),
@@ -431,7 +430,7 @@ async fn ask(
         if let Some(s) = target.expires {
             note["expires"] = json!(s);
         }
-        let _ = call(&target.home, &note).await;
+        let _ = daemon::call(&target.home, &note).await;
         return Ok(a.into());
     }
     phone.await
@@ -441,44 +440,13 @@ async fn ask(
 async fn on_phone(target: &Target, question: &str, wait: Duration) -> Result<String, String> {
     let mut request = target.request("ask", question);
     request["timeout"] = json!(wait.as_secs().max(1));
-    let line = call(&target.home, &request).await?;
+    let line = daemon::call(&target.home, &request).await?;
     match daemon::approval_result(&line) {
         Ok(()) => Ok("yes".into()),
         Err(Fail(1, _)) => Ok("no".into()),
         Err(Fail(4, _)) => Ok("no answer".into()),
         Err(Fail(_, why)) => Err(why),
     }
-}
-
-/// One request to the daemon of this identity; its first answer line.
-async fn call(home: &Path, request: &Value) -> Result<String, String> {
-    const NONE: &str = "termchat daemon is not running for this identity";
-    let stream = UnixStream::connect(home.join(daemon::SOCKET))
-        .await
-        .map_err(|_| NONE)?;
-    // As for `ask`: a socket of another user never gets the question.
-    let mine = stream
-        .peer_cred()
-        .is_ok_and(|cred| cred.uid() == rustix::process::geteuid().as_raw());
-    if !mine {
-        return Err("the daemon socket belongs to another user".into());
-    }
-    let (read, mut write) = stream.into_split();
-    let gone = |_| "the termchat daemon closed the connection".to_string();
-    write
-        .write_all(format!("{request}\n").as_bytes())
-        .await
-        .map_err(gone)?;
-    let mut line = String::new();
-    BufReader::new(read)
-        .take(64 << 10)
-        .read_line(&mut line)
-        .await
-        .map_err(gone)?;
-    if !line.ends_with('\n') {
-        return Err("the termchat daemon closed the connection".into());
-    }
-    Ok(line)
 }
 
 #[cfg(test)]

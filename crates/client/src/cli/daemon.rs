@@ -299,6 +299,7 @@ fn handle(
         "check" => find(e, s("to"))
             .and_then(|i| can_write(e, i))
             .map(|_| ok(json!({}))),
+        "unread" => Ok(ok(json!({ "unread": e.unread() }))),
         "contacts" => {
             // ADR-039: `hook` routes only to verified contacts.
             let rows: Vec<Value> = contact_rows(e)
@@ -520,6 +521,37 @@ fn hand(r: &mut Reader, record: String) {
 /// What an `ask` answer line means (ADR-049 reads it as `termchat ask` does).
 pub(super) fn approval_result(line: &str) -> Result<(), Fail> {
     approval::result(line)
+}
+
+/// One request to the daemon of this identity; its first answer line.
+pub(super) async fn call(home: &Path, request: &Value) -> Result<String, String> {
+    const NONE: &str = "termchat daemon is not running for this identity";
+    let stream = UnixStream::connect(home.join(SOCKET))
+        .await
+        .map_err(|_| NONE)?;
+    // As for `ask`: a socket of another user never gets the question.
+    let mine = stream
+        .peer_cred()
+        .is_ok_and(|cred| cred.uid() == rustix::process::geteuid().as_raw());
+    if !mine {
+        return Err("the daemon socket belongs to another user".into());
+    }
+    let (read, mut write) = stream.into_split();
+    let gone = |_| "the termchat daemon closed the connection".to_string();
+    write
+        .write_all(format!("{request}\n").as_bytes())
+        .await
+        .map_err(gone)?;
+    let mut line = String::new();
+    BufReader::new(read)
+        .take(64 << 10)
+        .read_line(&mut line)
+        .await
+        .map_err(gone)?;
+    if !line.ends_with('\n') {
+        return Err("the termchat daemon closed the connection".into());
+    }
+    Ok(line)
 }
 
 /// The command side: through a running daemon, if one answers for this

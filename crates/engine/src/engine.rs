@@ -1004,6 +1004,28 @@ fn spread() -> Duration {
 }
 
 impl Engine {
+    /// Badge count. Group totals include muted channels, so count each feed once.
+    pub fn unread(&self) -> u64 {
+        let chats = self
+            .data
+            .contacts
+            .iter()
+            .filter(|c| !muted(c.muted_until))
+            .map(|c| c.unread as u64);
+        let channels = self
+            .data
+            .groups
+            .iter()
+            .filter(|g| !muted(g.muted_until))
+            .flat_map(|g| {
+                g.channel_unread
+                    .iter()
+                    .filter(|(id, _)| !g.channel_muted(id))
+                    .map(|(_, n)| *n as u64)
+            });
+        chats.chain(channels).fold(0, u64::saturating_add)
+    }
+
     /// A new identity, saved to `path`.
     pub fn setup(path: &Path, s: &Setup) -> Result<Box<Self>, String> {
         Self::setup_with_device(path, s, None)
@@ -6937,6 +6959,28 @@ mod tests {
         assert!(!group_body_alerts(&mut e, g, main, event));
         assert_eq!(e.data.groups[g].unread, unread + 5);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn unread_skips_muted_chats_groups_and_channels() {
+        let (mut e, dir) = offline("badge");
+        assert_eq!(e.unread(), 0);
+        e.data.push_person(contact(1, "alice"));
+        e.data.contacts[0].unread = 3;
+        let (g, ..) = mention_group(&mut e);
+        e.data.groups[g].add_channel_unread(proto::GENERAL_CHANNEL);
+        e.data.groups[g].add_channel_unread([7; 16]);
+        assert_eq!(e.unread(), 3);
+        e.data.contacts[0].muted_until = Some(u64::MAX);
+        assert_eq!(e.unread(), 0);
+        e.data.groups[g].muted_until = None;
+        assert_eq!(e.unread(), 2);
+        e.set_channel_mute(g, proto::GENERAL_CHANNEL, Some(u64::MAX))
+            .unwrap();
+        assert_eq!(e.unread(), 1);
+        e.data.contacts[0].muted_until = Some(1);
+        assert_eq!(e.unread(), 4);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[tokio::test]

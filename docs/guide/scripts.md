@@ -17,6 +17,7 @@ description: "Send end-to-end encrypted messages from a shell script, cron job, 
 | `invite` | prints a one-time invite |
 | `add INVITE` | asks a contact; they accept in their app |
 | `contacts` | name, fingerprint and state, one contact per line |
+| `unread [--format plain\|tmux\|waybar]` | unread count for a status bar (requires a daemon) |
 | `groups [--json]` | group ID and name, one per line |
 | `send CONTACT [TEXT] [--expires 5m]` | sends TEXT, or stdin when TEXT is left out; waits until the relay has it |
 | `send-file CONTACT PATH` | a document of up to 1 MiB |
@@ -47,6 +48,59 @@ printf '%s\n' "$DB_PASSWORD" | termchat send alice --expires 5m
 The timer limits how long the text stays in both chats. It does not stop a screenshot, a notification on screen or a copy. Group messages follow the group's timer, so `--expires` works only for a contact.
 
 `send` and `send-file` wait for the relay to accept the message within `--timeout`. They return `0` on delivery to the relay, `1` for a password or state error, `2` for invalid arguments, `3` for a missing or ambiguous contact, `4` if the message is still queued, and `5` if it cannot be sent.
+
+## Unread count in a status bar
+
+Run `termchat daemon` on Linux or macOS. Run the bar as the same user with the same `TERMCHAT_HOME`. Over the local socket, `termchat unread` gets only a count, without names, nicknames or message text. It needs no password. Like the desktop badge, it skips muted chats, groups and channels.
+
+The default (`--format plain`) prints a number, including `0`. If the daemon is unavailable, plain exits with an error. The `tmux` and `waybar` formats leave stdout empty and exit with code 0. All three write a diagnostic to stderr.
+
+**tmux**. Add these lines to `~/.tmux.conf`. Set the color here. The label disappears at zero.
+
+```tmux
+set -g status-interval 5
+set -g status-right '#[fg=cyan]#(termchat unread --format tmux 2>/dev/null)#[default] %H:%M'
+```
+
+**Zellij**. Add this pane after the main pane inside `layout` for a single row at the bottom.
+
+```kdl
+pane size=1 borderless=true command="sh" {
+    args "-c" "while :; do printf '\\r\\033[K%s' \"$(termchat unread --format tmux 2>/dev/null)\"; sleep 5; done"
+}
+```
+
+**Waybar (Omarchy)**. Add `custom/termchat` to `modules-right` and define the module in your Waybar config.
+
+```json
+"custom/termchat": {
+  "exec": "termchat unread --format waybar",
+  "interval": 5,
+  "return-type": "json"
+}
+```
+
+**Neovim 0.11+**. In `init.lua`, replace `alice` with your contact. Pressing `<leader>ts` immediately sends the visual selection via stdin. The count refreshes in the background every five seconds.
+
+```lua
+vim.keymap.set("x", "<leader>ts", function()
+  local f = vim.fn
+  local lines = f.getregion(f.getpos("v"), f.getpos("."), { type = f.mode() })
+  vim.system({ "termchat", "send", "alice" }, { stdin = lines }, vim.schedule_wrap(function(r)
+    if r.code ~= 0 then vim.notify(r.stderr, vim.log.levels.ERROR) end
+  end))
+end)
+
+vim.g.termchat = ""
+if vim.o.statusline == "" then vim.o.statusline = "%f %m%=%l:%c" end
+vim.opt.statusline:append(" %{g:termchat}")
+vim.fn.timer_start(5000, function()
+  vim.system({ "termchat", "unread", "--format", "tmux" }, {}, vim.schedule_wrap(function(r)
+    vim.g.termchat = vim.trim(r.stdout or "")
+    vim.cmd.redrawstatus()
+  end))
+end, { ["repeat"] = -1 })
+```
 
 ## Private groups
 

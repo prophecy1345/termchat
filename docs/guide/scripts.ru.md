@@ -17,6 +17,7 @@ English version: [scripts.md](scripts.md).
 | `invite` | печатает одноразовое приглашение |
 | `add INVITE` | просит контакт; он принимает в своём приложении |
 | `contacts` | имя, отпечаток и состояние, по строке на контакт |
+| `unread [--format plain\|tmux\|waybar]` | число непрочитанных сообщений для строки состояния (нужен daemon) |
 | `groups [--json]` | ID и название, по строке на группу |
 | `send CONTACT [TEXT] [--expires 5m]` | отправляет TEXT или stdin, если TEXT не указан; ждёт, пока сообщение окажется на relay |
 | `send-file CONTACT PATH` | документ до 1 МиБ |
@@ -47,6 +48,59 @@ printf '%s\n' "$DB_PASSWORD" | termchat send alice --expires 5m
 Таймер ограничивает, сколько текст лежит в обоих чатах. От снимка экрана, уведомления на экране или копирования он не спасает. Сообщения в группе подчиняются таймеру группы, поэтому `--expires` работает только для контакта.
 
 `send` и `send-file` ждут, пока relay примет сообщение, в пределах `--timeout`. Они возвращают `0`, если relay принял сообщение, `1` при ошибке пароля или состояния, `2` при неверных аргументах, `3`, если контакт не найден или неоднозначен, `4`, если сообщение ещё в очереди, и `5`, если его не удалось отправить.
+
+## Счётчик непрочитанного в строке состояния
+
+Запустите `termchat daemon` на Linux или macOS. Строка состояния должна работать от того же пользователя с тем же `TERMCHAT_HOME`. Команда `termchat unread` получает через локальный сокет только число, без имён, ников и текста. Пароль не нужен. Как и значок десктопа, счётчик пропускает чаты, группы и каналы с выключенными уведомлениями.
+
+По умолчанию (`--format plain`) выводится число, включая `0`. Если служба недоступна, команда завершается с ошибкой. В форматах `tmux` и `waybar` она оставляет stdout пустым и возвращает код 0. Во всех случаях диагностика идёт в stderr.
+
+**tmux**. Добавьте в `~/.tmux.conf`. Цвет задаёт tmux. При нуле метка исчезает.
+
+```tmux
+set -g status-interval 5
+set -g status-right '#[fg=cyan]#(termchat unread --format tmux 2>/dev/null)#[default] %H:%M'
+```
+
+**Zellij**. Вставьте в блок `layout` после основной панели. Снизу появится отдельная строка.
+
+```kdl
+pane size=1 borderless=true command="sh" {
+    args "-c" "while :; do printf '\\r\\033[K%s' \"$(termchat unread --format tmux 2>/dev/null)\"; sleep 5; done"
+}
+```
+
+**Waybar (Omarchy)**. Добавьте `custom/termchat` в `modules-right` и опишите модуль в конфигурации Waybar.
+
+```json
+"custom/termchat": {
+  "exec": "termchat unread --format waybar",
+  "interval": 5,
+  "return-type": "json"
+}
+```
+
+**Neovim 0.11+**. В `init.lua` замените `alice` на контакт. Сочетание `<leader>ts` сразу отправляет выделенный текст через stdin. Счётчик обновляется в фоне каждые пять секунд.
+
+```lua
+vim.keymap.set("x", "<leader>ts", function()
+  local f = vim.fn
+  local lines = f.getregion(f.getpos("v"), f.getpos("."), { type = f.mode() })
+  vim.system({ "termchat", "send", "alice" }, { stdin = lines }, vim.schedule_wrap(function(r)
+    if r.code ~= 0 then vim.notify(r.stderr, vim.log.levels.ERROR) end
+  end))
+end)
+
+vim.g.termchat = ""
+if vim.o.statusline == "" then vim.o.statusline = "%f %m%=%l:%c" end
+vim.opt.statusline:append(" %{g:termchat}")
+vim.fn.timer_start(5000, function()
+  vim.system({ "termchat", "unread", "--format", "tmux" }, {}, vim.schedule_wrap(function(r)
+    vim.g.termchat = vim.trim(r.stdout or "")
+    vim.cmd.redrawstatus()
+  end))
+end, { ["repeat"] = -1 })
+```
 
 ## Приватные группы
 

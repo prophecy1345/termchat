@@ -1145,6 +1145,56 @@ fn bad_arguments_exit_with_2() {
     let _ = std::fs::remove_dir_all(&home);
 }
 
+#[cfg(unix)]
+#[test]
+fn unread_without_daemon_never_opens_the_identity() {
+    let home = tmp("no-daemon");
+    for (args, expected) in [
+        (vec!["unread"], 1),
+        (vec!["unread", "--format", "plain"], 1),
+        (vec!["unread", "--format", "tmux"], 0),
+        (vec!["unread", "--format", "waybar"], 0),
+        (vec!["unread", "--format", "unknown"], 2),
+    ] {
+        let result = Command::new(env!("CARGO_BIN_EXE_termchat"))
+            .env("TERMCHAT_HOME", &home)
+            .args(args)
+            .output()
+            .unwrap();
+        let (code, out, err) = text(&result);
+        assert_eq!(code, Some(expected));
+        assert!(out.is_empty());
+        assert_eq!(err.lines().count(), 1);
+        assert!(expected == 2 || err.contains("daemon"));
+    }
+    std::fs::remove_dir(home).unwrap();
+}
+
+#[cfg(unix)]
+async fn check_unread(phone: &mut Engine, home: &Path, count: u64) {
+    let plain = format!("{count}\n");
+    let label = if count == 0 { "\n" } else { "✉ 1\n" };
+    for (args, expected) in [
+        (vec!["unread"], plain.as_str()),
+        (vec!["unread", "--format", "plain"], plain.as_str()),
+        (vec!["unread", "--format", "tmux"], label),
+    ] {
+        let (code, out, err) = text(&termchat(phone, home, &args).await);
+        assert_eq!(code, Some(0), "{err}");
+        assert_eq!(out, expected);
+    }
+    let (code, out, err) = text(&termchat(phone, home, &["unread", "--format", "waybar"]).await);
+    assert_eq!(code, Some(0), "{err}");
+    assert_eq!(out.lines().count(), 1);
+    let value: serde_json::Value = serde_json::from_str(&out).unwrap();
+    let expected = if count == 0 {
+        serde_json::json!({"text":"","tooltip":"0 unread","class":"none"})
+    } else {
+        serde_json::json!({"text":"1","tooltip":"1 unread","class":"unread"})
+    };
+    assert_eq!(value, expected);
+}
+
 /// ADR-029: with `termchat daemon` running, the same commands work without
 /// a password, documents included, and a follower sees new messages.
 #[cfg(unix)]
@@ -1192,9 +1242,6 @@ async fn commands_go_through_a_running_daemon() {
         e.data.contacts.first().is_some_and(|c| c.theirs.is_some())
     })
     .await;
-    phone.accept(0);
-    pump(&mut phone, |e| !e.data.contacts[0].accept_pending).await;
-
     /// Killed if the test fails halfway, so no daemon outlives it.
     struct Daemon(std::process::Child);
     impl Drop for Daemon {
@@ -1216,8 +1263,11 @@ async fn commands_go_through_a_running_daemon() {
     pump(&mut phone, |_| socket.exists()).await;
     let mode = std::fs::metadata(&socket).unwrap().permissions().mode();
     assert_eq!(mode & 0o777, 0o600);
-    // The socket comes before the daemon has read its queues: her name
-    // arrives with the accept it fetches. A script waits the same way.
+    check_unread(&mut phone, &home, 0).await;
+    // The accept brings her name and counts as one unread message.
+    phone.accept(0);
+    pump(&mut phone, |e| !e.data.contacts[0].accept_pending).await;
+
     let deadline = Instant::now() + Duration::from_secs(20);
     loop {
         let (_, out, _) = text(&termchat(&mut phone, &home, &["contacts"]).await);
@@ -1228,6 +1278,7 @@ async fn commands_go_through_a_running_daemon() {
         tokio::time::sleep(Duration::from_millis(200)).await;
     }
 
+    check_unread(&mut phone, &home, 1).await;
     // No password from here on.
     let started = Instant::now();
     let (code, _, err) = text(&termchat(&mut phone, &home, &["send", "alice", "disk full"]).await);

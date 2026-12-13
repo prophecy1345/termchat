@@ -561,18 +561,8 @@ impl Chat {
         }
     }
 
-    /// Unread messages in chats and groups that are not muted.
     pub(crate) fn unread(&self) -> u64 {
-        let d = &self.engine.data;
-        let chats = d
-            .contacts
-            .iter()
-            .filter(|c| !termchat_engine::engine::muted(c.muted_until));
-        let groups = d
-            .groups
-            .iter()
-            .filter(|g| !termchat_engine::engine::muted(g.muted_until));
-        chats.map(|c| c.unread as u64).sum::<u64>() + groups.map(|g| g.unread as u64).sum::<u64>()
+        self.engine.unread()
     }
 
     pub(crate) fn select(&mut self, key: Key) {
