@@ -78,7 +78,7 @@ const en = {
     ]],
     ["Everyday chat", [
       ["Answers, edits and reactions", "Answer a particular message, edit or delete your own for both of you, react with one of seven pixel sprites. All inside the encryption; the relay sees an ordinary message."],
-      ["Markdown that opens nothing", "Bold, italic, code, quotes, lists and links, with buttons above the input. A link always shows its full address, and a click only copies it: the app never opens a browser around Tor."],
+      ["Markdown that opens nothing", "Bold, italic, code, quotes, lists and links, with buttons above the input. A link always shows its full address, and a click only copies it: the app never opens a browser around Tor. Diffs in code blocks show added and removed lines in colour, and Save block puts a block into a file."],
       ["Pixel emoji and your own packs", "Fifty built-in sprites in the style of the reactions, written as :smile:. A friend can send you a pack as an ordinary encrypted document; it installs only when you press Add pack. The main admin of a group can attach one pack that everyone in that group sees. No catalogue, no downloads."],
       ["Send later, remind me", "Write a message now and let it go in 10 minutes to a day, or have a message brought back to you later. Both wait only on your device, so the relay learns nothing in advance."],
       ["Delivered and read", "Two checks when a message is on their device; read receipts only if both of you turn them on. Off by default for read, never in groups, and the docs say what their timing shows the relay."],
@@ -245,7 +245,7 @@ const ru: typeof en = {
     ]],
     ["Переписка", [
       ["Ответы, правка и реакции", "Ответ на конкретное сообщение, правка и удаление своих у обоих, реакция одним из семи пиксельных спрайтов. Всё внутри шифрования; relay видит обычное сообщение."],
-      ["Markdown, который ничего не открывает", "Жирный, курсив, код, цитаты, списки и ссылки, с кнопками над полем ввода. У ссылки всегда виден полный адрес, а нажатие только копирует его: приложение не открывает браузер в обход Tor."],
+      ["Markdown, который ничего не открывает", "Жирный, курсив, код, цитаты, списки и ссылки, с кнопками над полем ввода. У ссылки всегда виден полный адрес, а нажатие только копирует его: приложение не открывает браузер в обход Tor. Diff в блоках кода показывает добавленные и удалённые строки цветом, а Save block сохраняет блок в файл."],
       ["Пиксельные эмодзи и свои паки", "Пятьдесят встроенных спрайтов в стиле реакций, пишутся как :smile:. Друг может прислать пак обычным зашифрованным документом; он ставится, только когда вы нажмёте Add pack. Главный админ группы может прикрепить один пак, который видят все в этой группе. Ни каталога, ни загрузок."],
       ["Отправить позже, напомнить", "Напишите сообщение сейчас, а уйдёт оно через 10 минут – сутки, или попросите вернуть сообщение вам позже. И то, и другое ждёт только на вашем устройстве, так что relay ничего не узнаёт заранее."],
       ["Доставлено и прочитано", "Две галочки, когда сообщение на устройстве собеседника; «прочитано» — только если оно включено у обоих. «Прочитано» по умолчанию выключено, в группах отметок нет, а в документации сказано, что их время показывает relay."],

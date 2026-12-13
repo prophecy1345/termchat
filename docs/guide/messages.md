@@ -31,6 +31,10 @@ A message you started and did not send stays in its chat as a draft: when you op
 
 Markdown works in chats, groups, Notes and reply previews. Use `**bold**`, `*italic*` or `_italic_`, `~~strikethrough~~`, and `` `inline code` ``. Put three backticks on separate lines above and below a code block. Start a line with `> ` for a quote, `- ` or `* ` for a bullet, or `1. ` for a numbered item. A backslash makes the next character literal. HTML tags and image markup appear as text.
 
+**Diffs.** A code block that opens with ```` ```diff ```` or ```` ```patch ````, or whose first line starts with `diff --git `, shows added lines in green, removed lines in red, and `@@` hunks and file headers in their own colours. The text stays as written; the colours come from your theme.
+
+**Save block.** A message or note with a code block gets **Save block** in its menu on the desktop and Android; in the terminal, select the message and press `b`. The file holds the text you see, tabs kept; invisible control characters are left out, and the menu says how many. It is named `block.diff` or `block.txt`, never replaces a file, and is not opened.
+
 On desktop and Android, the pixel buttons above the input wrap a selection or insert Markdown at the cursor. In the terminal, **F2–F9** insert formatting and **F10** starts a new line. The input shows the text that will be sent. Copying a message or forwarding it keeps the Markdown source.
 
 Write a link as `[label](address)`. The chat shows the label followed by the complete address. Click or tap it to copy the address. In the terminal, pick the message with **Ctrl+N**, press **l**, select the address with **↑/↓**, then press **Enter**. **PgUp/PgDn** scroll through a long address. Opening the copied address in another app can reveal your IP to the site. [Terminal keys](terminal.md)
