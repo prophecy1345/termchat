@@ -20,6 +20,8 @@ pub struct Settings {
     pub sidebar: u16,
     /// Render the supported Markdown syntax in chat history (ADR-048).
     pub show_formatting: bool,
+    /// TUI: vim-style Normal/Insert keys; off by default.
+    pub vim_keys: bool,
     /// A system sound for new messages (ADR-008).
     pub sound: bool,
     /// A custom sound file for new messages; only its path is stored, never in
@@ -51,6 +53,7 @@ impl Default for Settings {
             mouse: true,
             sidebar: 28,
             show_formatting: true,
+            vim_keys: false,
             sound: true,
             sound_file: None,
             notify: false,
@@ -143,6 +146,7 @@ mod tests {
         let s = Settings {
             theme: "nord".into(),
             show_formatting: false,
+            vim_keys: true,
             keep_in_tray: true,
             sound_file: Some(PathBuf::from("/tmp/sound.wav")),
             ..Settings::default()
@@ -152,6 +156,7 @@ mod tests {
         std::fs::write(&path, r#"{"theme":"nord"}"#).unwrap();
         let old = Settings::load(&path);
         assert!(old.show_formatting);
+        assert!(!old.vim_keys);
         assert!(!old.keep_in_tray);
         assert_eq!(old.sound_file, None);
         std::fs::write(&path, b"{oops").unwrap();
