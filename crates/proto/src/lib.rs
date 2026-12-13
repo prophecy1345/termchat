@@ -1046,9 +1046,9 @@ pub fn check_group_labels(seq: u64, labels: &[GroupLabel]) -> Result<(), Error> 
 /// amendment 5), 13 = group events (ADR-066), 14 = group profiles (ADR-067),
 /// 15 = own status (ADR-068), 16 = a group's emoji pack (ADR-069),
 /// 17 = group mention labels (ADR-072), 18 = group channels,
-/// 19 = announcement channels (ADR-074 I17); 20 (slow mode and stage
-/// speakers, ADR-074 I16) once the engine applies them.
-pub const UNDERSTANDS: u16 = ANNOUNCEMENTS_LEVEL;
+/// 19 = announcement channels (ADR-074 I17), 20 = slow mode and stage
+/// speakers (ADR-074 I16).
+pub const UNDERSTANDS: u16 = CHANNEL_RULES_LEVEL;
 
 /// The level from which a contact and our own devices take a status (ADR-068).
 pub const STATUS_LEVEL: u16 = 15;
