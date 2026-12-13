@@ -395,6 +395,26 @@ fn keyed<'a>(t: &Palette, text: &'a str) -> Vec<Line<'a>> {
         .collect()
 }
 
+/// `/help`: command in the accent, its arguments dimmed, then what it does.
+fn command_rows(t: &Palette) -> Vec<Line<'static>> {
+    let name = Style::new().fg(t.accent).add_modifier(Modifier::BOLD);
+    let args = Style::new().fg(t.overlay1);
+    let row = |n: &str, a: &str, about: &str| {
+        Line::from(vec![
+            Span::styled(format!("{n:<8} "), name),
+            Span::styled(format!("{a:<17} "), args),
+            Span::styled(about.to_owned(), Style::new().fg(t.text)),
+        ])
+    };
+    let mut lines: Vec<_> = crate::app::commands::help_rows()
+        .map(|(n, a, about)| row(n, a, about))
+        .collect();
+    lines.push(Line::from(""));
+    lines.push(row("//", "text", "send text that starts with /"));
+    lines.push(row("Tab", "", "complete a command or an @name"));
+    lines
+}
+
 /// Menu rows "k  label", the highlighted one on the selection colour.
 fn menu_rows(t: &Palette, items: &[(char, String)], at: usize, w: usize) -> Vec<Line<'static>> {
     items
@@ -2064,6 +2084,10 @@ fn popup_pane(
         Popup::Notice(text) => {
             let ok = [("↵ ok", true, key(KeyCode::Enter))];
             window(f, t, h, "note", plain(text), &ok, 70, false);
+        }
+        Popup::Commands => {
+            let ok = [("↵ ok", true, key(KeyCode::Enter))];
+            window(f, t, h, "commands", command_rows(t), &ok, 70, false);
         }
         Popup::AiContact { index, at } => {
             let contact = m.engine.data.contacts.get(*index);

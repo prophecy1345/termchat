@@ -1,6 +1,6 @@
 //! TUI state and event handling, without any drawing.
 
-mod commands;
+pub(crate) mod commands;
 
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
@@ -145,6 +145,8 @@ pub enum Popup {
         at: usize,
     },
     Notice(String),
+    /// `/help`: the input commands.
+    Commands,
     /// A wipe is waiting for the relay (ADR-009).
     Leaving,
     /// The relay cannot be told; the reason, then "wipe anyway?".
@@ -2699,9 +2701,11 @@ impl Main {
             return;
         }
         let original = std::mem::take(&mut self.input);
-        let text = original
-            .strip_prefix("//")
-            .map_or(&*original, |_| &original[1..]);
+        // `//help` sends `/help`; `// TODO` is no escape and goes as typed.
+        let text = match original.strip_prefix('/') {
+            Some(rest) if rest.starts_with('/') && commands::reserved(rest) => rest,
+            _ => &original,
+        };
         if text.trim().is_empty() && (self.current().is_some() || self.group_index().is_some()) {
             return;
         }
@@ -2893,7 +2897,7 @@ impl Main {
                     }
                 }
             }
-            Popup::Notice(_) => None,
+            Popup::Notice(_) | Popup::Commands => None,
             Popup::Leaving => Some(Popup::Leaving),
             Popup::WipeAnyway(_) => {
                 if k.code == KeyCode::Char('y') {

@@ -10,13 +10,36 @@ enum Action {
     Help,
 }
 
-const COMMANDS: &[(&str, &str, Action)] = &[
-    ("/expire", "off|5m|1h|1d|1w", Action::Expire),
-    ("/file", "path", Action::File),
-    ("/search", "text", Action::Search),
-    ("/mute", "off|1h|1d|always", Action::Mute),
-    ("/help", "", Action::Help),
+/// Name, arguments, what it does (shown by `/help`), action.
+const COMMANDS: &[(&str, &str, &str, Action)] = &[
+    (
+        "/expire",
+        "off|5m|1h|1d|1w",
+        "disappearing messages in this chat",
+        Action::Expire,
+    ),
+    ("/file", "path", "send a file", Action::File),
+    (
+        "/search",
+        "text",
+        "search this chat, or all chats",
+        Action::Search,
+    ),
+    (
+        "/mute",
+        "off|1h|1d|always",
+        "mute this chat, group or channel",
+        Action::Mute,
+    ),
+    ("/help", "", "this list", Action::Help),
 ];
+
+/// The rows of the `/help` window.
+pub(crate) fn help_rows() -> impl Iterator<Item = (&'static str, &'static str, &'static str)> {
+    COMMANDS
+        .iter()
+        .map(|&(name, args, about, _)| (name, args, about))
+}
 
 fn usage(name: &str, arg: &str) -> String {
     format!("{name} {arg}").trim_end().to_owned()
@@ -31,7 +54,7 @@ fn parse(text: &str) -> Result<(Action, &str), String> {
     let (name, arg) = text
         .split_once(char::is_whitespace)
         .map_or((text, ""), |(n, a)| (n, a.trim()));
-    let Some(&(_, syntax, action)) = COMMANDS.iter().find(|c| c.0 == name) else {
+    let Some(&(_, syntax, _, action)) = COMMANDS.iter().find(|c| c.0 == name) else {
         return Err(format!("unknown command {name}, // sends text"));
     };
     if syntax.is_empty() != arg.is_empty()
@@ -54,7 +77,7 @@ impl Main {
             .collect();
         match matches.as_slice() {
             [] => None,
-            [(name, syntax, _)] => Some(usage(name, syntax)),
+            [(name, syntax, _, _)] => Some(usage(name, syntax)),
             _ => Some(matches.iter().map(|c| c.0).collect::<Vec<_>>().join("  ")),
         }
     }
@@ -80,12 +103,7 @@ impl Main {
         }
         match action {
             Action::Help => {
-                let mut lines = COMMANDS
-                    .iter()
-                    .map(|&(name, syntax, _)| usage(name, syntax))
-                    .collect::<Vec<_>>();
-                lines.push("// sends text starting with /".into());
-                self.popup = Some(Popup::Notice(lines.join("\n")));
+                self.popup = Some(Popup::Commands);
                 Ok("input commands".into())
             }
             Action::Search => {
@@ -284,9 +302,7 @@ mod tests {
         assert_eq!(main.command_hint().as_deref(), Some("/help"));
         press(&mut main, KeyCode::Tab);
         press(&mut main, KeyCode::Enter);
-        assert!(
-            matches!(main.popup.take(), Some(Popup::Notice(s)) if COMMANDS.iter().all(|c|s.contains(c.0)))
-        );
+        assert!(matches!(main.popup.take(), Some(Popup::Commands)));
         for (arg, seconds) in [
             ("5m", Some(300)),
             ("1h", Some(3600)),
@@ -321,8 +337,13 @@ mod tests {
         assert_eq!(main.status, "unknown command /expier, // sends text");
         assert!(main.input.is_empty());
         assert_eq!(main.messages().len(), before);
-        for (line, expected) in [("//help", "/help"), ("//текст", "/текст"), ("/1", "/1")]
-        {
+        for (line, expected) in [
+            ("//help", "/help"),
+            ("//текст", "/текст"),
+            ("/1", "/1"),
+            ("// TODO", "// TODO"),
+            ("///x", "//x"),
+        ] {
             main.input = Input::from(line);
             main.send();
             assert_eq!(
