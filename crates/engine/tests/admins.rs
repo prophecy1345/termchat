@@ -767,6 +767,7 @@ async fn channel_copy_reaches_a_stranger_through_the_reader_queue() {
     let (mut e, _url, dir) = world("channel-reader").await;
     group_with_helper(&mut e).await;
     let dev = termchat_proto::Channel {
+        admins_only: false,
         id: [1; 16],
         name: "dev".into(),
     };

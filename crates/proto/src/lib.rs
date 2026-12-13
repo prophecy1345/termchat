@@ -827,7 +827,10 @@ pub enum Body {
         group: GroupId,
         seq: u64,
         device: Ed25519Key,
-        #[serde(deserialize_with = "channels_bounded")]
+        #[serde(
+            serialize_with = "legacy_channels",
+            deserialize_with = "read_legacy_channels"
+        )]
         channels: Vec<Channel>,
     },
     /// ADR-075: one post in `channel`. `body` is the exact encoding of one
@@ -836,6 +839,17 @@ pub enum Body {
     InChannel {
         channel: [u8; 16],
         body: Vec<u8>,
+    },
+    /// ADR-074 I17. At least one channel restricts posting.
+    GroupChannelsV2 {
+        group: GroupId,
+        seq: u64,
+        device: Ed25519Key,
+        #[serde(
+            serialize_with = "announcement_channels",
+            deserialize_with = "channels_bounded"
+        )]
+        channels: Vec<Channel>,
     },
     /// A kind this version does not know, from a newer client (ADR-025): its
     /// `seq` counts, nothing is shown. Never on the wire; keep it last, and
@@ -853,7 +867,7 @@ pub const MAX_GROUP_MEMBERS: usize = 32;
 pub const GROUP_ICON_COUNT: u8 = 15;
 
 /// Kinds of `Body` on the wire: every variant but `Unknown`.
-const KNOWN_KINDS: u32 = 59;
+const KNOWN_KINDS: u32 = 60;
 
 pub const GROUP_LABELS_LEVEL: u16 = 17;
 pub const MAX_GROUP_LABELS: usize = 16;
@@ -863,6 +877,7 @@ pub const MAX_GROUP_LABEL_LINKS: usize = 64;
 
 /// ADR-074: the level from which a member takes a group's channel register.
 pub const GROUP_CHANNELS_LEVEL: u16 = 18;
+pub const ANNOUNCEMENTS_LEVEL: u16 = 19;
 /// The implicit `#general` channel's reserved id.
 pub const GENERAL_CHANNEL: [u8; 16] = [0; 16];
 /// Channels in one group, the implicit `#general` included.
@@ -877,6 +892,46 @@ pub struct Channel {
     pub id: [u8; 16],
     #[serde(deserialize_with = "channel_name_bounded")]
     pub name: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub admins_only: bool,
+}
+
+// Kind 57 has no flag byte, even between two adjacent entries.
+#[derive(Deserialize)]
+struct LegacyChannel {
+    id: [u8; 16],
+    #[serde(deserialize_with = "channel_name_bounded")]
+    name: String,
+}
+
+fn legacy_channels<S: serde::Serializer>(channels: &[Channel], s: S) -> Result<S::Ok, S::Error> {
+    if s.is_human_readable() {
+        return channels.serialize(s);
+    }
+    s.collect_seq(channels.iter().map(|c| (c.id, &c.name)))
+}
+
+// Preserve old JSON when the flag is off. Postcard always needs the byte.
+fn announcement_channels<S: serde::Serializer>(
+    channels: &[Channel],
+    s: S,
+) -> Result<S::Ok, S::Error> {
+    if s.is_human_readable() {
+        return channels.serialize(s);
+    }
+    s.collect_seq(channels.iter().map(|c| (c.id, &c.name, c.admins_only)))
+}
+
+fn read_legacy_channels<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<Channel>, D::Error> {
+    let entries: Vec<LegacyChannel> = channels_bounded(d)?;
+    Ok(entries
+        .into_iter()
+        .map(|c| Channel {
+            id: c.id,
+            name: c.name,
+            admins_only: false,
+        })
+        .collect())
 }
 
 pub fn check_group_channels(seq: u64, channels: &[Channel]) -> Result<(), Error> {
@@ -959,8 +1014,9 @@ pub fn check_group_labels(seq: u64, labels: &[GroupLabel]) -> Result<(), Error> 
 /// 11 = pinned messages (ADR-064), 12 = group moderators (ADR-042,
 /// amendment 5), 13 = group events (ADR-066), 14 = group profiles (ADR-067),
 /// 15 = own status (ADR-068), 16 = a group's emoji pack (ADR-069),
-/// 17 = group mention labels (ADR-072), 18 = group channels (ADR-074).
-pub const UNDERSTANDS: u16 = GROUP_CHANNELS_LEVEL;
+/// 17 = group mention labels (ADR-072), 18 = group channels,
+/// 19 = announcement channels (ADR-074 I17).
+pub const UNDERSTANDS: u16 = ANNOUNCEMENTS_LEVEL;
 
 /// The level from which a contact and our own devices take a status (ADR-068).
 pub const STATUS_LEVEL: u16 = 15;
@@ -1637,10 +1693,12 @@ fn channel_name_bounded<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String
 
 /// ADR-074: the wire count is never trusted as an allocation size; entries
 /// are counted as they decode and the first one past the limit fails the body.
-fn channels_bounded<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<Channel>, D::Error> {
-    struct Visitor;
-    impl<'de> serde::de::Visitor<'de> for Visitor {
-        type Value = Vec<Channel>;
+fn channels_bounded<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(
+    d: D,
+) -> Result<Vec<T>, D::Error> {
+    struct Visitor<T>(std::marker::PhantomData<T>);
+    impl<'de, T: Deserialize<'de>> serde::de::Visitor<'de> for Visitor<T> {
+        type Value = Vec<T>;
 
         fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
             f.write_str("a bounded channel list")
@@ -1651,7 +1709,7 @@ fn channels_bounded<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<Channe
             mut seq: A,
         ) -> Result<Self::Value, A::Error> {
             let mut channels = Vec::new();
-            while let Some(channel) = seq.next_element::<Channel>()? {
+            while let Some(channel) = seq.next_element::<T>()? {
                 if channels.len() >= MAX_GROUP_CHANNEL_ENTRIES {
                     return Err(serde::de::Error::custom("too many channels"));
                 }
@@ -1660,7 +1718,7 @@ fn channels_bounded<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<Channe
             Ok(channels)
         }
     }
-    d.deserialize_seq(Visitor)
+    d.deserialize_seq(Visitor(std::marker::PhantomData))
 }
 
 thread_local! {
@@ -1780,6 +1838,7 @@ fn check_body(body: &Body) -> Result<(), Error> {
                         | Body::GroupPack { .. }
                         | Body::GroupLabels { .. }
                         | Body::GroupChannels { .. }
+                        | Body::GroupChannelsV2 { .. }
                         | Body::InChannel { .. }
                 )
                 || direct_only(body) =>
@@ -1816,7 +1875,14 @@ fn check_body(body: &Body) -> Result<(), Error> {
             Ok(())
         }
         Body::GroupLabels { seq, labels, .. } => check_group_labels(*seq, labels),
-        Body::GroupChannels { seq, channels, .. } => check_group_channels(*seq, channels),
+        Body::GroupChannels { seq, channels, .. } | Body::GroupChannelsV2 { seq, channels, .. } => {
+            if channels.iter().any(|c| c.admins_only)
+                != matches!(body, Body::GroupChannelsV2 { .. })
+            {
+                return Err(Error::Malformed);
+            }
+            check_group_channels(*seq, channels)
+        }
         Body::InChannel { channel, body } => channel_post(channel, body).map(|_| ()),
         Body::GroupPack { pack, .. } => match pack {
             Some(p) if p.is_empty() => Err(Error::Malformed),
@@ -2243,6 +2309,8 @@ mod tests {
         assert_eq!(u32::from(raw[head.len()]), 57);
         let raw = postcard::to_allocvec(&with(in_channel_body(text_post(1)))).unwrap();
         assert_eq!(u32::from(raw[head.len()]), 58);
+        let raw = postcard::to_allocvec(&with(announcements())).unwrap();
+        assert_eq!(raw[head.len()], 59);
         assert_eq!(u32::from(raw[head.len()]), KNOWN_KINDS - 1);
     }
 
@@ -2801,6 +2869,7 @@ mod tests {
 
     fn channel(id: u8, name: &str) -> Channel {
         Channel {
+            admins_only: false,
             id: [id; 16],
             name: name.into(),
         }
@@ -2813,6 +2882,43 @@ mod tests {
             seq,
             channels,
         }
+    }
+
+    fn announcements() -> Body {
+        Body::GroupChannelsV2 {
+            group: [2; 16],
+            device: [1; 32],
+            seq: 1,
+            channels: vec![
+                channel(1, "chat"),
+                Channel {
+                    admins_only: true,
+                    ..channel(2, "news")
+                },
+            ],
+        }
+    }
+
+    #[test]
+    fn announcement_flag_is_required_and_canonical() {
+        let mut raw = postcard::to_allocvec(&group_with(announcements())).unwrap();
+        assert_eq!(raw.pop(), Some(1));
+        for suffix in [&[][..], &[0], &[2], &[1, 0]] {
+            let mut bad = raw.clone();
+            bad.extend_from_slice(suffix);
+            assert!(GroupInner::from_padded(&pad(bad)).is_err());
+        }
+        let mut old = postcard::to_allocvec(&channels_body(
+            1,
+            vec![channel(1, "chat"), channel(2, "news")],
+        ))
+        .unwrap();
+        assert_eq!(old.pop(), Some(b's'));
+        let mut invalid = announcements();
+        if let Body::GroupChannelsV2 { channels, .. } = &mut invalid {
+            channels[1].id = channels[0].id;
+        }
+        assert!(with(invalid).to_padded().is_err());
     }
 
     fn text_post(id: u64) -> Body {
@@ -2858,7 +2964,11 @@ mod tests {
     #[test]
     fn group_channels_roundtrip_both_directions_and_direct_copy() {
         let channels = (1..=15).map(|i| channel(i, &format!("dev{i}"))).collect();
-        for body in [channels_body(u64::MAX, channels), channels_body(1, vec![])] {
+        for body in [
+            announcements(),
+            channels_body(u64::MAX, channels),
+            channels_body(1, vec![]),
+        ] {
             let inner = with(body.clone());
             assert_eq!(
                 Inner::from_padded(&inner.to_padded().unwrap()),

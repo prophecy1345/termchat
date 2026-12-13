@@ -383,6 +383,7 @@ async fn group_channels_reach_a_new_member_once_and_log_after_echo() {
     let mut e = group_with(&dir, &url, "ch", &[1]).await;
     let cy = e[2].me();
     let dev = termchat_core::proto::Channel {
+        admins_only: false,
         id: [1; 16],
         name: "dev".into(),
     };
@@ -470,6 +471,7 @@ async fn channel_copy_waits_for_the_level_update() {
     let dir = dir_for("channel-update");
     let mut e = group_with(&dir, &url, "cu", &[1]).await;
     let dev = termchat_core::proto::Channel {
+        admins_only: false,
         id: [1; 16],
         name: "dev".into(),
     };

@@ -8,7 +8,13 @@ fuzz_target!(|data: &[u8]| {
         if let Body::GroupLabels { seq, labels, .. } = &inner.body {
             assert!(termchat_proto::check_group_labels(*seq, labels).is_ok());
         }
-        if let Body::GroupChannels { seq, channels, .. } = &inner.body {
+        if let Body::GroupChannels { seq, channels, .. }
+        | Body::GroupChannelsV2 { seq, channels, .. } = &inner.body
+        {
+            assert_eq!(
+                channels.iter().any(|c| c.admins_only),
+                matches!(inner.body, Body::GroupChannelsV2 { .. })
+            );
             assert!(termchat_proto::check_group_channels(*seq, channels).is_ok());
         }
         match inner.body {

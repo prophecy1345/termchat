@@ -1386,6 +1386,7 @@ async fn channel_copy_reaches_a_members_linked_device() {
     let g = e[2].create_group("trip").unwrap();
     pump(&mut e, |e| e[2].data.groups[0].reader.is_some()).await;
     let dev = termchat_core::proto::Channel {
+        admins_only: false,
         id: [1; 16],
         name: "dev".into(),
     };
@@ -1446,6 +1447,7 @@ async fn channels_reach_the_admins_own_linked_device() {
             .unwrap_or_default()
     };
     let channel = |n: u8, name: &str| termchat_core::proto::Channel {
+        admins_only: false,
         id: [n; 16],
         name: name.into(),
     };

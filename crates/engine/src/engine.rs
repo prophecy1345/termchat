@@ -3183,11 +3183,14 @@ impl Engine {
             | Body::GroupPack { .. }
             | Body::GroupLabels { .. }
             | Body::GroupChannels { .. }
+            | Body::GroupChannelsV2 { .. }
                 if got.request =>
             {
                 return self.persist();
             }
-            body @ (Body::GroupLabels { .. } | Body::GroupChannels { .. }) => {
+            body @ (Body::GroupLabels { .. }
+            | Body::GroupChannels { .. }
+            | Body::GroupChannelsV2 { .. }) => {
                 self.group_from(via.unwrap_or(sender), Some(i), body);
                 return self.persist();
             }

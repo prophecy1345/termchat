@@ -610,6 +610,7 @@ impl Engine {
             return Err("could not pick a channel id".into());
         }
         channels.push(proto::Channel {
+            admins_only: false,
             id,
             name: channel_name(name),
         });
@@ -686,6 +687,7 @@ mod tests {
 
     fn channel(byte: u8, name: &str) -> proto::Channel {
         proto::Channel {
+            admins_only: false,
             id: [byte; 16],
             name: name.into(),
         }

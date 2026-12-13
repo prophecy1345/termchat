@@ -10,7 +10,13 @@ fuzz_target!(|data: &[u8]| {
         assert_eq!(c.encode(), data);
     }
     if let Ok(inner) = GroupInner::from_padded(data) {
-        if let Body::GroupChannels { seq, channels, .. } = &inner.body {
+        if let Body::GroupChannels { seq, channels, .. }
+        | Body::GroupChannelsV2 { seq, channels, .. } = &inner.body
+        {
+            assert_eq!(
+                channels.iter().any(|c| c.admins_only),
+                matches!(inner.body, Body::GroupChannelsV2 { .. })
+            );
             assert!(termchat_proto::check_group_channels(*seq, channels).is_ok());
         }
         if let Body::InChannel { channel, body } = &inner.body {
