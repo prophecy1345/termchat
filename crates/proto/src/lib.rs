@@ -851,6 +851,17 @@ pub enum Body {
         )]
         channels: Vec<Channel>,
     },
+    /// ADR-074 I16: one channel's slow mode and stage speakers, a register
+    /// of its own written by the main admin. Group traffic and catch-up only.
+    ChannelRules {
+        group: GroupId,
+        channel: [u8; 16],
+        seq: u64,
+        device: Ed25519Key,
+        slow: u16,
+        #[serde(deserialize_with = "speakers_bounded")]
+        speakers: Vec<Ed25519Key>,
+    },
     /// A kind this version does not know, from a newer client (ADR-025): its
     /// `seq` counts, nothing is shown. Never on the wire; keep it last, and
     /// put new kinds above it.
@@ -867,7 +878,7 @@ pub const MAX_GROUP_MEMBERS: usize = 32;
 pub const GROUP_ICON_COUNT: u8 = 15;
 
 /// Kinds of `Body` on the wire: every variant but `Unknown`.
-const KNOWN_KINDS: u32 = 60;
+const KNOWN_KINDS: u32 = 61;
 
 pub const GROUP_LABELS_LEVEL: u16 = 17;
 pub const MAX_GROUP_LABELS: usize = 16;
@@ -878,6 +889,10 @@ pub const MAX_GROUP_LABEL_LINKS: usize = 64;
 /// ADR-074: the level from which a member takes a group's channel register.
 pub const GROUP_CHANNELS_LEVEL: u16 = 18;
 pub const ANNOUNCEMENTS_LEVEL: u16 = 19;
+/// ADR-074 I16: slow mode and stage speakers.
+pub const CHANNEL_RULES_LEVEL: u16 = 20;
+/// The slow-mode intervals a channel may have, in seconds; 0 is off.
+pub const SLOW_MODE_SECS: [u16; 7] = [0, 10, 30, 60, 300, 900, 3600];
 /// The implicit `#general` channel's reserved id.
 pub const GENERAL_CHANNEL: [u8; 16] = [0; 16];
 /// Channels in one group, the implicit `#general` included.
@@ -932,6 +947,22 @@ fn read_legacy_channels<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<Ch
             admins_only: false,
         })
         .collect())
+}
+
+/// ADR-074 I16: a known interval and at most a group's worth of distinct
+/// speakers. Whether a speaker may be one is the engine's call.
+pub fn check_channel_rules(seq: u64, slow: u16, speakers: &[Ed25519Key]) -> Result<(), Error> {
+    if seq == 0
+        || !SLOW_MODE_SECS.contains(&slow)
+        || speakers.len() > MAX_GROUP_MEMBERS
+        || speakers
+            .iter()
+            .enumerate()
+            .any(|(i, k)| speakers[..i].contains(k))
+    {
+        return Err(Error::Malformed);
+    }
+    Ok(())
 }
 
 pub fn check_group_channels(seq: u64, channels: &[Channel]) -> Result<(), Error> {
@@ -1015,7 +1046,8 @@ pub fn check_group_labels(seq: u64, labels: &[GroupLabel]) -> Result<(), Error> 
 /// amendment 5), 13 = group events (ADR-066), 14 = group profiles (ADR-067),
 /// 15 = own status (ADR-068), 16 = a group's emoji pack (ADR-069),
 /// 17 = group mention labels (ADR-072), 18 = group channels,
-/// 19 = announcement channels (ADR-074 I17).
+/// 19 = announcement channels (ADR-074 I17); 20 (slow mode and stage
+/// speakers, ADR-074 I16) once the engine applies them.
 pub const UNDERSTANDS: u16 = ANNOUNCEMENTS_LEVEL;
 
 /// The level from which a contact and our own devices take a status (ADR-068).
@@ -1696,12 +1728,23 @@ fn channel_name_bounded<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String
 fn channels_bounded<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(
     d: D,
 ) -> Result<Vec<T>, D::Error> {
-    struct Visitor<T>(std::marker::PhantomData<T>);
-    impl<'de, T: Deserialize<'de>> serde::de::Visitor<'de> for Visitor<T> {
+    bounded::<D, T, MAX_GROUP_CHANNEL_ENTRIES>(d)
+}
+
+/// ADR-074 I16: as `channels_bounded`, for a channel's speakers.
+fn speakers_bounded<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<Ed25519Key>, D::Error> {
+    bounded::<D, Ed25519Key, MAX_GROUP_MEMBERS>(d)
+}
+
+fn bounded<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>, const MAX: usize>(
+    d: D,
+) -> Result<Vec<T>, D::Error> {
+    struct Visitor<T, const MAX: usize>(std::marker::PhantomData<T>);
+    impl<'de, T: Deserialize<'de>, const MAX: usize> serde::de::Visitor<'de> for Visitor<T, MAX> {
         type Value = Vec<T>;
 
         fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-            f.write_str("a bounded channel list")
+            f.write_str("a bounded list")
         }
 
         fn visit_seq<A: serde::de::SeqAccess<'de>>(
@@ -1710,15 +1753,15 @@ fn channels_bounded<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(
         ) -> Result<Self::Value, A::Error> {
             let mut channels = Vec::new();
             while let Some(channel) = seq.next_element::<T>()? {
-                if channels.len() >= MAX_GROUP_CHANNEL_ENTRIES {
-                    return Err(serde::de::Error::custom("too many channels"));
+                if channels.len() >= MAX {
+                    return Err(serde::de::Error::custom("too many entries"));
                 }
                 channels.push(channel);
             }
             Ok(channels)
         }
     }
-    d.deserialize_seq(Visitor(std::marker::PhantomData))
+    d.deserialize_seq(Visitor::<T, MAX>(std::marker::PhantomData))
 }
 
 thread_local! {
@@ -1839,6 +1882,7 @@ fn check_body(body: &Body) -> Result<(), Error> {
                         | Body::GroupLabels { .. }
                         | Body::GroupChannels { .. }
                         | Body::GroupChannelsV2 { .. }
+                        | Body::ChannelRules { .. }
                         | Body::InChannel { .. }
                 )
                 || direct_only(body) =>
@@ -1883,6 +1927,12 @@ fn check_body(body: &Body) -> Result<(), Error> {
             }
             check_group_channels(*seq, channels)
         }
+        Body::ChannelRules {
+            seq,
+            slow,
+            speakers,
+            ..
+        } => check_channel_rules(*seq, *slow, speakers),
         Body::InChannel { channel, body } => channel_post(channel, body).map(|_| ()),
         Body::GroupPack { pack, .. } => match pack {
             Some(p) if p.is_empty() => Err(Error::Malformed),
@@ -2311,6 +2361,8 @@ mod tests {
         assert_eq!(u32::from(raw[head.len()]), 58);
         let raw = postcard::to_allocvec(&with(announcements())).unwrap();
         assert_eq!(raw[head.len()], 59);
+        let raw = postcard::to_allocvec(&with(rules(30, vec![[3; 32]]))).unwrap();
+        assert_eq!(raw[head.len()], 60);
         assert_eq!(u32::from(raw[head.len()]), KNOWN_KINDS - 1);
     }
 
@@ -2958,6 +3010,67 @@ mod tests {
             sender: [1; 32],
             group: [2; 16],
             body,
+        }
+    }
+
+    fn rules(slow: u16, speakers: Vec<Ed25519Key>) -> Body {
+        Body::ChannelRules {
+            group: [2; 16],
+            channel: [5; 16],
+            seq: 1,
+            device: [1; 32],
+            slow,
+            speakers,
+        }
+    }
+
+    /// ADR-074 I16: rules travel in the group and directly for catch-up,
+    /// never inside a copy or a note; only known intervals, distinct
+    /// speakers, at most a group's worth, and no trailing bytes.
+    #[test]
+    fn channel_rules_are_bounded_and_canonical() {
+        let full: Vec<_> = (0..MAX_GROUP_MEMBERS as u8).map(|k| [k; 32]).collect();
+        for body in [rules(0, vec![]), rules(3600, full.clone())] {
+            let group = group_with(body.clone());
+            assert_eq!(
+                GroupInner::from_padded(&group.to_padded().unwrap()),
+                Ok(group)
+            );
+            let inner = with(body);
+            assert_eq!(Inner::from_padded(&inner.to_padded().unwrap()), Ok(inner));
+        }
+        let mut over = full.clone();
+        over.push([99; 32]);
+        for bad in [
+            rules(5, vec![]),
+            rules(30, vec![[3; 32], [3; 32]]),
+            Body::ChannelRules {
+                group: [2; 16],
+                channel: [5; 16],
+                seq: 0,
+                device: [1; 32],
+                slow: 30,
+                speakers: vec![],
+            },
+        ] {
+            assert!(group_with(bad).to_padded().is_err());
+        }
+        // A list past the limit is refused.
+        let raw = postcard::to_allocvec(&group_with(rules(30, over))).unwrap();
+        assert!(GroupInner::from_padded(&pad(raw)).is_err());
+        let mut raw = postcard::to_allocvec(&group_with(rules(30, vec![]))).unwrap();
+        raw.push(0);
+        assert!(GroupInner::from_padded(&pad(raw)).is_err());
+        for wrapped in [
+            Body::Copy {
+                contact: [4; 32],
+                body: Box::new(rules(30, vec![])),
+            },
+            Body::Note {
+                body: Box::new(rules(30, vec![])),
+            },
+        ] {
+            assert!(with(wrapped).to_padded().is_err());
         }
     }
 

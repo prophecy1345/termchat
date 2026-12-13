@@ -3074,7 +3074,10 @@ impl Engine {
         };
         if matches!(
             body,
-            Body::GroupChannels { .. } | Body::GroupChannelsV2 { .. } | Body::GroupLabels { .. }
+            Body::GroupChannels { .. }
+                | Body::GroupChannelsV2 { .. }
+                | Body::GroupLabels { .. }
+                | Body::ChannelRules { .. }
         ) {
             if !self.removed() {
                 self.take_register(g, device, body, true);

@@ -19,6 +19,12 @@ fuzz_target!(|data: &[u8]| {
             );
             assert!(termchat_proto::check_group_channels(*seq, channels).is_ok());
         }
+        if let Body::ChannelRules {
+            seq, slow, speakers, ..
+        } = &inner.body
+        {
+            assert!(termchat_proto::check_channel_rules(*seq, *slow, speakers).is_ok());
+        }
         if let Body::InChannel { channel, body } = &inner.body {
             // ADR-075: the inner post decoded on its own, never a wrapper.
             let post = termchat_proto::channel_post(channel, body);

@@ -3196,13 +3196,15 @@ impl Engine {
             | Body::GroupLabels { .. }
             | Body::GroupChannels { .. }
             | Body::GroupChannelsV2 { .. }
+            | Body::ChannelRules { .. }
                 if got.request =>
             {
                 return self.persist();
             }
             body @ (Body::GroupLabels { .. }
             | Body::GroupChannels { .. }
-            | Body::GroupChannelsV2 { .. }) => {
+            | Body::GroupChannelsV2 { .. }
+            | Body::ChannelRules { .. }) => {
                 self.group_from(via.unwrap_or(sender), Some(i), body);
                 return self.persist();
             }

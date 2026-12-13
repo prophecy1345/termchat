@@ -17,6 +17,12 @@ fuzz_target!(|data: &[u8]| {
             );
             assert!(termchat_proto::check_group_channels(*seq, channels).is_ok());
         }
+        if let Body::ChannelRules {
+            seq, slow, speakers, ..
+        } = &inner.body
+        {
+            assert!(termchat_proto::check_channel_rules(*seq, *slow, speakers).is_ok());
+        }
         match inner.body {
             // A kind from a newer version (ADR-025): read, never sent.
             Body::Unknown => assert!(inner.to_padded().is_err()),
