@@ -21,10 +21,8 @@ async fn main() -> std::io::Result<()> {
     termchat::no_core_dumps();
     // Scriptable mode (ADR-024): a command runs without the TUI and exits.
     let args: Vec<String> = std::env::args().skip(1).collect();
-    if args
-        .first()
-        .is_some_and(|a| termchat::cli::COMMANDS.contains(&a.as_str()))
-    {
+    // The TUI takes no arguments: anything else is a command, or a typo of one.
+    if !args.is_empty() {
         std::process::exit(termchat::cli::run(&args).await);
     }
     let path = data::home().join("state");

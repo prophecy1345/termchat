@@ -11,6 +11,8 @@ description: "Send end-to-end encrypted messages from a shell script, cron job, 
 
 ## Commands
 
+`termchat --help` lists the commands. `termchat help COMMAND`, or `termchat COMMAND --help`, shows its options and examples.
+
 | Command | What it does |
 |---|---|
 | `init --nickname NAME [--relay URL] [--onion URL] [--tor]` | makes the identity |

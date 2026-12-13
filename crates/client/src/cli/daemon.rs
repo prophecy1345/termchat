@@ -17,7 +17,7 @@ use tokio::sync::{mpsc, oneshot};
 use zeroize::Zeroizing;
 
 use super::{
-    Args, Fail, Mark, USAGE, can_write, contact_rows, fail, group, last_mark, print_record, record,
+    Args, Fail, Mark, can_write, contact_rows, fail, group, last_mark, print_record, record,
     status_of,
 };
 
@@ -415,7 +415,7 @@ fn handle(
             }
             ok(json!({}))
         }),
-        _ => Err(Fail(2, format!("unknown request\n{USAGE}"))),
+        _ => Err(Fail(2, "unknown request".into())),
     };
     let _ = reply.send(answer.unwrap_or_else(err));
 }
@@ -755,7 +755,16 @@ fn request(a: &Args) -> Result<Value, Fail> {
         ("ask" | "ask-secret", [to, text]) => json!({
             "cmd": a.command, "to": to, "text": text, "timeout": a.timeout.unwrap_or(600)
         }),
-        _ => return fail(2, format!("wrong arguments for {}\n{USAGE}", a.command)),
+        _ => {
+            return fail(
+                2,
+                format!(
+                    "wrong arguments for {}\n{}",
+                    a.command,
+                    super::help::hint(&a.command)
+                ),
+            );
+        }
     })
 }
 

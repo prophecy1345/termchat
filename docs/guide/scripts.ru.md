@@ -11,6 +11,8 @@ English version: [scripts.md](scripts.md).
 
 ## Команды
 
+`termchat --help` показывает список команд. `termchat help COMMAND` или `termchat COMMAND --help` показывает параметры команды и примеры.
+
 | Команда | Что делает |
 |---|---|
 | `init --nickname NAME [--relay URL] [--onion URL] [--tor]` | создаёт личность |

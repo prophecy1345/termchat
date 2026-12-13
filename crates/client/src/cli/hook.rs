@@ -23,15 +23,6 @@ use super::{Fail, check_private, fail};
 use crate::alert::{self, Format};
 use termchat_engine::data;
 
-const USAGE: &str = "usage:
-  termchat hook --token-file PATH --route NAME=contact:CONTACT[:FORMAT] [--route ...]
-                [--route NAME=group:GROUP[:FORMAT] | NAME=group-id:ID[:FORMAT]]
-                [--listen 127.0.0.1:9099] [--labels LABEL,...] [--quiet HH:MM-HH:MM]
-  termchat hook --new-token PATH
-FORMAT: auto (default), alertmanager, kuma or text. Needs a running termchat daemon.
---quiet, in UTC: only Alertmanager alerts with severity critical or page go
-through; the rest wait and come as one summary per route when it ends.";
-
 /// The request body limit (ADR-039, section 3).
 const MAX_BODY: usize = 1 << 20;
 /// Connections at once.
@@ -172,9 +163,12 @@ pub(super) async fn run(args: &[String]) -> Result<(), Fail> {
     let mut it = args.iter();
     while let Some(arg) = it.next() {
         let mut next = || {
-            it.next()
-                .cloned()
-                .ok_or_else(|| Fail(2, format!("{arg} needs a value\n{USAGE}")))
+            it.next().cloned().ok_or_else(|| {
+                Fail(
+                    2,
+                    format!("{arg} needs a value\n{}", super::help::hint("hook")),
+                )
+            })
         };
         match arg.as_str() {
             "--listen" => {
@@ -204,21 +198,34 @@ pub(super) async fn run(args: &[String]) -> Result<(), Fail> {
                         Fail(2, "--quiet takes UTC hours like 22:00-08:00".into())
                     })?);
             }
-            "--help" | "-h" => return fail(2, USAGE),
-            other => return fail(2, format!("unknown option {other}\n{USAGE}")),
+            other => {
+                return fail(
+                    2,
+                    format!("unknown option {other}\n{}", super::help::hint("hook")),
+                );
+            }
         }
     }
     if let Some(path) = new_token {
         if token_file.is_some() || !routes.is_empty() {
-            return fail(2, USAGE);
+            return fail(
+                2,
+                format!("--new-token goes alone\n{}", super::help::hint("hook")),
+            );
         }
         return write_token(&path);
     }
     let Some(token_file) = token_file else {
-        return fail(2, format!("--token-file is required\n{USAGE}"));
+        return fail(
+            2,
+            format!("--token-file is required\n{}", super::help::hint("hook")),
+        );
     };
     if routes.is_empty() {
-        return fail(2, format!("give at least one --route\n{USAGE}"));
+        return fail(
+            2,
+            format!("give at least one --route\n{}", super::help::hint("hook")),
+        );
     }
     let token = read_token(&token_file)?;
     let home = data::home();
@@ -258,7 +265,12 @@ pub(super) async fn run(args: &[String]) -> Result<(), Fail> {
 
 /// `NAME=contact:CONTACT[:FORMAT]`, `NAME=group:GROUP[:FORMAT]` or `NAME=group-id:ID[:FORMAT]`.
 fn parse_route(spec: &str) -> Result<(String, Route), Fail> {
-    let bad = || Fail(2, format!("bad route {spec:?}\n{USAGE}"));
+    let bad = || {
+        Fail(
+            2,
+            format!("bad route {spec:?}\n{}", super::help::hint("hook")),
+        )
+    };
     let (name, rest) = spec.split_once('=').ok_or_else(bad)?;
     if name.is_empty()
         || !name

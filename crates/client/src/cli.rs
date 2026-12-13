@@ -19,6 +19,7 @@ use zeroize::Zeroizing;
 #[cfg(unix)]
 mod daemon;
 mod group;
+mod help;
 #[cfg(unix)]
 mod hook;
 #[cfg(unix)]
@@ -26,8 +27,10 @@ mod mcp;
 mod run;
 mod unit;
 
-pub const COMMANDS: [&str; 21] = [
+pub const COMMANDS: [&str; 23] = [
     "--help",
+    "-h",
+    "help",
     "unread",
     "init",
     "daemon",
@@ -49,39 +52,6 @@ pub const COMMANDS: [&str; 21] = [
     "resolve",
     "systemd-unit",
 ];
-
-const USAGE: &str = "usage:
-  termchat init --nickname NAME [--relay URL] [--onion URL] [--tor]
-  termchat daemon                       (keeps the identity open for the commands below)
-  termchat unread [--format plain|tmux|waybar]   (unmuted count, requires daemon)
-  termchat invite
-  termchat add INVITE
-  termchat contacts
-  termchat groups [--json]
-  termchat send CONTACT [TEXT] [--expires 30s|5m|1h|1d]   (TEXT from stdin if not given)
-  termchat send (--group NAME | --group-id ID) [TEXT]
-  termchat send-file CONTACT PATH
-  termchat pack check FILE             (checks an emoji pack; writes nothing)
-  termchat recv [--from CONTACT] [--wait SECS] [--follow] [--json] [--save-dir DIR]
-  termchat recv (--group NAME | --group-id ID) [--wait SECS | --follow] [--json]
-  termchat watch send WATCHER --every SECS
-  termchat watch monitor SERVER --notify OWNER --after SECS
-  termchat ask CONTACT QUESTION [--timeout SECS|Nm]   (default 10m)
-  termchat ask-secret CONTACT QUESTION [--timeout SECS|Nm]
-                                     the answer's value to stdout (ADR-051)
-  termchat run (--to CONTACT | --group NAME | --group-id ID) [--name LABEL]
-               [--lines N] [--failures-only] -- COMMAND [ARGS...]
-  termchat page --to CONTACT [--then CONTACT ...] [--key KEY] [--every 5m]
-                [--escalate 15m] [--give-up 2h] TEXT   (repeats until ack CODE)
-  termchat resolve --key KEY
-  termchat systemd-unit (CONTACT | --group NAME) [--password-file PATH]
-                                        (prints a unit that tells them when a unit fails)
-  termchat hook --token-file PATH --route NAME=contact:CONTACT|group:GROUP [...]
-                                        (monitoring webhooks; termchat hook --help)
-  termchat mcp (--to CONTACT | --notes) [--expires 1h]
-                                        (MCP server for coding agents; termchat mcp --help)
-identity options: --password-file PATH | --password-stdin, --timeout SECS (default 60)
-state folder: TERMCHAT_HOME, or ~/.termchat";
 
 /// `send --expires`: from 10 seconds to a week, the longest timer in the apps.
 const EXPIRES: std::ops::RangeInclusive<u64> = 10..=604_800;
@@ -172,11 +142,12 @@ fn parse(args: &[String]) -> Result<Args, Fail> {
         command: args.first().cloned().unwrap_or_default(),
         ..Args::default()
     };
+    let hint = help::hint(&a.command);
     let mut it = args.iter().skip(1);
     let value = |it: &mut std::iter::Skip<std::slice::Iter<String>>, flag: &str| {
         it.next()
             .cloned()
-            .ok_or_else(|| Fail(2, format!("{flag} needs a value\n{USAGE}")))
+            .ok_or_else(|| Fail(2, format!("{flag} needs a value\n{hint}")))
     };
     let secs = |s: String, flag: &str| {
         s.parse::<u64>()
@@ -250,7 +221,6 @@ fn parse(args: &[String]) -> Result<Args, Fail> {
             }
             "--failures-only" => a.failures_only = true,
             "--expires" => a.expires = Some(parse_expires(&value(&mut it, arg)?)?),
-            "--help" | "-h" => return fail(2, USAGE),
             "--" if a.asks()
                 || a.command == "run"
                 || (a.command == "send" && a.group.is_some()) =>
@@ -259,9 +229,9 @@ fn parse(args: &[String]) -> Result<Args, Fail> {
                 break;
             }
             s if a.asks() && s.starts_with("--") => {
-                return fail(2, format!("unknown ask option\n{USAGE}"));
+                return fail(2, format!("unknown ask option {s}\n{hint}"));
             }
-            s if s.starts_with("--") => return fail(2, format!("unknown option {s}\n{USAGE}")),
+            s if s.starts_with("--") => return fail(2, format!("unknown option {s}\n{hint}")),
             _ => a.positional.push(arg.clone()),
         }
     }
@@ -340,7 +310,7 @@ fn parse(args: &[String]) -> Result<Args, Fail> {
         || (!paging && a.key.is_some())
         || (a.command != "send" && a.expires.is_some())
     {
-        return fail(2, format!("wrong arguments for {}\n{USAGE}", a.command));
+        return fail(2, format!("wrong arguments for {}\n{hint}", a.command));
     }
     if a.group.is_some() || a.command == "groups" {
         group::validate_args(&a)?;
@@ -350,9 +320,9 @@ fn parse(args: &[String]) -> Result<Args, Fail> {
 
 fn pack_check(args: &[String]) -> Result<(), Fail> {
     if args.len() != 3 || args.get(1).map(String::as_str) != Some("check") {
-        return fail(2, USAGE);
+        return fail(2, format!("pack takes check FILE\n{}", help::hint("pack")));
     }
-    let path = args.get(2).ok_or_else(|| Fail(2, USAGE.into()))?;
+    let path = args.get(2).ok_or_else(|| Fail(2, help::hint("pack")))?;
     let bytes = termchat_engine::emoji::read_pack_file(path.as_ref())
         .map_err(|e| Fail(1, format!("cannot read {path}: {e}")))?;
     match termchat_engine::emoji::check_pack(&bytes) {
@@ -441,8 +411,24 @@ fn unread_label(format: &str, count: u64) -> String {
 }
 
 async fn command(args: &[String]) -> Result<(), Fail> {
-    if args.first().is_some_and(|c| c == "--help") {
-        println!("{USAGE}");
+    let name = args.first().map_or("--help", String::as_str);
+    // `run -- make --help` is the command's own flag, not ours.
+    let asks_help = args[1.min(args.len())..]
+        .iter()
+        .take_while(|a| *a != "--")
+        .any(|a| a == "--help" || a == "-h");
+    let text = match name {
+        "--help" | "-h" => Some(help::overview()),
+        "help" => match args.get(1) {
+            None => Some(help::overview()),
+            Some(n) => Some(help::command(n).ok_or_else(|| Fail(2, help::unknown(n)))?),
+        },
+        _ if !COMMANDS.contains(&name) => return fail(2, help::unknown(name)),
+        _ if asks_help => help::command(name),
+        _ => None,
+    };
+    if let Some(text) = text {
+        println!("{text}");
         return Ok(());
     }
     if args.first().is_some_and(|c| c == "unread") {
@@ -500,7 +486,7 @@ async fn run_job(a: Args) -> Result<(), Fail> {
     let (program, args) = a
         .positional
         .split_first()
-        .ok_or_else(|| Fail(2, USAGE.into()))?;
+        .ok_or_else(|| Fail(2, help::hint("run")))?;
     let label = a.name.clone().unwrap_or_else(|| run::label(program));
     let lines = a.lines.unwrap_or(run::DEFAULT_LINES);
     let (program, args) = (program.clone(), args.to_vec());
@@ -627,7 +613,7 @@ async fn execute(a: &Args) -> Result<(), Fail> {
             .map(drop),
         #[cfg(unix)]
         "daemon" => daemon::serve(&mut e, &data::home()).await,
-        other => fail(2, format!("unknown command {other}\n{USAGE}")),
+        other => fail(2, help::unknown(other)),
     };
     // ADR-053: what came in is saved and acknowledged before we exit.
     e.ack_saved();
@@ -767,7 +753,7 @@ async fn init(a: &Args, path: &Path) -> Result<(), Fail> {
     let nickname = a
         .nickname
         .clone()
-        .ok_or_else(|| Fail(2, format!("init needs --nickname\n{USAGE}")))?;
+        .ok_or_else(|| Fail(2, format!("init needs --nickname\n{}", help::hint("init"))))?;
     let relay = a.relay.clone().unwrap_or_else(|| DEFAULT_RELAY.into());
     let onion = match (&a.onion, &a.relay) {
         (Some(o), _) => Some(o.clone()),
@@ -819,7 +805,7 @@ async fn keys_out(e: &mut Engine, deadline: Instant) -> bool {
 
 async fn add(e: &mut Engine, a: &Args, deadline: Instant) -> Result<(), Fail> {
     let [invite] = a.positional.as_slice() else {
-        return fail(2, format!("add takes one invite\n{USAGE}"));
+        return fail(2, format!("add takes one invite\n{}", help::hint("add")));
     };
     let i = e.add(invite, false).map_err(|why| Fail(1, why))?;
     let sent = pump(e, deadline, |e| {
@@ -928,7 +914,13 @@ fn send_input(a: &Args, text: Option<&String>) -> Result<Zeroizing<String>, Fail
 
 async fn send_file(e: &mut Engine, a: &Args, deadline: Instant) -> Result<(), Fail> {
     let [query, file] = a.positional.as_slice() else {
-        return fail(2, format!("send-file takes a contact and a path\n{USAGE}"));
+        return fail(
+            2,
+            format!(
+                "send-file takes a contact and a path\n{}",
+                help::hint("send-file")
+            ),
+        );
     };
     let i = writable(e, query, deadline).await?;
     let (name, bytes) = data::read_document(&data::expand(file)).map_err(|why| Fail(1, why))?;
@@ -988,7 +980,10 @@ async fn delivered(e: &mut Engine, i: usize, m: Mark, deadline: Instant) -> Resu
 
 async fn recv(e: &mut Engine, a: &Args) -> Result<(), Fail> {
     if !a.positional.is_empty() {
-        return fail(2, format!("recv takes no arguments\n{USAGE}"));
+        return fail(
+            2,
+            format!("recv takes no arguments\n{}", help::hint("recv")),
+        );
     }
     let from = match &a.from {
         Some(q) => {

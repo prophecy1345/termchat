@@ -14,13 +14,6 @@ use tokio::sync::{mpsc, oneshot};
 
 use super::{Fail, daemon, data, fail, parse_expires, seconds};
 
-const USAGE: &str = "usage: termchat mcp (--to CONTACT | --notes) [--expires 30s|5m|1h|1d]
-                    [--phone-after 0s..60m]
-  An MCP server over stdin and stdout for coding agents, through the running
-  daemon. Tools: notify (send a text) and ask (a yes or no question).
-  --phone-after: ask on the computer first, the phone after that long.
-  Claude Code: claude mcp add termchat -- termchat mcp --notes";
-
 /// Text of one `notify` or `ask`, in bytes.
 const MAX_TEXT: usize = 4_000;
 /// One JSON-RPC line from the agent.
@@ -134,9 +127,12 @@ pub(super) async fn run(args: &[String]) -> Result<(), Fail> {
     let mut it = args.iter();
     while let Some(arg) = it.next() {
         let mut value = || {
-            it.next()
-                .cloned()
-                .ok_or_else(|| Fail(2, format!("{arg} needs a value\n{USAGE}")))
+            it.next().cloned().ok_or_else(|| {
+                Fail(
+                    2,
+                    format!("{arg} needs a value\n{}", super::help::hint("mcp")),
+                )
+            })
         };
         match arg.as_str() {
             "--to" => to = Some(value()?),
@@ -144,15 +140,27 @@ pub(super) async fn run(args: &[String]) -> Result<(), Fail> {
             "--expires" => expires = Some(parse_expires(&value()?)?),
             "--phone-after" => {
                 let s = seconds(&value()?).filter(|s| *s <= 3600);
-                let s = s.ok_or_else(|| Fail(2, format!("--phone-after is 0s to 60m\n{USAGE}")))?;
+                let s = s.ok_or_else(|| {
+                    Fail(
+                        2,
+                        format!("--phone-after is 0s to 60m\n{}", super::help::hint("mcp")),
+                    )
+                })?;
                 phone_after = Some(Duration::from_secs(s));
             }
-            "--help" | "-h" => return fail(2, USAGE),
-            other => return fail(2, format!("unknown option {other}\n{USAGE}")),
+            other => {
+                return fail(
+                    2,
+                    format!("unknown option {other}\n{}", super::help::hint("mcp")),
+                );
+            }
         }
     }
     if to.is_some() == notes {
-        return fail(2, format!("give --to CONTACT or --notes\n{USAGE}"));
+        return fail(
+            2,
+            format!("give --to CONTACT or --notes\n{}", super::help::hint("mcp")),
+        );
     }
     let target = Target {
         to,

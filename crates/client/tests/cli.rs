@@ -1737,3 +1737,39 @@ async fn run_reports_how_a_command_ended() {
     assert_eq!(report.lines().count(), 1, "{report}");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn help_goes_to_stdout_and_errors_stay_short() {
+    let home = tmp("help");
+    let out = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_termchat"))
+            .args(args)
+            .env("TERMCHAT_HOME", &home)
+            .stdin(Stdio::null())
+            .output()
+            .unwrap()
+    };
+    for args in [
+        &["--help"][..],
+        &["help", "run"],
+        &["run", "--help"],
+        &["send", "-h"],
+    ] {
+        let o = out(args);
+        assert_eq!(o.status.code(), Some(0), "{args:?}");
+        assert!(
+            String::from_utf8_lossy(&o.stdout).contains("Usage"),
+            "{args:?}"
+        );
+    }
+    let o = out(&["sedn"]);
+    assert_eq!(o.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&o.stderr).contains("Did you mean 'send'?"));
+    let o = out(&["send", "--expire", "5m", "alice"]);
+    assert_eq!(o.status.code(), Some(2));
+    let err = String::from_utf8_lossy(&o.stderr);
+    assert!(err.contains("termchat help send") && !err.contains("Scripts and servers"));
+    // After `--` the flag belongs to the command `run` starts.
+    let o = out(&["run", "--to", "nobody", "--", "true", "--help"]);
+    assert!(!String::from_utf8_lossy(&o.stdout).contains("Usage"));
+}
