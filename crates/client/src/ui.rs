@@ -17,7 +17,7 @@ use termchat_core::{fingerprint, safety_number};
 
 use crate::app::{
     AdminChange, App, Compose, Doc, Main, NEW_EVENT_KEY, NEW_POLL_KEY, PollTarget, Popup, ROW_KEY,
-    SEARCH_ALL_LIMIT, Screen, Share, TAB_KEY, TABS, TOAST_KEY, Toast, Unlock,
+    SEARCH_ALL_LIMIT, Screen, Share, TAB_KEY, TABS, TOAST_KEY, Toast, Unlock, VimMode, VimTarget,
 };
 use crate::data::{Contact, Status, reaction_buckets};
 use crate::engine;
@@ -88,6 +88,19 @@ Need help now? You are not alone.
   Emergency: 112 (EU), 911 (US)   Suicide & Crisis Lifeline (US): 988
   Samaritans (UK, IE): 116 123
   Human trafficking hotline (US): 1-888-373-7888";
+
+const VIM_HELP: &str = "\n\nVim keys (only while enabled)
+i / a       type
+Enter       type; in the contact list, open the row
+Esc         Normal mode; again cancels an answer or edit
+h / l       contacts / history
+j / k       down / up; with a picked message, move the pick
+gg / G      first / last
+Ctrl+D/U    half a page down / up in history
+/           search
+:           command line (/mute 1d and the like)
+?           this key list (in Normal)
+P           pinned message; with a pick, pin / unpin";
 
 pub use crate::clean;
 
@@ -537,7 +550,7 @@ fn main(f: &mut Frame, t: &Palette, h: &mut Hits, m: &Main, settings: &Settings)
         false => body,
     };
     chat_pane(f, t, h, m, chat, settings.show_formatting);
-    status_bar(f, t, h, m, bar);
+    status_bar(f, t, h, m, bar, settings);
 
     if let Some(popup) = &m.popup {
         f.buffer_mut()
@@ -1648,10 +1661,22 @@ fn input_bar(
     }
 }
 
-fn status_bar(f: &mut Frame, t: &Palette, h: &mut Hits, m: &Main, area: Rect) {
+fn status_bar(f: &mut Frame, t: &Palette, h: &mut Hits, m: &Main, area: Rect, settings: &Settings) {
+    let vim = settings
+        .vim_keys
+        .then_some(match (m.vim.mode, m.vim.target) {
+            (VimMode::Normal, _) if m.picked.is_some() => "NORMAL history",
+            (VimMode::Normal, VimTarget::List) => "NORMAL list",
+            (VimMode::Normal, VimTarget::History) => "NORMAL history",
+            (VimMode::Insert, _) => "INSERT",
+        });
     if let Some(hint) = m.command_hint() {
+        let hint = match vim {
+            Some(mode) => format!(" {mode}  {hint}"),
+            None => format!(" {hint}"),
+        };
         f.render_widget(
-            Paragraph::new(fit(&format!(" {hint}"), area.width.into()))
+            Paragraph::new(fit(&hint, area.width.into()))
                 .style(Style::new().fg(t.accent).bg(t.panel_bg)),
             area,
         );
@@ -1663,13 +1688,20 @@ fn status_bar(f: &mut Frame, t: &Palette, h: &mut Hits, m: &Main, area: Rect) {
         (true, false) => (" ● online", t.green),
         (false, false) => (" ○ connecting…", t.yellow),
     };
-    let mut left = vec![
+    let mut left = Vec::new();
+    if let Some(mode) = vim {
+        left.push(Span::styled(
+            format!(" {mode}"),
+            Style::new().fg(t.accent).add_modifier(Modifier::BOLD),
+        ));
+    }
+    left.extend([
         Span::styled(link.0, Style::new().fg(link.1)),
         Span::styled(
             format!("  {}", clean(&m.engine.data.nickname)),
             Style::new().fg(t.subtext0),
         ),
-    ];
+    ]);
     if let Some(w) = m.engine.my_status() {
         left.push(Span::styled(
             format!("  {}", termchat_engine::engine::status_label(w)),
@@ -2270,15 +2302,20 @@ fn popup_pane(
         } => {
             let q = filter.to_lowercase();
             let (title, lines) = match doc {
-                Doc::Keys => (
-                    "keys",
-                    keyed(t, HELP)
-                        .into_iter()
-                        .zip(HELP.lines())
-                        .filter(|(_, l)| l.to_lowercase().contains(&q))
-                        .map(|(line, _)| line)
-                        .collect(),
-                ),
+                Doc::Keys => {
+                    let filter_lines = |text| {
+                        keyed(t, text)
+                            .into_iter()
+                            .zip(text.lines())
+                            .filter(|(_, l)| l.to_lowercase().contains(&q))
+                            .map(|(line, _)| line)
+                    };
+                    let mut lines: Vec<Line> = filter_lines(HELP).collect();
+                    if settings.vim_keys {
+                        lines.extend(filter_lines(VIM_HELP));
+                    }
+                    ("keys", lines)
+                }
                 Doc::Manual => ("manual", markdown(t, manual(), &q)),
                 Doc::News => {
                     let text = m.update_note().unwrap_or_default() + news();

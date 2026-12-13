@@ -344,6 +344,28 @@ pub enum Compose {
     Edit(u64),
 }
 
+/// Vim-style key state in the TUI; runtime only, the setting lives in `Settings`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct VimState {
+    pub mode: VimMode,
+    pub target: VimTarget,
+    pending_g: bool,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum VimMode {
+    #[default]
+    Normal,
+    Insert,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum VimTarget {
+    List,
+    #[default]
+    History,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Share {
     /// Works once.
@@ -428,6 +450,7 @@ pub struct Main {
     pub feed: engine::GroupFeed,
     pub folded_groups: std::collections::HashSet<[u8; 16]>,
     pub tree_cursor: Option<crate::ui::GroupRow>,
+    pub vim: VimState,
     pub idle: Idle,
     path: PathBuf,
     /// Everything was erased; the app returns to the first-run screen with this note.
@@ -667,10 +690,27 @@ impl App {
                 } else if let Some(by) = by.filter(|_| scrollable || m.popup.is_none()) {
                     scroll(m, by, &hits);
                 } else {
-                    if m.popup.is_none() && m.picked.is_none() && m.tree_key(k, &hits) {
-                        return;
+                    let vim_escape = self.settings.vim_keys
+                        && m.popup.is_none()
+                        && m.vim.mode == VimMode::Insert
+                        && k.code == KeyCode::Esc;
+                    let vim = if vim_escape {
+                        m.vim_normal();
+                        true
+                    } else {
+                        self.settings.vim_keys
+                            && m.popup.is_none()
+                            && m.on_vim_key(k, ctrl, &hits, self.settings.show_formatting)
+                    };
+                    if vim {
+                        m.absorb();
+                        m.remember_pick();
+                    } else {
+                        if m.popup.is_none() && m.picked.is_none() && m.tree_key(k, &hits) {
+                            return;
+                        }
+                        m.on_key(k, ctrl, &mut self.settings);
                     }
-                    m.on_key(k, ctrl, &mut self.settings);
                     m.resort();
                     if let Some(note) = m.wiped.take() {
                         self.wiped(note);
@@ -766,6 +806,7 @@ impl App {
         if self.idle_lock() {
             return;
         }
+        let vim_keys = self.settings.vim_keys;
         let plain: String = text.chars().filter(|c| !c.is_control()).collect();
         match &mut self.screen {
             Screen::Setup(f) => f.paste(&plain),
@@ -800,9 +841,14 @@ impl App {
                     ),
                     Some(Popup::Form(f)) => f.paste(&plain),
                     Some(_) => {}
-                    None => m.input.insert(&engine::clean_text(
-                        &text.replace("\r\n", "\n").replace('\r', "\n"),
-                    )),
+                    None => {
+                        if vim_keys {
+                            m.vim_insert();
+                        }
+                        m.input.insert(&engine::clean_text(
+                            &text.replace("\r\n", "\n").replace('\r', "\n"),
+                        ));
+                    }
                 }
             }
         }
@@ -905,6 +951,7 @@ impl Main {
             feed: engine::GroupFeed::default(),
             folded_groups: Default::default(),
             tree_cursor: None,
+            vim: VimState::default(),
             idle: Idle::default(),
             path: path.to_owned(),
             wiped: None,
@@ -1407,6 +1454,16 @@ impl Main {
     }
 
     fn on_key(&mut self, k: KeyEvent, ctrl: bool, settings: &mut Settings) {
+        if settings.vim_keys
+            && self.popup.is_none()
+            && self.vim.mode == VimMode::Insert
+            && k.code == KeyCode::Esc
+        {
+            self.vim_normal();
+            self.absorb();
+            self.remember_pick();
+            return;
+        }
         self.on_key_inner(k, ctrl, settings);
         self.remember_pick();
     }
@@ -1421,6 +1478,203 @@ impl Main {
         self.picked_key = self
             .picked
             .and_then(|row| Some((row, MsgKey::of(self.messages().get(row)?))));
+    }
+
+    fn vim_rows(&self, hits: &Hits) -> usize {
+        self.engine.data.people() + hits.groups.len()
+    }
+
+    fn vim_list_row(&mut self, row: usize, hits: &Hits) {
+        let rows = self.vim_rows(hits);
+        if rows > 0 {
+            self.list_row(hits, row.min(rows - 1), false);
+        }
+    }
+
+    fn vim_list_enter(&mut self, hits: &Hits) {
+        if self.vim_rows(hits) == 0 {
+            return;
+        }
+        let row = hits.focus.min(self.vim_rows(hits) - 1);
+        let target = row
+            .checked_sub(self.engine.data.people())
+            .and_then(|at| hits.groups.get(at));
+        let header = target.is_some_and(|row| row.tree && row.feed.is_none());
+        if let Some(row) = target.filter(|row| row.tree) {
+            self.tree_cursor = Some(*row);
+        }
+        self.tree_key(KeyEvent::from(KeyCode::Enter), hits);
+        if !header {
+            self.vim_insert();
+        }
+    }
+
+    fn vim_edge(&mut self, first: bool, hits: &Hits) {
+        if self.picked.is_some() {
+            let all = self.pickable();
+            let at = match first {
+                true => all.first(),
+                false => all.last(),
+            };
+            if let Some(&at) = at {
+                self.picked = Some(at);
+            }
+            return;
+        }
+        match (self.vim.target, first) {
+            (VimTarget::List, true) => self.vim_list_row(0, hits),
+            (VimTarget::List, false) => {
+                let rows = self.vim_rows(hits);
+                if rows > 0 {
+                    self.vim_list_row(rows - 1, hits);
+                }
+            }
+            (VimTarget::History, true) => self.scroll = hits.max_scroll,
+            (VimTarget::History, false) => self.scroll = 0,
+        }
+    }
+
+    fn vim_insert(&mut self) {
+        self.vim.mode = VimMode::Insert;
+        self.tree_cursor = None;
+    }
+
+    fn vim_normal(&mut self) {
+        self.vim.mode = VimMode::Normal;
+        self.vim.pending_g = false;
+        self.completion = None;
+        self.status.clear();
+    }
+
+    fn vim_colon(&mut self) {
+        if self.input.is_empty() {
+            self.input.insert("/");
+            self.vim_insert();
+        } else {
+            self.status = "input not empty".into();
+        }
+    }
+
+    /// Keys added by the optional vim mode. `false` lets the usual key path
+    /// handle Ctrl shortcuts and the actions of a picked message.
+    fn on_vim_key(&mut self, k: KeyEvent, ctrl: bool, hits: &Hits, show_formatting: bool) -> bool {
+        if self.vim.mode != VimMode::Normal {
+            return false;
+        }
+        if k.code != KeyCode::Tab {
+            self.completion = None;
+        }
+        self.status.clear();
+        let pending_g = self.vim.pending_g;
+        self.vim.pending_g = false;
+        if ctrl {
+            if self.picked.is_some() || self.vim.target == VimTarget::History {
+                let half = (hits.history.height.max(2) / 2) as isize;
+                match k.code {
+                    KeyCode::Char('d') => {
+                        scroll(self, -half, hits);
+                        return true;
+                    }
+                    KeyCode::Char('u') => {
+                        scroll(self, half, hits);
+                        return true;
+                    }
+                    _ => {}
+                }
+            }
+            return false;
+        }
+        let simple = k.modifiers.is_empty() || k.modifiers == KeyModifiers::SHIFT;
+        if !simple {
+            return false;
+        }
+        if k.code == KeyCode::Char('g') {
+            if pending_g {
+                self.vim_edge(true, hits);
+            } else {
+                self.vim.pending_g = true;
+            }
+            return true;
+        }
+        if k.code == KeyCode::Char('G') {
+            self.vim_edge(false, hits);
+            return true;
+        }
+        match k.code {
+            KeyCode::Char('i' | 'a') => {
+                self.vim_insert();
+                return true;
+            }
+            KeyCode::Char('/') => {
+                self.open_search("");
+                return true;
+            }
+            KeyCode::Char(':') => {
+                self.vim_colon();
+                return true;
+            }
+            KeyCode::Char('?') => {
+                self.popup = Some(pager(Doc::Keys));
+                return true;
+            }
+            _ => {}
+        }
+
+        if self.picked.is_some() {
+            match k.code {
+                KeyCode::Char(c @ ('j' | 'k')) => {
+                    let code = if c == 'j' { KeyCode::Down } else { KeyCode::Up };
+                    if let Some(at) = self.picked {
+                        self.on_pick_key(at, KeyEvent::from(code), show_formatting);
+                    }
+                    true
+                }
+                KeyCode::Enter => {
+                    self.vim_insert();
+                    true
+                }
+                _ => false,
+            }
+        } else {
+            match k.code {
+                KeyCode::Enter => {
+                    match self.vim.target {
+                        VimTarget::List => self.vim_list_enter(hits),
+                        VimTarget::History => self.vim_insert(),
+                    }
+                    true
+                }
+                KeyCode::Char('h') => {
+                    self.vim.target = VimTarget::List;
+                    true
+                }
+                KeyCode::Char('l') => {
+                    self.vim.target = VimTarget::History;
+                    true
+                }
+                KeyCode::Char(c @ ('j' | 'k')) => {
+                    let d = if c == 'j' { 1 } else { -1 };
+                    match self.vim.target {
+                        VimTarget::List => {
+                            let code = if c == 'j' { KeyCode::Down } else { KeyCode::Up };
+                            if hits.groups.is_empty() {
+                                let row = hits.focus.saturating_add_signed(d);
+                                self.vim_list_row(row, hits);
+                            } else {
+                                self.tree_key(KeyEvent::from(code), hits);
+                            }
+                        }
+                        VimTarget::History => scroll(self, -d, hits),
+                    }
+                    true
+                }
+                KeyCode::Char('P') => {
+                    self.jump_to_pin();
+                    true
+                }
+                _ => false,
+            }
+        }
     }
 
     fn on_key_inner(&mut self, k: KeyEvent, ctrl: bool, settings: &mut Settings) {
@@ -1441,13 +1695,26 @@ impl Main {
             self.popup = Some(Popup::NewEvent(EventForm::default()));
             return;
         }
-        if let Some(at) = self.picked {
+        let pick_keys = !settings.vim_keys || self.vim.mode == VimMode::Normal;
+        if let Some(at) = self.picked.filter(|_| pick_keys) {
             self.on_pick_key(at, k, settings.show_formatting);
             return self.absorb();
         }
         let key = self.current().map(|c| c.key);
         let i = self.selected;
         let shift = k.modifiers.contains(KeyModifiers::SHIFT);
+        let typing = !settings.vim_keys || self.vim.mode == VimMode::Insert;
+        let vim_edit = settings.vim_keys
+            && self.vim.mode == VimMode::Normal
+            && (matches!(
+                k.code,
+                KeyCode::Backspace
+                    | KeyCode::Delete
+                    | KeyCode::Home
+                    | KeyCode::End
+                    | KeyCode::Left
+                    | KeyCode::Right
+            ) || (ctrl && k.code == KeyCode::Char('w')));
         match (ctrl, k.code) {
             (true, KeyCode::Char('n')) | (false, KeyCode::Up)
                 if (key.is_some() || self.group_index().is_some()) && (ctrl || shift) =>
@@ -1495,15 +1762,19 @@ impl Main {
             }
             (false, KeyCode::F(1)) => self.popup = Some(pager(Doc::Keys)),
             (false, KeyCode::F(n @ 2..=10))
-                if k.modifiers.is_empty() && (key.is_some() || self.group_index().is_some()) =>
+                if typing
+                    && k.modifiers.is_empty()
+                    && (key.is_some() || self.group_index().is_some()) =>
             {
                 self.input.format(n);
             }
-            (false, KeyCode::Char('?')) if self.input.is_empty() => {
+            (false, KeyCode::Char('?')) if self.input.is_empty() && !settings.vim_keys => {
                 self.popup = Some(pager(Doc::Keys))
             }
             // ADR-064: to the pinned message, its thread if it has one.
-            (false, KeyCode::Char('P')) if key.is_some() || self.group_index().is_some() => {
+            (false, KeyCode::Char('P'))
+                if !settings.vim_keys && (key.is_some() || self.group_index().is_some()) =>
+            {
                 self.jump_to_pin();
             }
             (false, KeyCode::Up) => self.select(self.step(-1)),
@@ -1606,8 +1877,8 @@ impl Main {
                 Some(_) => self.popup = Some(Popup::Form(Form::new(Kind::SaveFile))),
                 None => self.status = "no unsaved file in this chat".into(),
             },
-            (false, KeyCode::Tab) => self.complete(),
-            _ if self.input.on_key(k) => self.send(),
+            (false, KeyCode::Tab) if typing => self.complete(),
+            _ if (typing || vim_edit) && self.input.on_key(k) => self.send(),
             _ => {}
         }
         self.absorb();
@@ -2355,6 +2626,7 @@ impl Main {
             2 => vec![
                 row("mouse (off: the terminal selects text)", s.mouse),
                 row("show formatting", s.show_formatting),
+                row("Vim keys", s.vim_keys),
             ],
             3 => vec![
                 row(
@@ -2504,6 +2776,7 @@ impl Main {
             (1, _) => s.status = !s.status,
             (2, 0) => s.mouse = !s.mouse,
             (2, 1) => s.show_formatting = !s.show_formatting,
+            (2, 2) => s.vim_keys = !s.vim_keys,
             _ => {}
         }
         (self.engine.receipts, self.engine.read_receipts) = (s.receipts, s.read_receipts);
@@ -5060,5 +5333,376 @@ mod tests {
             &mut settings,
         );
         assert_ne!(&*main.input, "different", "editing another message");
+    }
+
+    fn vim_key(code: KeyCode) -> KeyEvent {
+        KeyEvent::new(code, KeyModifiers::NONE)
+    }
+
+    fn vim_hits() -> Hits {
+        Hits {
+            history: ratatui::layout::Rect::new(0, 0, 80, 11),
+            max_scroll: 40,
+            ..Hits::default()
+        }
+    }
+
+    fn vim_main(name: &str) -> (std::path::PathBuf, Box<Main>) {
+        let dir = std::env::temp_dir().join(format!("termchat-vim-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap_or_default();
+        let state = dir.join("state");
+        let setup = termchat_engine::Setup {
+            relay_url: "ws://127.0.0.1:9/",
+            onion_url: None,
+            tor: false,
+            nickname: "alice",
+            password: "correct horse battery staple violin",
+        };
+        let engine = Engine::setup(&state, &setup).unwrap();
+        let mut main = Main::new(engine, &state);
+        main.popup = None;
+        (dir, main)
+    }
+
+    /// With the setting off, the new keys still type exactly as before.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn vim_keys_off_type_as_before() {
+        let (dir, mut main) = vim_main("off");
+        let mut settings = Settings::default();
+        for c in "jkgGhl:/".chars() {
+            main.on_key(vim_key(KeyCode::Char(c)), false, &mut settings);
+        }
+        assert_eq!(&*main.input, "jkgGhl:/");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Insert mode keeps plain typing; Esc leaves it. The interface row
+    /// switches the setting on.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn vim_insert_types_and_esc_returns_to_normal() {
+        let (dir, mut main) = vim_main("insert");
+        let mut settings = Settings::default();
+        assert!(
+            main.settings_rows(&settings, 2)
+                .iter()
+                .any(|(name, _)| name == "Vim keys")
+        );
+        main.settings_act(2, 2, &mut settings).unwrap();
+        assert!(settings.vim_keys);
+        assert_eq!(main.vim.mode, VimMode::Normal);
+
+        assert!(main.on_vim_key(
+            vim_key(KeyCode::Char('i')),
+            false,
+            &Hits::default(),
+            settings.show_formatting,
+        ));
+        assert_eq!(main.vim.mode, VimMode::Insert);
+        let text = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789:?/";
+        for c in text.chars() {
+            main.on_key(vim_key(KeyCode::Char(c)), false, &mut settings);
+        }
+        assert_eq!(&*main.input, text);
+        main.on_key(vim_key(KeyCode::Esc), false, &mut settings);
+        assert_eq!(main.vim.mode, VimMode::Normal);
+        assert!(main.on_vim_key(
+            vim_key(KeyCode::Char('a')),
+            false,
+            &Hits::default(),
+            settings.show_formatting,
+        ));
+        assert_eq!(main.vim.mode, VimMode::Insert);
+        main.on_key(vim_key(KeyCode::Esc), false, &mut settings);
+        assert_eq!(main.vim.mode, VimMode::Normal);
+
+        // Normal keeps editing keys on the existing draft, but not letters.
+        main.input = Input::from("hello world");
+        main.on_key(vim_key(KeyCode::Home), false, &mut settings);
+        assert_eq!(main.input.cursor_chars(), 0);
+        main.on_key(vim_key(KeyCode::Delete), false, &mut settings);
+        assert_eq!(&*main.input, "ello world");
+        main.on_key(vim_key(KeyCode::End), false, &mut settings);
+        main.on_key(vim_key(KeyCode::Backspace), false, &mut settings);
+        assert_eq!(&*main.input, "ello worl");
+        main.on_key(
+            KeyEvent::new(KeyCode::Char('w'), KeyModifiers::CONTROL),
+            true,
+            &mut settings,
+        );
+        assert_eq!(&*main.input, "ello ");
+        main.on_key(
+            KeyEvent::new(KeyCode::Char('u'), KeyModifiers::CONTROL),
+            true,
+            &mut settings,
+        );
+        assert_eq!(&*main.input, "ello ", "Ctrl+U is scrolling in Normal");
+        main.on_key(vim_key(KeyCode::Char('x')), false, &mut settings);
+        assert_eq!(&*main.input, "ello ");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The list/history targets, half-page keys, gg/G and picked-message
+    /// movement follow the vim table.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn vim_navigation_covers_list_history_and_pick() {
+        let (dir, mut main) = vim_main("navigation");
+        let first = main.engine.create_group("team").unwrap();
+        let second = main.engine.create_group("ops").unwrap();
+        let people = main.engine.data.people();
+        let mut hits = vim_hits();
+        hits.groups = main
+            .engine
+            .data
+            .groups
+            .iter()
+            .map(|g| crate::ui::GroupRow {
+                id: g.id,
+                tree: false,
+                feed: None,
+            })
+            .collect();
+        main.select(people + first);
+        hits.focus = people + first;
+        let ctrl_d = KeyEvent::new(KeyCode::Char('d'), KeyModifiers::CONTROL);
+        let ctrl_u = KeyEvent::new(KeyCode::Char('u'), KeyModifiers::CONTROL);
+
+        assert!(main.on_vim_key(vim_key(KeyCode::Char('h')), false, &hits, true));
+        assert_eq!(main.vim.target, VimTarget::List);
+        assert!(main.on_vim_key(vim_key(KeyCode::Char('j')), false, &hits, true));
+        assert_eq!(main.selected, people + second);
+        hits.focus = people + second;
+        assert!(main.on_vim_key(vim_key(KeyCode::Char('k')), false, &hits, true));
+        assert_eq!(main.selected, people + first);
+        hits.focus = people + first;
+        assert!(main.on_vim_key(vim_key(KeyCode::Enter), false, &hits, true));
+        assert_eq!(main.vim.mode, VimMode::Insert, "Enter opens a chat row");
+        main.vim.mode = VimMode::Normal;
+        assert!(!main.on_vim_key(ctrl_d, true, &hits, true));
+        assert!(!main.on_vim_key(ctrl_u, true, &hits, true));
+        assert!(main.on_vim_key(vim_key(KeyCode::Char('G')), false, &hits, true));
+        assert_eq!(main.selected, people + second);
+        hits.focus = people + second;
+        assert!(main.on_vim_key(vim_key(KeyCode::Char('g')), false, &hits, true));
+        assert_eq!(main.selected, people + second, "one g is harmless");
+        assert!(main.on_vim_key(vim_key(KeyCode::Char('g')), false, &hits, true));
+        assert_eq!(main.selected, main.from_row(0));
+
+        assert!(main.on_vim_key(vim_key(KeyCode::Char('l')), false, &hits, true));
+        assert_eq!(main.vim.target, VimTarget::History);
+        assert!(main.on_vim_key(vim_key(KeyCode::Char('k')), false, &hits, true));
+        assert_eq!(main.scroll, 1);
+        assert!(main.on_vim_key(vim_key(KeyCode::Char('j')), false, &hits, true));
+        assert_eq!(main.scroll, 0);
+        main.scroll = 10;
+        assert!(main.on_vim_key(ctrl_d, true, &hits, true));
+        assert_eq!(main.scroll, 5);
+        assert!(main.on_vim_key(ctrl_u, true, &hits, true));
+        assert_eq!(main.scroll, 10);
+        main.scroll = 3;
+        assert!(main.on_vim_key(vim_key(KeyCode::Char('g')), false, &hits, true));
+        assert_eq!(main.scroll, 3, "one g is harmless");
+        assert!(main.on_vim_key(vim_key(KeyCode::Char('g')), false, &hits, true));
+        assert_eq!(main.scroll, hits.max_scroll);
+        assert!(main.on_vim_key(vim_key(KeyCode::Char('G')), false, &hits, true));
+        assert_eq!(main.scroll, 0);
+        assert!(main.on_vim_key(vim_key(KeyCode::Enter), false, &hits, true));
+        assert_eq!(main.vim.mode, VimMode::Insert, "Enter in history types");
+        main.vim.mode = VimMode::Normal;
+
+        let notes = main.engine.notes().unwrap();
+        main.select(notes);
+        assert!(main.on_vim_key(vim_key(KeyCode::Char('/')), false, &hits, true));
+        assert!(matches!(main.popup.take(), Some(Popup::Search(_))));
+        main.select(people + first);
+        assert!(main.on_vim_key(vim_key(KeyCode::Char('/')), false, &hits, true));
+        assert!(matches!(main.popup.take(), Some(Popup::SearchAll(_))));
+        assert!(main.on_vim_key(vim_key(KeyCode::Char('?')), false, &hits, true));
+        assert!(matches!(
+            main.popup.take(),
+            Some(Popup::Pager { doc: Doc::Keys, .. })
+        ));
+        assert!(main.on_vim_key(vim_key(KeyCode::Char('P')), false, &hits, true));
+        assert_eq!(main.status, "nothing is pinned");
+        main.status.clear();
+
+        let first_id = main.engine.data.groups[first].id;
+        main.folded_groups.insert(first_id);
+        let tree_focus = Hits {
+            groups: vec![crate::ui::GroupRow {
+                id: first_id,
+                tree: true,
+                feed: None,
+            }],
+            focus: people,
+            ..vim_hits()
+        };
+        main.vim.target = VimTarget::List;
+        assert!(main.on_vim_key(vim_key(KeyCode::Enter), false, &tree_focus, true));
+        assert!(!main.folded_groups.contains(&first_id));
+        assert_eq!(main.vim.mode, VimMode::Normal, "a group header stays put");
+
+        main.select(people + first);
+        main.engine.send_group(first, "one").unwrap();
+        main.engine.send_group(first, "two").unwrap();
+        let all = main.pickable();
+        assert!(all.len() >= 2);
+        let last = *all.last().unwrap();
+        let before_last = all[all.len() - 2];
+        let mut enabled = Settings {
+            vim_keys: true,
+            ..Settings::default()
+        };
+        let ctrl_n = KeyEvent::new(KeyCode::Char('n'), KeyModifiers::CONTROL);
+        assert!(!main.on_vim_key(ctrl_n, true, &hits, true));
+        main.on_key(ctrl_n, true, &mut enabled);
+        assert_eq!(main.picked, Some(last), "Ctrl+N still picks in vim mode");
+        main.scroll = 10;
+        assert!(main.on_vim_key(ctrl_d, true, &hits, true));
+        assert_eq!(main.scroll, 5, "a pick is already in the history");
+        assert!(main.on_vim_key(ctrl_u, true, &hits, true));
+        assert_eq!(main.scroll, 10);
+        assert!(main.on_vim_key(vim_key(KeyCode::Char('k')), false, &hits, true));
+        assert_eq!(main.picked, Some(before_last));
+        assert!(main.on_vim_key(vim_key(KeyCode::Char('j')), false, &hits, true));
+        assert_eq!(main.picked, Some(last));
+        assert!(main.on_vim_key(vim_key(KeyCode::Char('g')), false, &hits, true));
+        assert!(main.on_vim_key(vim_key(KeyCode::Char('g')), false, &hits, true));
+        assert_eq!(main.picked, Some(all[0]));
+        assert!(main.on_vim_key(vim_key(KeyCode::Char('G')), false, &hits, true));
+        assert_eq!(main.picked, Some(last));
+        for code in [
+            KeyCode::Char('r'),
+            KeyCode::Char('e'),
+            KeyCode::Char('d'),
+            KeyCode::Char('f'),
+            KeyCode::Char('c'),
+            KeyCode::Char('l'),
+            KeyCode::Char('b'),
+            KeyCode::Char('m'),
+            KeyCode::Char('x'),
+            KeyCode::Char(' '),
+            KeyCode::Char('P'),
+            KeyCode::Char('p'),
+            KeyCode::Char('u'),
+            KeyCode::Char('s'),
+            KeyCode::Char('v'),
+            KeyCode::Char('1'),
+        ] {
+            assert!(
+                !main.on_vim_key(vim_key(code), false, &hits, true),
+                "{code:?} stays with the picked message"
+            );
+        }
+        main.on_key(vim_key(KeyCode::Char(' ')), false, &mut enabled);
+        assert_eq!(main.marked.len(), 1);
+        assert!(main.on_vim_key(vim_key(KeyCode::Enter), false, &hits, true));
+        assert_eq!(main.vim.mode, VimMode::Insert);
+        assert_eq!(
+            main.picked,
+            Some(last),
+            "entering input loses no transient pick"
+        );
+        assert_eq!(main.marked.len(), 1);
+        main.on_key(vim_key(KeyCode::Char('x')), false, &mut enabled);
+        assert_eq!(
+            &*main.input, "x",
+            "a pick does not swallow letters in Insert"
+        );
+        assert!(main.popup.is_none());
+        assert!(matches!(main.compose, Compose::New));
+        main.on_key(vim_key(KeyCode::Esc), false, &mut enabled);
+        assert_eq!(main.vim.mode, VimMode::Normal);
+        main.on_key(vim_key(KeyCode::Char('x')), false, &mut enabled);
+        assert!(
+            matches!(main.popup, Some(Popup::DeleteHere)),
+            "the same letter is the picked-message action again in Normal"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The real key path handles vim keys before the channel tree: Esc in
+    /// Insert is mode change first, not tree cancellation.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn vim_app_keys_run_before_the_channel_tree() {
+        let (dir, main) = vim_main("app");
+        let state = dir.join("state");
+        let row = crate::ui::GroupRow {
+            id: [7; 16],
+            tree: true,
+            feed: None,
+        };
+        let hits = Hits {
+            groups: vec![row],
+            ..Hits::default()
+        };
+        let mut app = App::new(state);
+        app.settings.vim_keys = true;
+        app.screen = Screen::Main(main);
+        *app.hits.borrow_mut() = hits;
+        let Screen::Main(m) = &mut app.screen else {
+            panic!("not main")
+        };
+        m.tree_cursor = Some(row);
+
+        app.on_key(vim_key(KeyCode::Char('i')));
+        let Screen::Main(m) = &mut app.screen else {
+            panic!("not main")
+        };
+        assert_eq!(m.vim.mode, VimMode::Insert);
+        assert_eq!(m.tree_cursor, None);
+        m.tree_cursor = Some(row);
+        app.on_key(vim_key(KeyCode::Esc));
+        let Screen::Main(m) = &mut app.screen else {
+            panic!("not main")
+        };
+        assert_eq!(m.vim.mode, VimMode::Normal);
+        assert_eq!(m.tree_cursor, Some(row), "Esc did not reach the tree");
+
+        app.on_key(vim_key(KeyCode::Char('x')));
+        let Screen::Main(m) = &mut app.screen else {
+            panic!("not main")
+        };
+        assert!(m.input.is_empty(), "x does not type in Normal");
+        app.on_key(vim_key(KeyCode::Char('i')));
+        app.on_key(vim_key(KeyCode::Char('x')));
+        let Screen::Main(m) = &app.screen else {
+            panic!("not main")
+        };
+        assert_eq!(&*m.input, "x");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// `:` opens the existing command line; a non-empty draft is untouched.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn vim_colon_runs_the_same_commands() {
+        let (dir, mut main) = vim_main("colon");
+        let mut settings = Settings {
+            vim_keys: true,
+            ..Settings::default()
+        };
+        let g = main.engine.create_group("team").unwrap();
+        main.select(main.engine.data.people() + g);
+        let hits = Hits::default();
+
+        main.input = Input::from("draft");
+        assert!(main.on_vim_key(vim_key(KeyCode::Char(':')), false, &hits, true));
+        assert_eq!(&*main.input, "draft");
+        assert_eq!(main.vim.mode, VimMode::Normal);
+        assert_eq!(main.status, "input not empty");
+        assert!(main.on_vim_key(vim_key(KeyCode::Char('h')), false, &hits, true));
+        assert!(main.status.is_empty(), "the next key clears the status");
+
+        main.input = Input::default();
+        assert!(main.on_vim_key(vim_key(KeyCode::Char(':')), false, &hits, true));
+        assert_eq!(&*main.input, "/");
+        assert_eq!(main.vim.mode, VimMode::Insert);
+        for c in "mute 1d".chars() {
+            main.on_key(vim_key(KeyCode::Char(c)), false, &mut settings);
+        }
+        main.on_key(vim_key(KeyCode::Enter), false, &mut settings);
+        assert!(main.input.is_empty(), "{}", main.status);
+        assert!(engine::muted(main.engine.data.groups[g].muted_until));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -98,6 +98,19 @@ impl Main {
         true
     }
 
+    pub(super) fn open_search(&mut self, arg: &str) {
+        self.popup = Some(if self.current().is_some() {
+            Popup::Search(Input::from(arg))
+        } else {
+            let mut state = SearchAllState {
+                input: Input::from(arg),
+                ..Default::default()
+            };
+            refresh_search_all(&self.engine, &mut state);
+            Popup::SearchAll(state)
+        });
+    }
+
     fn execute(&mut self, action: Action, arg: &str) -> Result<String, String> {
         let group = self.group_index();
         if group.is_none()
@@ -112,16 +125,7 @@ impl Main {
                 Ok("input commands".into())
             }
             Action::Search => {
-                self.popup = Some(if self.current().is_some() {
-                    Popup::Search(Input::from(arg))
-                } else {
-                    let mut state = SearchAllState {
-                        input: Input::from(arg),
-                        ..Default::default()
-                    };
-                    refresh_search_all(&self.engine, &mut state);
-                    Popup::SearchAll(state)
-                });
+                self.open_search(arg);
                 Ok("search".into())
             }
             Action::File => match self.submit_send_file(arg)? {
