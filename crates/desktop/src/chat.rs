@@ -1303,7 +1303,17 @@ impl Chat {
                         let channels =
                             self.engine.channels_offered(g) || self.engine.can_edit_channels(g);
                         egui::Popup::menu(&more).show(|ui| {
-                            match group_menu(ui, p, group, admin, &profile, pack_item, channels) {
+                            match group_menu(
+                                ui,
+                                p,
+                                group,
+                                self.feed
+                                    .channel()
+                                    .is_some_and(|id| self.engine.group_replies_only(g, id)),
+                                &profile,
+                                pack_item,
+                                channels,
+                            ) {
                                 Some(Menu::Open(d)) => next = Some(d),
                                 Some(Menu::Search) => search = true,
                                 Some(Menu::SearchAll) => search_all = true,
@@ -2412,6 +2422,15 @@ impl Chat {
             ui.label(RichText::new("A moderator can lift it.").color(p.dim));
             return;
         }
+        if let Open::Group(g) = at
+            && self
+                .feed
+                .channel()
+                .is_some_and(|id| self.engine.group_replies_only(g, id))
+        {
+            ui.label("Only admins can post. Reply in a thread.");
+            return;
+        }
         let ai = matches!(at, Open::Chat(i) if self.engine.data.contacts[i].ai);
         let timer = match at {
             Open::Chat(i) => self.engine.data.contacts[i].expires_in,
@@ -2889,7 +2908,7 @@ fn group_menu(
     ui: &mut egui::Ui,
     p: &Pal,
     group: &Group,
-    admin: bool,
+    restricted: bool,
     profile: &(Option<String>, Option<u8>),
     pack_item: bool,
     channels: bool,
@@ -2902,7 +2921,7 @@ fn group_menu(
         }
     };
     menu_heading(ui, p, "CHAT", true);
-    if !group.left {
+    if !group.left && !restricted {
         let poll = Dialog::NewPoll {
             group: group.id,
             question: String::new(),
@@ -2960,7 +2979,7 @@ fn group_menu(
         RichText::new("Moderation log"),
         Menu::Open(Dialog::ModLog),
     );
-    if admin {
+    if group.is_admin() {
         pick(
             ui,
             RichText::new("Invite"),
@@ -3382,6 +3401,7 @@ fn messages(ui: &mut egui::Ui, p: &Pal, v: View) -> Option<Act> {
                         && m.file.is_none()
                         && m.poll.is_none()
                         && m.event.is_none()
+                        && v.polls.is_none_or(|(e, g)| e.group_edit_allowed(g, n))
                         && ui.button("Edit").clicked()
                     {
                         act = Some(Act::Edit(n));

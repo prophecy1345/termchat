@@ -35,6 +35,9 @@ fun ThreadScreen(m: Model, thread: Screen.Thread) {
         LaunchedEffect(Unit) { back() }
         return
     }
+    val repliesOnly = runCatching {
+        a.groupChannels(thread.index).any { it.id == msgs.first().channel && it.repliesOnly }
+    }.getOrDefault(false)
     val context = LocalContext.current
     val fail: (Throwable) -> Unit = { m.note = it.message ?: "$it" }
     val place = Place.Group(thread.index)
@@ -158,7 +161,7 @@ fun ThreadScreen(m: Model, thread: Screen.Thread) {
                             m.changed()
                         }
                     }
-                }, group = true, canPin = runCatching { a.canPinGroup(thread.index) }.getOrDefault(false), pinned = runCatching { a.groupPinned(thread.index) }.getOrNull()?.key?.let { sameMessageKey(it, key) } == true, marked = jumpMark?.let { sameMessageKey(key, it) } == true, formatted = m.showFormatting, parse = { runCatching { a.parseMarkdownInGroup(thread.index, it) }.getOrNull() }, inThread = true) { }
+                }, group = true, canPin = runCatching { a.canPinGroup(thread.index) }.getOrDefault(false), pinned = runCatching { a.groupPinned(thread.index) }.getOrNull()?.key?.let { sameMessageKey(it, key) } == true, marked = jumpMark?.let { sameMessageKey(key, it) } == true, formatted = m.showFormatting, parse = { runCatching { a.parseMarkdownInGroup(thread.index, it) }.getOrNull() }, inThread = true, canEdit = !repliesOnly || msg.inThread) { }
             }
         }
         if (m.note.isNotEmpty()) Text(m.note, style = Tc.small.copy(color = Tc.warn), modifier = Modifier.padding(horizontal = 12.dp))

@@ -173,17 +173,21 @@ pub struct ChannelView {
     /// The channel itself is open for writing. False for former channels;
     /// group access and a write timeout are still checked when sending.
     pub write_open: bool,
+    pub admins_only: bool,
+    pub replies_only: bool,
     /// It was removed; rows remain under this id in the former view.
     pub former: bool,
 }
 
-fn channel_view(channel: engine::ChannelInfo) -> ChannelView {
+fn channel_view(channel: engine::ChannelInfo, replies_only: bool) -> ChannelView {
     ChannelView {
         id: hex(&channel.id),
         name: channel.name,
         unread: u32::try_from(channel.unread).unwrap_or(u32::MAX),
         muted_until: channel.mute_until,
         write_open: channel.write_open,
+        admins_only: channel.admins_only,
+        replies_only,
         former: channel.former,
     }
 }
@@ -2296,19 +2300,15 @@ impl Account {
     /// ADR-074: active channels first, then former channels with rows left.
     pub fn group_channels(&self, group: u32) -> Result<Vec<ChannelView>> {
         self.with_group(group, |e, g| {
-            let mut out: Vec<ChannelView> = e
-                .group_channel_infos(g)
+            e.group_channel_infos(g)
                 .unwrap_or_default()
                 .into_iter()
-                .map(channel_view)
-                .collect();
-            out.extend(
-                e.former_channel_infos(g)
-                    .unwrap_or_default()
-                    .into_iter()
-                    .map(channel_view),
-            );
-            out
+                .chain(e.former_channel_infos(g).unwrap_or_default())
+                .map(|c| {
+                    let restricted = e.group_replies_only(g, c.id);
+                    channel_view(c, restricted)
+                })
+                .collect()
         })
     }
 
@@ -2320,15 +2320,28 @@ impl Account {
     }
 
     /// ADR-074: creates a custom channel; its id in the hex form views use.
-    pub fn create_group_channel(&self, group: u32, name: String) -> Result<String> {
+    pub fn create_group_channel(
+        &self,
+        group: u32,
+        name: String,
+        admins_only: bool,
+    ) -> Result<String> {
         Ok(self.with_group(group, |e, g| {
-            e.create_group_channel(g, &name).map(|id| hex(&id))
+            e.create_channel(g, &name, admins_only).map(|id| hex(&id))
         })??)
     }
 
-    pub fn rename_group_channel(&self, group: u32, channel: String, name: String) -> Result<()> {
+    pub fn rename_group_channel(
+        &self,
+        group: u32,
+        channel: String,
+        name: String,
+        admins_only: bool,
+    ) -> Result<()> {
         let channel = channel_key(&channel)?;
-        Ok(self.with_group(group, |e, g| e.rename_group_channel(g, channel, &name))??)
+        Ok(self.with_group(group, |e, g| {
+            e.update_channel(g, channel, &name, Some(admins_only))
+        })??)
     }
 
     pub fn remove_group_channel(&self, group: u32, channel: String) -> Result<()> {

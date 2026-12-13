@@ -41,6 +41,7 @@ fun Group(m: Model, index: UInt, target: JumpTarget? = null) {
     // ADR-074: the open channel; GENERAL_CHANNEL until another is chosen.
     val channel = m.groupChannel[g.id] ?: GENERAL_CHANNEL
     val channels = runCatching { a.groupChannels(index) }.getOrDefault(emptyList())
+    val repliesOnly = channels.any { it.id == channel && it.repliesOnly }
     val formerIds = channels.filter { it.former }.map { it.id }.toSet()
     val feedOf: (String) -> String = { id -> if (id in formerIds) FORMER_CHANNELS else id }
     // Only the open channel crosses from Rust (audit 2026-12-12, finding 15).
@@ -188,7 +189,7 @@ fun Group(m: Model, index: UInt, target: JumpTarget? = null) {
             items(feed) { (_, msg) ->
                 val key = messageKeyOf(msg)
                 val jumping = jumpMark?.let { sameMessageKey(key, it) } == true
-                Bubble(msg, true, canPin = canPinGroup, pinned = groupPin?.key?.let { sameMessageKey(it, key) } == true, openMenu = pinMenu && groupPin?.key?.let { sameMessageKey(it, key) } == true, menuShown = { pinMenu = false }, act = { what ->
+                Bubble(msg, true, canEdit = !repliesOnly, canPin = canPinGroup, pinned = groupPin?.key?.let { sameMessageKey(it, key) } == true, openMenu = pinMenu && groupPin?.key?.let { sameMessageKey(it, key) } == true, menuShown = { pinMenu = false }, act = { what ->
                     when (what) {
                         // W2: an answer in a group goes into the message's thread; a document keeps a plain answer.
                         "answer" -> {
@@ -300,7 +301,7 @@ fun Group(m: Model, index: UInt, target: JumpTarget? = null) {
                 scope.launch { listState.animateScrollToItem(pos) }
             }
         }
-        compose?.let { (_, edit, label) ->
+        if (!repliesOnly) compose?.let { (_, edit, label) ->
             Row(Modifier.fillMaxWidth().padding(start = 12.dp, end = 4.dp, top = 6.dp), verticalAlignment = Alignment.CenterVertically) {
                 IconText(
                     if (edit) "edit" else "reply",
@@ -314,7 +315,7 @@ fun Group(m: Model, index: UInt, target: JumpTarget? = null) {
             PickBar(p.size, { dialog = "delete-here" }) { picked = null }
         }
         var emoji by remember { mutableStateOf(false) }
-        if (picked == null && !g.left && g.ownMutedUntil == null) FormatBar(
+        if (!repliesOnly && picked == null && !g.left && g.ownMutedUntil == null) FormatBar(
             runCatching { a.emojiSprite(":smile:")?.rows }.getOrNull(),
             if (emoji) {
                 {
@@ -339,7 +340,10 @@ fun Group(m: Model, index: UInt, target: JumpTarget? = null) {
         if (picked == null && channel == FORMER_CHANNELS) {
             Text("Former channels are read-only. Tap the channel name to pick another.", style = Tc.small, modifier = Modifier.padding(12.dp))
         }
-        if (picked == null && g.ownMutedUntil == null && channel != FORMER_CHANNELS) Row(Modifier.fillMaxWidth().padding(12.dp), verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        if (picked == null && g.ownMutedUntil == null && repliesOnly) {
+            Text("Only admins can post. Reply in a thread.", style = Tc.small, modifier = Modifier.padding(12.dp))
+        }
+        if (!repliesOnly && picked == null && g.ownMutedUntil == null && channel != FORMER_CHANNELS) Row(Modifier.fillMaxWidth().padding(12.dp), verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             if (g.expiresIn != null) IconText("timer", span(g.expiresIn), Tc.small, Tc.lime)
             Box(
                 Modifier.size(48.dp).border(1.dp, Tc.line, corner)
@@ -537,8 +541,10 @@ private fun GroupHeader(m: Model, g: GroupView, channels: List<app.termchat.engi
                 if (offered || canEdit) item("Channels") { ask("channels") }
                 item("Moderation log") { ask("modlog") }
                 // Former channels are read-only (audit 2026-12-12, finding 7).
-                if (!g.left && channel != FORMER_CHANNELS) item("New poll") { ask("new-poll") }
-                if (!g.left && channel != FORMER_CHANNELS) item("New event") { ask("new-event") }
+                if (!g.left && channel != FORMER_CHANNELS && channels.none { it.id == channel && it.repliesOnly }) {
+                    item("New poll") { ask("new-poll") }
+                    item("New event") { ask("new-event") }
+                }
                 if (!g.left) item("Your group profile") { ask("profile") }
                 // ADR-069, rule 18: only the main admin with a pack to attach, or a group that has one.
                 if (runCatching { a.groupPackMenu(g.index) || a.groupPack(g.index) != null }.getOrDefault(false)) item("Group emoji pack") { ask("pack") }
@@ -872,6 +878,7 @@ private fun Channels(m: Model, g: GroupView, current: String, open: (String) -> 
     val former = channels.filter { it.former }
     val admin = runCatching { a.canEditGroupChannels(g.index) }.getOrDefault(false)
     var name by remember { mutableStateOf("") }
+    var adminsOnly by remember { mutableStateOf(false) }
     var renaming by remember { mutableStateOf<String?>(null) }
     var deleting by remember { mutableStateOf<String?>(null) }
     val run: (() -> Unit) -> Unit = { go ->
@@ -907,7 +914,7 @@ private fun Channels(m: Model, g: GroupView, current: String, open: (String) -> 
                     Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         Flat("Mute: $mute") { run { a.nextGroupChannelMute(g.index, c.id) } }
                         if (admin && n > 0) {
-                            Flat("Rename") { renaming = c.id; name = c.name }
+                            Flat("Rename") { renaming = c.id; name = c.name; adminsOnly = c.adminsOnly }
                             if (n > 1) Flat("Up") { run { a.moveGroupChannel(g.index, c.id, (n - 2).toUInt()) } }
                             if (n < active.size - 1) Flat("Down") { run { a.moveGroupChannel(g.index, c.id, n.toUInt()) } }
                             Flat("Delete", color = Tc.warn) { deleting = c.id }
@@ -924,11 +931,16 @@ private fun Channels(m: Model, g: GroupView, current: String, open: (String) -> 
                 }
                 if (admin) {
                     Field(name, { name = it }, if (renaming != null) "New name" else "New channel, e.g. dev")
-                    Flat(if (renaming != null) "Rename" else "Create channel", enabled = name.isNotBlank()) {
+                    Row(Modifier.fillMaxWidth().clickable { adminsOnly = !adminsOnly }, verticalAlignment = Alignment.CenterVertically) {
+                        androidx.compose.material3.Checkbox(checked = adminsOnly, onCheckedChange = { adminsOnly = it })
+                        Text("Only admins can post", style = Tc.mono)
+                    }
+                    Flat(if (renaming != null) "Save" else "Create channel", enabled = name.isNotBlank()) {
                         val id = renaming
                         run {
-                            if (id != null) a.renameGroupChannel(g.index, id, name.trim()) else a.createGroupChannel(g.index, name.trim())
+                            if (id != null) a.renameGroupChannel(g.index, id, name.trim(), adminsOnly) else a.createGroupChannel(g.index, name.trim(), adminsOnly)
                         }
+                        adminsOnly = false
                         renaming = null
                         name = ""
                     }

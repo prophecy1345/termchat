@@ -1027,7 +1027,7 @@ fn chat_pane(
             h.keys.push((line, key(KeyCode::Char('P'))));
         }
     }
-    if group.is_some_and(|g| !g.left) && head.width >= 34 {
+    if !m.replies_only() && group.is_some_and(|g| !g.left) && head.width >= 34 {
         let poll = Rect::new(head.right() - 22, head.y, 10, 1);
         let event = Rect::new(head.right() - 11, head.y, 11, 1);
         f.render_widget(
@@ -1412,7 +1412,12 @@ fn chat_pane(
                 " c copy · l link · e edit · d delete · s star · f forward · m remind · space mark · x delete here · esc ".to_string()
             }
             true => {
-                " c copy · l link · ↵ answer · e edit · d delete · 1–7 react · m remind · space mark · x delete here · esc ".to_string()
+                let edit = if group_index.is_none_or(|g| m.engine.group_edit_allowed(g, at)) {
+                    " · e edit"
+                } else {
+                    ""
+                };
+                format!(" c copy · l link · ↵ answer{edit} · d delete · 1–7 react · m remind · space mark · x delete here · esc ")
             }
             false => {
                 let remove = if can_remove {
@@ -1598,6 +1603,13 @@ fn input_bar(
             Span::styled("  · a moderator can lift it", Style::new().fg(t.overlay0)),
         ]);
         f.render_widget(Paragraph::new(line), area.inner(Margin::new(1, 1)));
+        return;
+    }
+    if m.composer_blocked() {
+        f.render_widget(
+            Paragraph::new("Only admins can post. Reply in a thread."),
+            area.inner(Margin::new(1, 1)),
+        );
         return;
     }
     // What Enter will do, on the field's top edge (ADR-025).
@@ -3492,11 +3504,15 @@ fn popup_pane(
                 false,
             );
         }
-        Popup::ChannelName(id, s) => {
+        Popup::ChannelName(id, s, admins_only) => {
             let lines = vec![
                 Line::from("Letters, digits, - and _; up to 24 characters."),
                 Line::from(""),
                 field(t, s, Some(s.cursor_chars()), 30),
+                Line::from(format!(
+                    "Tab [{}] Only admins can post",
+                    if *admins_only { "x" } else { " " }
+                )),
             ];
             let buttons = [("↵ Save", true, key(KeyCode::Enter)), cancel];
             let title = if id.is_some() {

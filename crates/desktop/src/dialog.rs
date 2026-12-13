@@ -177,7 +177,8 @@ pub enum Dialog {
     /// `editing` a channel being renamed.
     Channels {
         name: String,
-        editing: Option<([u8; 16], String)>,
+        admins_only: bool,
+        editing: Option<([u8; 16], String, bool)>,
     },
     /// ADR-074: remove this channel for everyone?
     DeleteChannel([u8; 16]),
@@ -306,6 +307,7 @@ impl Dialog {
 
     pub fn channels() -> Self {
         Self::Channels {
+            admins_only: false,
             name: String::new(),
             editing: None,
         }
@@ -2273,7 +2275,11 @@ impl Chat {
                 }
                 stay
             }
-            Dialog::Channels { name, editing } => {
+            Dialog::Channels {
+                name,
+                editing,
+                admins_only,
+            } => {
                 let Some(g) = self.open_group() else {
                     return false;
                 };
@@ -2314,7 +2320,7 @@ impl Chat {
                             return;
                         }
                         if ui.button("Rename").clicked() {
-                            *editing = Some((id, c.name.clone()));
+                            *editing = Some((id, c.name.clone(), c.admins_only));
                         }
                         if n > 1 && ui.button("Up").clicked() {
                             result = Some(self.engine.move_group_channel(g, id, n - 2));
@@ -2327,13 +2333,19 @@ impl Chat {
                         }
                     });
                 }
-                if let Some((id, new)) = editing {
+                if admin && let Some((id, new, restricted)) = editing {
+                    ui.checkbox(restricted, "Only admins can post");
                     ui.add_space(8.0);
                     ui.horizontal(|ui| {
                         ui.label("New name");
                         ui.text_edit_singleline(new);
                         if ui.button("Save").clicked() {
-                            result = Some(self.engine.rename_group_channel(g, *id, new.trim()));
+                            result = Some(self.engine.update_channel(
+                                g,
+                                *id,
+                                new.trim(),
+                                Some(*restricted),
+                            ));
                         }
                     });
                 }
@@ -2346,14 +2358,19 @@ impl Chat {
                                 .desired_width(220.0),
                         );
                         if ui.button("Create channel").clicked() {
-                            result =
-                                Some(self.engine.create_group_channel(g, name.trim()).map(|_| ()));
+                            result = Some(
+                                self.engine
+                                    .create_channel(g, name.trim(), *admins_only)
+                                    .map(|_| ()),
+                            );
                         }
                     });
+                    ui.checkbox(admins_only, "Only admins can post");
                 }
                 match result {
                     Some(Ok(())) => {
                         name.clear();
+                        *admins_only = false;
                         *editing = None;
                     }
                     Some(Err(e)) => self.status = e,

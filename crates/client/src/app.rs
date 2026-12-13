@@ -223,7 +223,7 @@ pub enum Popup {
     /// ADR-074: the open group's channels, with the highlighted row.
     Channels(usize),
     /// ADR-074: a new channel's name (`None`) or a new name for one.
-    ChannelName(Option<[u8; 16]>, Input),
+    ChannelName(Option<[u8; 16]>, Input, bool),
     /// ADR-074: remove this channel for everyone?
     RemoveChannel([u8; 16]),
     /// ADR-067: our own nickname and icon in the open group. An empty
@@ -813,11 +813,12 @@ impl App {
             Screen::Unlock(u) => u.input.insert(&plain),
             Screen::Main(m) => {
                 m.completion = None;
+                let blocked = m.composer_blocked();
                 match &mut m.popup {
                     Some(
                         Popup::Add(s)
                         | Popup::MentionLabels(_, s)
-                        | Popup::ChannelName(_, s)
+                        | Popup::ChannelName(_, s, _)
                         | Popup::Rename(s)
                         | Popup::Incognito(s)
                         | Popup::Search(s)
@@ -841,6 +842,7 @@ impl App {
                     ),
                     Some(Popup::Form(f)) => f.paste(&plain),
                     Some(_) => {}
+                    None if blocked => {}
                     None => {
                         if vim_keys {
                             m.vim_insert();
@@ -1476,6 +1478,16 @@ impl Main {
         self.remember_pick();
     }
 
+    pub fn replies_only(&self) -> bool {
+        self.group_index()
+            .zip(self.feed.channel())
+            .is_some_and(|(g, id)| self.engine.group_replies_only(g, id))
+    }
+
+    pub fn composer_blocked(&self) -> bool {
+        self.thread.is_none() && self.replies_only()
+    }
+
     /// Where new content goes: the open channel. Former channels take none
     /// (audit 2026-12-12, finding 7).
     fn write_channel(&self) -> Result<[u8; 16], String> {
@@ -1701,11 +1713,17 @@ impl Main {
             self.on_popup_key(popup, k, settings);
             return self.absorb();
         }
-        if k.code == KeyCode::F(NEW_POLL_KEY) && self.current_group().is_some_and(|g| !g.left) {
+        if !self.replies_only()
+            && k.code == KeyCode::F(NEW_POLL_KEY)
+            && self.current_group().is_some_and(|g| !g.left)
+        {
             self.popup = Some(Popup::NewPoll(PollForm::default()));
             return;
         }
-        if k.code == KeyCode::F(NEW_EVENT_KEY) && self.current_group().is_some_and(|g| !g.left) {
+        if !self.replies_only()
+            && k.code == KeyCode::F(NEW_EVENT_KEY)
+            && self.current_group().is_some_and(|g| !g.left)
+        {
             self.popup = Some(Popup::NewEvent(EventForm::default()));
             return;
         }
@@ -1868,6 +1886,7 @@ impl Main {
                 }
             }
             (true, KeyCode::Char('e')) => self.engine.edit(i, |c| c.set_no_history(!c.no_history)),
+            (true, KeyCode::Char('l')) if self.replies_only() => {}
             (true, KeyCode::Char('l')) if key.is_some() || self.group_index().is_some() => {
                 self.popup = Some(Popup::Form(Form::new(Kind::SendFile)))
             }
@@ -1881,6 +1900,7 @@ impl Main {
                     None => self.status = "no unsaved file in this group".into(),
                 }
             }
+            (true, KeyCode::Char('j')) if self.composer_blocked() => {}
             (true, KeyCode::Char('j')) if key.is_some() || self.group_index().is_some() => {
                 self.popup = Some(Popup::Emoji {
                     filter: Input::default(),
@@ -1891,6 +1911,7 @@ impl Main {
                 Some(_) => self.popup = Some(Popup::Form(Form::new(Kind::SaveFile))),
                 None => self.status = "no unsaved file in this chat".into(),
             },
+            _ if self.composer_blocked() => {}
             (false, KeyCode::Tab) if typing => self.complete(),
             _ if (typing || vim_edit) && self.input.on_key(k) => self.send(),
             _ => {}
@@ -2044,6 +2065,13 @@ impl Main {
                 }
                 false => self.status = engine::OLDER_APP.into(),
             },
+            KeyCode::Char('e')
+                if self
+                    .group_index()
+                    .is_some_and(|g| !self.engine.group_edit_allowed(g, at)) =>
+            {
+                self.status = "Only admins can edit posts here".into()
+            }
             KeyCode::Char('e') if !mine => self.status = not_ours.into(),
             KeyCode::Char('e') if msg.poll.is_some() || msg.event.is_some() => {
                 self.status = "a poll or event cannot be edited".into()
@@ -2362,8 +2390,10 @@ impl Main {
             rows.push(('h', "set status".into()));
         }
         if self.current_group().is_some_and(|g| !g.left) {
-            rows.push(('p', "new poll".into()));
-            rows.push(('t', "new event".into()));
+            if !self.replies_only() {
+                rows.push(('p', "new poll".into()));
+                rows.push(('t', "new event".into()));
+            }
             rows.push(('y', "your group profile".into()));
         }
         // ADR-069, rule 18: nothing here unless the group has a pack, or we
@@ -4169,10 +4199,12 @@ impl Main {
                         }
                         Some(Popup::Channels(at))
                     }
-                    KeyCode::Char('n') if admin => Some(Popup::ChannelName(None, Input::default())),
+                    KeyCode::Char('n') if admin => {
+                        Some(Popup::ChannelName(None, Input::default(), false))
+                    }
                     KeyCode::Char('e') if admin => custom.map(|id| {
                         let name = rows[at].1.name.as_str();
-                        Popup::ChannelName(Some(id), Input::from(name))
+                        Popup::ChannelName(Some(id), Input::from(name), rows[at].1.admins_only)
                     }),
                     KeyCode::Char('u') if admin => {
                         if let Some(id) = custom {
@@ -4194,23 +4226,28 @@ impl Main {
                     _ => Some(Popup::Channels(at)),
                 }
             }
-            Popup::ChannelName(id, mut input) => {
+            Popup::ChannelName(id, mut input, admins_only) => {
                 let Some(g) = self.group_index() else { return };
                 if k.code == KeyCode::Esc {
                     Some(Popup::Channels(0))
+                } else if k.code == KeyCode::Tab {
+                    Some(Popup::ChannelName(id, input, !admins_only))
                 } else if !input.on_key(k) {
-                    Some(Popup::ChannelName(id, input))
+                    Some(Popup::ChannelName(id, input, admins_only))
                 } else {
                     let name = input.trim().to_owned();
                     let done = match id {
-                        Some(id) => self.engine.rename_group_channel(g, id, &name),
-                        None => self.engine.create_group_channel(g, &name).map(|_| ()),
+                        Some(id) => self.engine.update_channel(g, id, &name, Some(admins_only)),
+                        None => self
+                            .engine
+                            .create_channel(g, &name, admins_only)
+                            .map(|_| ()),
                     };
                     match done {
                         Ok(()) => Some(Popup::Channels(0)),
                         Err(e) => {
                             self.status = e;
-                            Some(Popup::ChannelName(id, input))
+                            Some(Popup::ChannelName(id, input, admins_only))
                         }
                     }
                 }
@@ -5377,6 +5414,38 @@ mod tests {
         let mut main = Main::new(engine, &state);
         main.popup = None;
         (dir, main)
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn announcement_form_and_read_only_composer() {
+        let (dir, mut main) = vim_main("announcement");
+        let mut settings = Settings::default();
+        main.engine.create_group("team").unwrap();
+        main.select(main.engine.data.people());
+        main.popup = Some(Popup::Channels(0));
+        for key in [
+            KeyCode::Char('n'),
+            KeyCode::Char('x'),
+            KeyCode::Tab,
+            KeyCode::Enter,
+        ] {
+            main.on_key(vim_key(key), false, &mut settings);
+        }
+        let info = main.engine.group_channel_infos(0).unwrap().remove(1);
+        assert!(info.admins_only);
+        main.popup = None;
+        main.switch_feed(engine::GroupFeed::Channel(info.id));
+        let group = &mut main.engine.data.groups[0];
+        group.channels_heard = group.channels.clone();
+        assert!(!main.composer_blocked());
+        let group = &mut main.engine.data.groups[0];
+        group.admins.clear();
+        group.roster.as_mut().unwrap().admin = [9; 32];
+        assert!(main.composer_blocked());
+        main.on_key(vim_key(KeyCode::Char('a')), false, &mut settings);
+        assert!(main.input.is_empty());
+        assert!(!main.menu().iter().any(|(_, item)| item == "new poll"));
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     /// With the setting off, the new keys still type exactly as before.
