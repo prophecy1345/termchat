@@ -7,7 +7,7 @@ lang: en
 
 Emoji packs arrived in 0.57: little pixel sprites in the style of the reactions, drawn in your theme's colours. A friend could send you a pack as an ordinary encrypted document, and it went in only when you pressed **Add pack**.
 
-That works between two people. In a group it did not: you wrote `:garden/berry:`, and everyone who had not installed *garden* saw the text. 0.68 fixes that, under [ADR-069](https://github.com/prophecy1345/termchat/blob/main/docs/adr/069-group-emoji-pack.md).
+That works between two people. In a group it did not: you wrote `:garden/berry:`, and everyone who had not installed *garden* saw the text. 0.68 fixes that, under [ADR-069](https://github.com/prophecy1345/termchat.app/blob/main/docs/adr/069-group-emoji-pack.md).
 
 ## What it is
 
@@ -29,4 +29,4 @@ Every device runs the same strict checker on it, the one personal packs go throu
 - Members on an app older than 0.68 see the reference as text. The main admin is told how many members are known to be older.
 - Changing the pack is one larger message, so the relay can see that something bigger than a chat line went to the group at that moment.
 
-Packs, their format and how to make your own: [Emoji and packs](https://github.com/prophecy1345/termchat/blob/main/docs/emoji-packs.md).
+Packs, their format and how to make your own: [Emoji and packs](https://github.com/prophecy1345/termchat.app/blob/main/docs/emoji-packs.md).

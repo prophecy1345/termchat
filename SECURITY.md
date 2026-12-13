@@ -6,7 +6,7 @@ welcome contribution there is. Thank you for looking.
 ## Reporting a vulnerability
 
 **Please do not open a public issue.** Report privately through GitHub:
-[Security → Report a vulnerability](https://github.com/prophecy1345/termchat/security/advisories/new).
+[Security → Report a vulnerability](https://github.com/prophecy1345/termchat.app/security/advisories/new).
 Only the maintainer sees the report.
 
 Helpful to include:

@@ -23,7 +23,7 @@ Relay пересылает зашифрованные конверты. Он н�
 ## Вариант А: Docker + Caddy (проще всего)
 
 ```sh
-git clone https://github.com/prophecy1345/termchat && cd termchat/deploy
+git clone https://github.com/prophecy1345/termchat.app && cd termchat/deploy
 # впишите свой домен в Caddyfile вместо relay.example.org
 docker compose up -d
 ```

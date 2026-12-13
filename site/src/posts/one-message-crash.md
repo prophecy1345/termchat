@@ -7,11 +7,11 @@ lang: en
 
 On Sunday two reviews of termchat.app 0.40 came in. One looked for what a hostile contact, stranger, group member or relay can do. The other looked only for code that does not need to exist. Four releases went out the same day: 0.40.1 to 0.40.4. This is what they found, and a few things we learned on the way.
 
-termchat.app has had no independent audit yet. Both reviews are internal. A review can miss whole classes of bugs, so read this as "what was found", not "what is safe". The full report, with its proofs of concept, is in [review-2026-11-29](https://github.com/prophecy1345/termchat/blob/main/docs/security/review-2026-11-29.md).
+termchat.app has had no independent audit yet. Both reviews are internal. A review can miss whole classes of bugs, so read this as "what was found", not "what is safe". The full report, with its proofs of concept, is in [review-2026-11-29](https://github.com/prophecy1345/termchat.app/blob/main/docs/security/review-2026-11-29.md).
 
 ## One message, sixteen thousand notes deep (0.40.1)
 
-Notes to self ([ADR-046](https://github.com/prophecy1345/termchat/blob/main/docs/adr/046-notes-to-self.md)) send a note to your other devices as a message that holds a message: `Note { body }`. The rule says one level only, never a note inside a note. The rule was checked, but only after the message had been decoded.
+Notes to self ([ADR-046](https://github.com/prophecy1345/termchat.app/blob/main/docs/adr/046-notes-to-self.md)) send a note to your other devices as a message that holds a message: `Note { body }`. The rule says one level only, never a note inside a note. The rule was checked, but only after the message had been decoded.
 
 The decoder reads a nested value by calling itself once per level, as deep as the bytes say. A `Note` costs one byte a level, so the 16 KiB message size holds about 16 000 levels. Each level takes about 1.3 KB of stack in a release build. A 2 MiB thread runs out at about 1 600 levels, the 8 MiB main thread at about 6 500. When the stack runs out, Rust does not panic and cannot recover: the process is killed.
 
@@ -23,7 +23,7 @@ What made it bad:
 
 Nothing was read or changed: it was denial of service only. But someone hit by it could not even open the app to block the sender.
 
-The fix ([ADR-046 amendment 4](https://github.com/prophecy1345/termchat/blob/main/docs/adr/046-notes-to-self.md)) refuses the nesting while decoding, not after. The body inside a `Note` or a `Copy` has a decoder of its own that refuses another `Note` or `Copy` before it starts on it. A message is then at most two levels deep, whatever its bytes say. The refusal is the same "malformed" as before, so nothing on the wire changed and older apps talk to newer ones as before. We looked at a depth counter for the whole decoder and dropped it: it is more code and one more limit to choose, when the protocol needs exactly two levels.
+The fix ([ADR-046 amendment 4](https://github.com/prophecy1345/termchat.app/blob/main/docs/adr/046-notes-to-self.md)) refuses the nesting while decoding, not after. The body inside a `Note` or a `Copy` has a decoder of its own that refuses another `Note` or `Copy` before it starts on it. A message is then at most two levels deep, whatever its bytes say. The refusal is the same "malformed" as before, so nothing on the wire changed and older apps talk to newer ones as before. We looked at a depth counter for the whole decoder and dropped it: it is more code and one more limit to choose, when the protocol needs exactly two levels.
 
 ### Why the fuzzers never saw it
 
@@ -35,9 +35,9 @@ If your app keeps closing at start, update: once updated, the bad message decode
 
 ## Introductions that answered by themselves (0.40.2)
 
-When Alice introduces Bob to Carol ([ADR-045](https://github.com/prophecy1345/termchat/blob/main/docs/adr/045-introductions.md)), Carol is asked first. If Carol already knew Bob, her app answered "no" at once, with no tap from her. For a key she did not know, it stayed silent until she decided.
+When Alice introduces Bob to Carol ([ADR-045](https://github.com/prophecy1345/termchat.app/blob/main/docs/adr/045-introductions.md)), Carol is asked first. If Carol already knew Bob, her app answered "no" at once, with no tap from her. For a key she did not know, it stayed silent until she decided.
 
-That difference was a question anyone could ask. A contact with a changed app could name any key and see whether Carol's app answered: is this person in Carol's contacts? Is this incognito identity ([ADR-014](https://github.com/prophecy1345/termchat/blob/main/docs/adr/014-incognito-contacts.md)) really Carol? One key per message, with no limit, because known keys did not count against the limit of five waiting introductions.
+That difference was a question anyone could ask. A contact with a changed app could name any key and see whether Carol's app answered: is this person in Carol's contacts? Is this incognito identity ([ADR-014](https://github.com/prophecy1345/termchat.app/blob/main/docs/adr/014-incognito-contacts.md)) really Carol? One key per message, with no limit, because known keys did not count against the limit of five waiting introductions.
 
 Now nothing goes back unless Carol taps something. A request for someone she already knows waits like any other, counts against the five, says "whom you already know" in her chat, and expires after seven days without an answer. Alice sees "waiting" either way. The same release keeps at most five passed-on invites per introducer, takes introductions and large documents only from a contact's main device, as the design always said, and refuses a document in a group whose id another member already used.
 

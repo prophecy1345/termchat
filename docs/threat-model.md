@@ -81,7 +81,7 @@ that shows when someone was active, for as long as Prometheus keeps it.
   address, as in `[https://bank.example](https://evil.example)`: the real
   address is the one shown after the label, and that is what copying takes. Opening the copied address elsewhere
   can reveal your IP and bypass the app's Tor connection. The relay carries
-  the same encrypted message text. [ADR-048](https://github.com/prophecy1345/termchat/blob/main/docs/adr/048-markdown.md)
+  the same encrypted message text. [ADR-048](https://github.com/prophecy1345/termchat.app/blob/main/docs/adr/048-markdown.md)
 
 - **Metadata.** The relay knows queues, not people (ADR-023), but it still sees:
   - **timing**: when a queue is written to and when it is read, so a message

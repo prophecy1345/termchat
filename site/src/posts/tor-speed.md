@@ -35,13 +35,13 @@ On a test setup with the same 0.9 second round trip as Tor, the same 20 MiB went
 
 What didn't change: the encryption, the size of the pieces, the bytes on the wire. There's no new protocol level either. The receiver can run any version, because the relay hands pieces over in order. Only the sender and the relay need 0.49. If you run your own relay, the app notices its version and keeps the old one-at-a-time pace until you update it.
 
-The decision, with the measurements and what we rejected, is in [ADR-054](https://github.com/prophecy1345/termchat/blob/main/docs/adr/054-frames-in-flight.md).
+The decision, with the measurements and what we rejected, is in [ADR-054](https://github.com/prophecy1345/termchat.app/blob/main/docs/adr/054-frames-in-flight.md).
 
 ## Your phone writes a lot less
 
 Before 0.48.2 the app saved its whole encrypted state after every incoming message, before telling the relay the message arrived. That means every Olm session, the whole history, encrypted and flushed to disk. One message in, megabytes written. A chatty contact makes the phone write its flash over and over, and someone who wants to can do it on purpose.
 
-Now incoming messages are saved together, at most once a second, and the relay hears they arrived with the next save. If the app crashes in between, up to a second of messages arrives again. That's fine, because the relay only deletes what was saved. Details in [ADR-053](https://github.com/prophecy1345/termchat/blob/main/docs/adr/053-batched-saves.md).
+Now incoming messages are saved together, at most once a second, and the relay hears they arrived with the next save. If the app crashes in between, up to a second of messages arrives again. That's fine, because the relay only deletes what was saved. Details in [ADR-053](https://github.com/prophecy1345/termchat.app/blob/main/docs/adr/053-batched-saves.md).
 
 ## Smaller things worth knowing
 
@@ -55,6 +55,6 @@ On Android, picking, sharing and saving big documents doesn't freeze the app any
 
 ## Arch and Omarchy
 
-There's now a `termchat-app-bin` recipe in [`docs/aur/`](https://github.com/prophecy1345/termchat/tree/main/docs/aur). The plain `termchat` name in the AUR belongs to another project, so the commands are `termchat-app` and `termchat-app-gui`. It's tested on a clean Arch install: it builds, installs, starts from the launcher and uninstalls cleanly. I'd put it in the AUR right away, but AUR registration is closed for now because of a wave of bot signups. Until it opens, `makepkg -si` in that folder does the same job. If you're on Omarchy and give it a try, I'd love to hear how the launcher entry and notifications behave.
+There's now a `termchat-app-bin` recipe in [`docs/aur/`](https://github.com/prophecy1345/termchat.app/tree/main/docs/aur). The plain `termchat` name in the AUR belongs to another project, so the commands are `termchat-app` and `termchat-app-gui`. It's tested on a clean Arch install: it builds, installs, starts from the launcher and uninstalls cleanly. I'd put it in the AUR right away, but AUR registration is closed for now because of a wave of bot signups. Until it opens, `makepkg -si` in that folder does the same job. If you're on Omarchy and give it a try, I'd love to hear how the launcher entry and notifications behave.
 
-The full list is in the [changelog](https://github.com/prophecy1345/termchat/blob/main/CHANGELOG.md).
+The full list is in the [changelog](https://github.com/prophecy1345/termchat.app/blob/main/CHANGELOG.md).

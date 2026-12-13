@@ -9,7 +9,7 @@ Images are a classic way into a phone through a messenger. Someone sends a file 
 
 termchat.app has been careful here since [0.30](/blog/view-images/). A received image never opens by itself: you tap **View**, and only then our own Rust code decodes it, with limits on pixels and memory. No system decoder, no previews, no thumbnails. Rust rules out most of the memory mistakes those attacks relied on. The decoder still depends on libraries that contain some low-level `unsafe` code, and a bug there cannot be ruled out.
 
-0.70 takes that remaining risk out of the app's process on Android, under [amendment 2 to ADR-044](https://github.com/prophecy1345/termchat/blob/main/docs/adr/044-viewing-images.md).
+0.70 takes that remaining risk out of the app's process on Android, under [amendment 2 to ADR-044](https://github.com/prophecy1345/termchat.app/blob/main/docs/adr/044-viewing-images.md).
 
 ## What changed
 
@@ -34,4 +34,4 @@ The isolated service needs shared memory that Android has had since 8.1, so **te
 - The desktop app and the terminal are unchanged. The desktop app decodes inside the app, as before.
 - Your own pictures that you send to an AI contact are still prepared in the app's process: those are files you chose, not something a contact sent.
 
-The full design, with the measurements and the options we turned down, is in [ADR-044](https://github.com/prophecy1345/termchat/blob/main/docs/adr/044-viewing-images.md). The release is on [GitHub](https://github.com/prophecy1345/termchat/releases/tag/v0.70.0) and on Google Play.
+The full design, with the measurements and the options we turned down, is in [ADR-044](https://github.com/prophecy1345/termchat.app/blob/main/docs/adr/044-viewing-images.md). The release is on [GitHub](https://github.com/prophecy1345/termchat.app/releases/tag/v0.70.0) and on Google Play.

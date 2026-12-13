@@ -32,7 +32,7 @@ What we did not take: link previews and fetched page titles. Fetching a page wou
 - **Desktop and Android:** Notes has its own row above your contacts. Filters are a row of chips over the notes. **Star** is under a note on the desktop and in the long-press menu on Android.
 - **Terminal:** Notes is the first row. **Ctrl+P**, then **f** switches the filter; pick a note with **Shift+↑** and press **Ctrl+P**, **s** to star it.
 
-Your other devices need 0.33 or later to receive notes. The design is in [ADR-046](https://github.com/prophecy1345/termchat/blob/main/docs/adr/046-notes-to-self.md); the guide is in [Messages](/docs/messages/).
+Your other devices need 0.33 or later to receive notes. The design is in [ADR-046](https://github.com/prophecy1345/termchat.app/blob/main/docs/adr/046-notes-to-self.md); the guide is in [Messages](/docs/messages/).
 
 ## Also new since 0.32: introductions
 

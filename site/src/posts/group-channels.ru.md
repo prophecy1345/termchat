@@ -43,4 +43,4 @@ lang: ru
 - Создаёт, переименовывает и удаляет каналы только основной администратор.
 - Участник, который не в сети так долго, что его очередь заполнилась (1000 сообщений или 10 МиБ), по-прежнему может пропустить сообщения группы. Пропавший пост пропадает целиком и никогда не оказывается в другом канале.
 
-Устройство описано в [ADR-074](https://github.com/prophecy1345/termchat/blob/main/docs/adr/074-group-channels.ru.md) и [ADR-075](https://github.com/prophecy1345/termchat/blob/main/docs/adr/075-group-fan-out-pace.ru.md). Выпуск на [GitHub](https://github.com/prophecy1345/termchat/releases/tag/v0.74.0) и в Google Play.
+Устройство описано в [ADR-074](https://github.com/prophecy1345/termchat.app/blob/main/docs/adr/074-group-channels.ru.md) и [ADR-075](https://github.com/prophecy1345/termchat.app/blob/main/docs/adr/075-group-fan-out-pace.ru.md). Выпуск на [GitHub](https://github.com/prophecy1345/termchat.app/releases/tag/v0.74.0) и в Google Play.

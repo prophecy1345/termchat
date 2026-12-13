@@ -22,7 +22,7 @@ Nothing else: no IP addresses, no access log, no message history.
 ## Option A: Docker + Caddy (simplest)
 
 ```sh
-git clone https://github.com/prophecy1345/termchat && cd termchat/deploy
+git clone https://github.com/prophecy1345/termchat.app && cd termchat/deploy
 # put your domain into Caddyfile in place of relay.example.org
 docker compose up -d
 ```

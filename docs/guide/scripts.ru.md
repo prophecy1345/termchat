@@ -151,7 +151,7 @@ Daemon отдаёт порцию всем читателям, которые у�
 
 ```sh
 # 1. termchat для всех пользователей сервера
-curl -fsSL https://raw.githubusercontent.com/prophecy1345/termchat/main/scripts/install.sh | TERMCHAT_INSTALL_DIR=/usr/local/bin sh
+curl -fsSL https://raw.githubusercontent.com/prophecy1345/termchat.app/main/scripts/install.sh | TERMCHAT_INSTALL_DIR=/usr/local/bin sh
 
 # 2. системный пользователь, которому принадлежит только эта личность, её папка и пароль, читаемый только им
 useradd --system --home-dir /var/lib/termchat-bot --shell /usr/sbin/nologin termchat-bot
@@ -340,7 +340,7 @@ fi
 
 ## Запросить у человека секрет
 
-`termchat ask-secret` спрашивает так же и получает обратно значение: пароль, токен, ключ, который есть у кого-то другого. Значение уходит в stdout ровно в том виде, в каком отправлено, без добавленного перевода строки, так что скрипт получает его, ни разу не записав в файл. [ADR-051](https://github.com/prophecy1345/termchat/blob/main/docs/adr/051-ask-secret.ru.md)
+`termchat ask-secret` спрашивает так же и получает обратно значение: пароль, токен, ключ, который есть у кого-то другого. Значение уходит в stdout ровно в том виде, в каком отправлено, без добавленного перевода строки, так что скрипт получает его, ни разу не записав в файл. [ADR-051](https://github.com/prophecy1345/termchat.app/blob/main/docs/adr/051-ask-secret.ru.md)
 
 ```sh
 DB_PASSWORD=$(termchat ask-secret alice "staging DB password for the 02:00 migration" --timeout 10m) || exit 1
@@ -449,7 +449,7 @@ termchat page --to alice --then bob --every 5m --escalate 15m --key disk-web1 \
 
 ## Пейджер для агентов кода
 
-Агент кода (Claude Code, Codex, Cursor и другие) может сообщить на телефон, что долгая задача готова, или задать вопрос «да или нет» и дождаться ответа. `termchat mcp` — локальный MCP-сервер для этого, через работающий daemon. Нужны Linux или macOS и запущенный `termchat daemon` с тем же `TERMCHAT_HOME`. [ADR-049](https://github.com/prophecy1345/termchat/blob/main/docs/adr/049-mcp-pager.ru.md)
+Агент кода (Claude Code, Codex, Cursor и другие) может сообщить на телефон, что долгая задача готова, или задать вопрос «да или нет» и дождаться ответа. `termchat mcp` — локальный MCP-сервер для этого, через работающий daemon. Нужны Linux или macOS и запущенный `termchat daemon` с тем же `TERMCHAT_HOME`. [ADR-049](https://github.com/prophecy1345/termchat.app/blob/main/docs/adr/049-mcp-pager.ru.md)
 
 Куда идут сообщения, задаётся один раз, в строке конфига. Агент изменить это не может.
 
@@ -545,7 +545,7 @@ done
 
 ## Свой ИИ-бот
 
-Внутри termchat нет ИИ, и ничего из написанного вами не попадает в модель, если вы сами её туда не отправите. Если ИИ нужен, запустите его как отдельный контакт: [`deploy/ai-bot/termchat-ai-bot`](https://github.com/prophecy1345/termchat/blob/main/deploy/ai-bot/termchat-ai-bot) отвечает на каждое сообщение языковой моделью, рядом со [службой](#служба-для-бота-который-отвечает) на вашей машине. Нужен только Python 3.
+Внутри termchat нет ИИ, и ничего из написанного вами не попадает в модель, если вы сами её туда не отправите. Если ИИ нужен, запустите его как отдельный контакт: [`deploy/ai-bot/termchat-ai-bot`](https://github.com/prophecy1345/termchat.app/blob/main/deploy/ai-bot/termchat-ai-bot) отвечает на каждое сообщение языковой моделью, рядом со [службой](#служба-для-бота-который-отвечает) на вашей машине. Нужен только Python 3.
 
 По умолчанию он работает с [Ollama](https://ollama.com) на той же машине, так что весь путь остаётся вашим:
 

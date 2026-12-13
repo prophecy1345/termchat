@@ -3,16 +3,16 @@ Categories:
 License: AGPL-3.0-or-later
 AuthorName: prophecy1345
 WebSite: https://termchat.app
-SourceCode: https://github.com/prophecy1345/termchat
-IssueTracker: https://github.com/prophecy1345/termchat/issues
-Changelog: https://github.com/prophecy1345/termchat/blob/HEAD/CHANGELOG.md
+SourceCode: https://github.com/prophecy1345/termchat.app
+IssueTracker: https://github.com/prophecy1345/termchat.app/issues
+Changelog: https://github.com/prophecy1345/termchat.app/blob/HEAD/CHANGELOG.md
 
 AutoName: termchat.app
 
 RepoType: git
-Repo: https://github.com/prophecy1345/termchat.git
+Repo: https://github.com/prophecy1345/termchat.app.git
 Binaries: 
-  https://github.com/prophecy1345/termchat/releases/download/v%v/termchat-v%v-android-arm64.apk
+  https://github.com/prophecy1345/termchat.app/releases/download/v%v/termchat-v%v-android-arm64.apk
 
 Builds:
   - versionName: 0.78.0

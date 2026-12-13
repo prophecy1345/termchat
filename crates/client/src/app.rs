@@ -25,7 +25,7 @@ use termchat_engine::NEW_DEVICE_NICKNAME;
 use termchat_engine::engine::AiFilePreview;
 use termchat_engine::notify::SOUND_GAP;
 
-const RELEASES: &str = "https://github.com/prophecy1345/termchat/releases";
+const RELEASES: &str = "https://github.com/prophecy1345/termchat.app/releases";
 
 /// How this copy was installed decides how to update it (ADR-010).
 /// Shown from an incognito invite asked for until it opens (ADR-014).
@@ -41,11 +41,11 @@ fn update_command() -> Option<&'static str> {
         Some("brew update && brew upgrade termchat")
     } else if cfg!(windows) {
         Some(
-            "irm https://raw.githubusercontent.com/prophecy1345/termchat/main/scripts/install.ps1 | iex",
+            "irm https://raw.githubusercontent.com/prophecy1345/termchat.app/main/scripts/install.ps1 | iex",
         )
     } else if exe.ends_with(".local/bin/termchat") {
         Some(
-            "curl -fsSL https://raw.githubusercontent.com/prophecy1345/termchat/main/scripts/install.sh | sh",
+            "curl -fsSL https://raw.githubusercontent.com/prophecy1345/termchat.app/main/scripts/install.sh | sh",
         )
     } else {
         None

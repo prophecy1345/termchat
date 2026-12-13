@@ -26,7 +26,7 @@ brew install prophecy1345/tap/termchat
 **One command** (macOS, Linux). It downloads the build for your computer, checks it against the release's `SHA256SUMS` and puts `termchat` into `~/.local/bin`:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/prophecy1345/termchat/main/scripts/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/prophecy1345/termchat.app/main/scripts/install.sh | sh
 ```
 
 If `~/.local/bin` is not in your `PATH`, the script prints the line to add to `~/.zshrc` or `~/.bashrc`. Another folder: put `TERMCHAT_INSTALL_DIR=/some/folder` before `sh`.
@@ -34,7 +34,7 @@ If `~/.local/bin` is not in your `PATH`, the script prints the line to add to `~
 **One command** (Windows, in PowerShell). It installs to `%LOCALAPPDATA%\Programs\termchat` and adds that folder to your `PATH`:
 
 ```powershell
-irm https://raw.githubusercontent.com/prophecy1345/termchat/main/scripts/install.ps1 | iex
+irm https://raw.githubusercontent.com/prophecy1345/termchat.app/main/scripts/install.ps1 | iex
 ```
 
 Then open a new terminal and run `termchat`. `termchat --version` prints the version.
@@ -46,7 +46,7 @@ The same account and encryption in a window, for macOS, Linux and Windows.
 ```sh
 # macOS: termchat.app goes into ~/Applications.
 # Linux: termchat-gui goes into ~/.local/bin, with a menu entry.
-curl -fsSL https://raw.githubusercontent.com/prophecy1345/termchat/main/scripts/install.sh | TERMCHAT_GUI=1 sh
+curl -fsSL https://raw.githubusercontent.com/prophecy1345/termchat.app/main/scripts/install.sh | TERMCHAT_GUI=1 sh
 
 # or with Homebrew
 brew install prophecy1345/tap/termchat-gui
@@ -54,7 +54,7 @@ brew install prophecy1345/tap/termchat-gui
 
 ```powershell
 # Windows: next to termchat.exe, with a Start menu entry
-$env:TERMCHAT_GUI = 1; irm https://raw.githubusercontent.com/prophecy1345/termchat/main/scripts/install.ps1 | iex
+$env:TERMCHAT_GUI = 1; irm https://raw.githubusercontent.com/prophecy1345/termchat.app/main/scripts/install.ps1 | iex
 ```
 
 The app is not signed with a paid Apple or Microsoft certificate. Installed as above, it opens normally. Downloaded through a browser instead:
@@ -72,14 +72,14 @@ Android 8.1 or newer; no Google services needed.
 
 [Get it on Google Play](https://play.google.com/store/apps/details?id=app.termchat), or install the APK yourself:
 
-1. Download `termchat-<version>-android-arm64.apk` from the [releases](https://github.com/prophecy1345/termchat/releases).
+1. Download `termchat-<version>-android-arm64.apk` from the [releases](https://github.com/prophecy1345/termchat.app/releases).
 2. Open it. Android asks once to allow installs from your browser.
 
 Google Play updates the app by itself. The APK shows a note in the chat list when a newer version is out. An F-Droid build is on its way, with the same signature.
 
 ## By hand
 
-Download the archive for your computer from the [releases](https://github.com/prophecy1345/termchat/releases). Each holds `termchat` and `termchat-relay`, the server.
+Download the archive for your computer from the [releases](https://github.com/prophecy1345/termchat.app/releases). Each holds `termchat` and `termchat-relay`, the server.
 
 | Your computer | Archive |
 |---|---|
@@ -117,8 +117,10 @@ Do this before the first run if it matters to you.
 2. **Provenance.** With the GitHub CLI:
 
    ```sh
-   gh attestation verify termchat-<version>-<target>.tar.gz --repo prophecy1345/termchat
+   gh attestation verify termchat-<version>-<target>.tar.gz --repo prophecy1345/termchat.app
    ```
+
+   The repository was renamed from `termchat` to `termchat.app` after 0.78.0. Files from 0.78.0 and earlier verify with `--repo prophecy1345/termchat`.
 
    This proves the file was built by this repository's release workflow from a known commit (Sigstore; no keys to trust). It works for the archives, the APK and the Android bundle.
 
@@ -129,7 +131,7 @@ Do this before the first run if it matters to you.
 4. **Rebuild it yourself.** The Linux builds and the Android app are reproducible: every release is built twice on separate machines, and it is published only if the bytes match. To check a Linux build yourself you need [zig](https://ziglang.org) and `cargo install cargo-zigbuild`:
 
    ```sh
-   git clone https://github.com/prophecy1345/termchat && cd termchat
+   git clone https://github.com/prophecy1345/termchat.app && cd termchat
    git checkout v<version> && git submodule update --init
    BUILD=zigbuild scripts/build-release.sh x86_64-unknown-linux-musl
    sha256sum target/x86_64-unknown-linux-musl/release/termchat target/x86_64-unknown-linux-musl/release/termchat-relay

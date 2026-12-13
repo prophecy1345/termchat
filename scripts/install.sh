@@ -1,11 +1,11 @@
 #!/bin/sh
 # termchat installer for macOS and Linux.
 #
-#   curl -fsSL https://raw.githubusercontent.com/prophecy1345/termchat/main/scripts/install.sh | sh
+#   curl -fsSL https://raw.githubusercontent.com/prophecy1345/termchat.app/main/scripts/install.sh | sh
 #
 # The desktop app (ADR-018) instead:
 #
-#   curl -fsSL https://raw.githubusercontent.com/prophecy1345/termchat/main/scripts/install.sh | TERMCHAT_GUI=1 sh
+#   curl -fsSL https://raw.githubusercontent.com/prophecy1345/termchat.app/main/scripts/install.sh | TERMCHAT_GUI=1 sh
 #
 # macOS: termchat.app into ~/Applications. Linux: termchat-gui into the
 # install folder, a menu entry and an icon into ~/.local/share. Files fetched
@@ -27,7 +27,7 @@
 #                         (default: ~/Applications)
 set -eu
 
-repo=prophecy1345/termchat
+repo=prophecy1345/termchat.app
 dest=${TERMCHAT_INSTALL_DIR:-$HOME/.local/bin}
 
 case "$(uname -s)/$(uname -m)" in

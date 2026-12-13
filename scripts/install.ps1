@@ -1,6 +1,6 @@
 # termchat installer for Windows.
 #
-#   irm https://raw.githubusercontent.com/prophecy1345/termchat/main/scripts/install.ps1 | iex
+#   irm https://raw.githubusercontent.com/prophecy1345/termchat.app/main/scripts/install.ps1 | iex
 #
 # Downloads the release archive, checks it against the release's SHA256SUMS,
 # copies termchat.exe (and lyrebird.exe, for Tor bridges, ADR-015) to
@@ -9,7 +9,7 @@
 #
 # The desktop app (ADR-018) instead: set TERMCHAT_GUI=1 first.
 #
-#   $env:TERMCHAT_GUI = 1; irm https://raw.githubusercontent.com/prophecy1345/termchat/main/scripts/install.ps1 | iex
+#   $env:TERMCHAT_GUI = 1; irm https://raw.githubusercontent.com/prophecy1345/termchat.app/main/scripts/install.ps1 | iex
 #
 # It puts termchat-gui.exe in the same folder and adds a Start menu entry.
 #
@@ -20,7 +20,7 @@
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 
-$repo = 'prophecy1345/termchat'
+$repo = 'prophecy1345/termchat.app'
 $tag = $env:TERMCHAT_VERSION
 if (-not $tag) {
     $tag = (Invoke-RestMethod "https://api.github.com/repos/$repo/releases/latest").tag_name

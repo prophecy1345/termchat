@@ -39,4 +39,4 @@ The other one was in groups. Ask for pack first sent the request to the whole gr
 
 You can keep up to 16 packs, 100 sprites each. One message draws at most 64 sprites. Packs go into your encrypted backup. They don't copy themselves to your other linked devices yet: Save on one and Add pack on the other. Delete a pack and old messages show the text again. And please don't copy someone else's emoji set or game sprites into a pack: draw your own, it's half the fun.
 
-The format is written up in [Emoji and packs](https://github.com/prophecy1345/termchat/blob/main/docs/emoji-packs.md), with an example you can copy.
+The format is written up in [Emoji and packs](https://github.com/prophecy1345/termchat.app/blob/main/docs/emoji-packs.md), with an example you can copy.

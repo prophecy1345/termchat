@@ -24,7 +24,7 @@ It gives the agent two tools:
 
 That is the whole surface. The agent cannot read your messages, list your contacts, send files, join groups or change settings. It does not choose the recipient either: that is set once, in the line above, by you. At most 10 messages a minute and 60 an hour go out, and nothing the agent sends or receives is written to the server's own log, which MCP clients keep.
 
-Underneath it is the same `termchat daemon` and the same `ask` that scripts have used since [ADR-032](https://github.com/prophecy1345/termchat/blob/main/docs/adr/032-ask.md): the daemon holds the unlocked identity, the question travels as an ordinary end-to-end encrypted message, and only an answer with the current code from the right device counts. The MCP server is a thin client of it. It never sees your password. The design is [ADR-049](https://github.com/prophecy1345/termchat/blob/main/docs/adr/049-mcp-pager.md).
+Underneath it is the same `termchat daemon` and the same `ask` that scripts have used since [ADR-032](https://github.com/prophecy1345/termchat.app/blob/main/docs/adr/032-ask.md): the daemon holds the unlocked identity, the question travels as an ordinary end-to-end encrypted message, and only an answer with the current code from the right device counts. The MCP server is a thin client of it. It never sees your password. The design is [ADR-049](https://github.com/prophecy1345/termchat.app/blob/main/docs/adr/049-mcp-pager.md).
 
 ## Why so little
 
@@ -62,7 +62,7 @@ To decline, send: no 4f0c19a2be7d3e81
 
 Android does not let you copy part of a message, and typing sixteen hex digits with one thumb is not something anyone wants to do twice. The code is there for a reason: it ties the answer to one question, so another contact, or an old answer, can never approve the current one. But nobody said a person has to type it.
 
-0.42 shows two buttons under such a question: **Yes** and **No**. A tap sends exactly the line you would have typed, so nothing changed on the wire or in the daemon. The buttons go away once you have answered, and one question gets one answer however fast you tap. The engine now both writes the question and finds its two answers, so the daemon and the apps cannot drift apart ([ADR-032 amendment 1](https://github.com/prophecy1345/termchat/blob/main/docs/adr/032-ask.md)).
+0.42 shows two buttons under such a question: **Yes** and **No**. A tap sends exactly the line you would have typed, so nothing changed on the wire or in the daemon. The buttons go away once you have answered, and one question gets one answer however fast you tap. The engine now both writes the question and finds its two answers, so the daemon and the apps cannot drift apart ([ADR-032 amendment 1](https://github.com/prophecy1345/termchat.app/blob/main/docs/adr/032-ask.md)).
 
 What if a contact sends text in that exact form to trick you? Then the buttons send that text back into the same chat, which you could have typed anyway. They approve nothing anywhere else.
 
@@ -82,7 +82,7 @@ In real use, one thing was off: when I sat at the laptop, every question still b
 claude mcp add termchat -- termchat mcp --to alice --phone-after 5m
 ```
 
-Now `ask` first shows the question in the agent's own window, as a yes or no dialog. Only if nobody answers there within five minutes does it go to the phone, with its one-time code, as before. The first answer wins. A tap on the phone closes the dialog on the laptop. An answer on the laptop after the phone was asked sends the phone a short line, "answered on the computer". This uses MCP elicitation, which Claude Code shows in a terminal session; with a client that cannot show such dialogs, the phone is asked at once, as before. The decision is [ADR-049, amendment 1](https://github.com/prophecy1345/termchat/blob/main/docs/adr/049-mcp-pager.md).
+Now `ask` first shows the question in the agent's own window, as a yes or no dialog. Only if nobody answers there within five minutes does it go to the phone, with its one-time code, as before. The first answer wins. A tap on the phone closes the dialog on the laptop. An answer on the laptop after the phone was asked sends the phone a short line, "answered on the computer". This uses MCP elicitation, which Claude Code shows in a terminal session; with a client that cannot show such dialogs, the phone is asked at once, as before. The decision is [ADR-049, amendment 1](https://github.com/prophecy1345/termchat.app/blob/main/docs/adr/049-mcp-pager.md).
 
 That covers questions the agent asks. Claude Code's own prompts, "allow this command?", never reach an MCP server, and answering them from a phone would make the phone a remote control for the laptop. So the [scripting guide](/docs/scripts/) has a small `Notification` hook instead: when such a prompt has waited five minutes with nobody at the laptop, the phone gets one line with the project's folder name. It is a nudge to come back, not a button.
 

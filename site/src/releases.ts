@@ -17,7 +17,7 @@ async function dates(): Promise<Record<string, Date>> {
     // Every page: past 100 releases the older ones lost their dates (audit 2026-12-12, finding 16).
     const list: { tag_name: string; published_at: string | null; draft: boolean }[] = [];
     for (let page = 1; page <= 20; page++) {
-      const r = await fetch(`https://api.github.com/repos/prophecy1345/termchat/releases?per_page=100&page=${page}`);
+      const r = await fetch(`https://api.github.com/repos/prophecy1345/termchat.app/releases?per_page=100&page=${page}`);
       if (!r.ok) return {};
       const batch: typeof list = await r.json();
       list.push(...batch);

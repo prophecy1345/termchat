@@ -40,4 +40,4 @@ lang: ru
 - **Десктоп и Android:** меню чата, **Introduce**; ответы появляются кнопками в чате с тем, кто вас знакомит.
 - **Терминал:** **Ctrl+P**, затем **o**, чтобы познакомить; **a**, **c** или **n**, чтобы ответить.
 
-Всем участникам нужна 0.32 или новее. Устройство и пределы — в [ADR-045](https://github.com/prophecy1345/termchat/blob/main/docs/adr/045-introductions.ru.md); пошаговое руководство — в [Контактах](/ru/docs/contacts/).
+Всем участникам нужна 0.32 или новее. Устройство и пределы — в [ADR-045](https://github.com/prophecy1345/termchat.app/blob/main/docs/adr/045-introductions.ru.md); пошаговое руководство — в [Контактах](/ru/docs/contacts/).

@@ -18,7 +18,7 @@ The new pace needs a relay of 0.34 or later; the public relay runs it. On an old
 
 Every chunk is still encrypted with its own Olm message, padded to the same fixed sizes, and checked before it is kept. What protects a queue from flooding is its quota (10 MiB, 1000 envelopes) and the relay's own limits, not the pace: the pace only decided how soon the quota could fill. Document chunks now have their own budget on the relay (60 at once, then 10 a second), apart from text, so a document never slows down the messages in the same chat.
 
-The honest limit: the app keeps one chunk in flight per queue and sends the next once the relay took it. Over a slow round trip, or through Tor, the round trip sets the speed, not the budget: about 5 chunks a second at 200 ms. The design and what we rejected are in [ADR-047](https://github.com/prophecy1345/termchat/blob/main/docs/adr/047-faster-documents.md).
+The honest limit: the app keeps one chunk in flight per queue and sends the next once the relay took it. Over a slow round trip, or through Tor, the round trip sets the speed, not the budget: about 5 chunks a second at 200 ms. The design and what we rejected are in [ADR-047](https://github.com/prophecy1345/termchat.app/blob/main/docs/adr/047-faster-documents.md).
 
 ## 0.34.1: 13 findings of a code review, all fixed
 

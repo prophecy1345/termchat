@@ -151,7 +151,7 @@ Steps for Linux with systemd, run as root. Give the server **an identity of its 
 
 ```sh
 # 1. termchat for every user of the server
-curl -fsSL https://raw.githubusercontent.com/prophecy1345/termchat/main/scripts/install.sh | TERMCHAT_INSTALL_DIR=/usr/local/bin sh
+curl -fsSL https://raw.githubusercontent.com/prophecy1345/termchat.app/main/scripts/install.sh | TERMCHAT_INSTALL_DIR=/usr/local/bin sh
 
 # 2. a system user that owns only this identity, its folder, and a password only it can read
 useradd --system --home-dir /var/lib/termchat-bot --shell /usr/sbin/nologin termchat-bot
@@ -340,7 +340,7 @@ Anyone who can send as Alice's primary device, including someone with her unlock
 
 ## Ask a person for a secret
 
-`termchat ask-secret` asks the same way and takes a value back: a password, a token, a key someone else holds. The value goes to stdout, exactly as sent and with no newline added, so a script takes it without it ever sitting in a file. [ADR-051](https://github.com/prophecy1345/termchat/blob/main/docs/adr/051-ask-secret.md)
+`termchat ask-secret` asks the same way and takes a value back: a password, a token, a key someone else holds. The value goes to stdout, exactly as sent and with no newline added, so a script takes it without it ever sitting in a file. [ADR-051](https://github.com/prophecy1345/termchat.app/blob/main/docs/adr/051-ask-secret.md)
 
 ```sh
 DB_PASSWORD=$(termchat ask-secret alice "staging DB password for the 02:00 migration" --timeout 10m) || exit 1
@@ -449,7 +449,7 @@ An acknowledgement only stops the reminders. It authorizes nothing on the server
 
 ## A pager for coding agents
 
-A coding agent (Claude Code, Codex, Cursor and others) can tell you on your phone that a long task is done, or ask a yes or no question and wait for your answer. `termchat mcp` is a local MCP server for it, through the running daemon. It needs Linux or macOS and a running `termchat daemon` for the same `TERMCHAT_HOME`. [ADR-049](https://github.com/prophecy1345/termchat/blob/main/docs/adr/049-mcp-pager.md)
+A coding agent (Claude Code, Codex, Cursor and others) can tell you on your phone that a long task is done, or ask a yes or no question and wait for your answer. `termchat mcp` is a local MCP server for it, through the running daemon. It needs Linux or macOS and a running `termchat daemon` for the same `TERMCHAT_HOME`. [ADR-049](https://github.com/prophecy1345/termchat.app/blob/main/docs/adr/049-mcp-pager.md)
 
 Pick where the messages go, once, in the config line. The agent cannot change it.
 
@@ -545,7 +545,7 @@ Run it with the agent identity's daemon, as `TERMCHAT_HOME=~/.termchat-agent TER
 
 ## Your own AI bot
 
-termchat has no AI inside, and nothing you write reaches a model unless you send it there. If you want one, run it as a contact of its own: [`deploy/ai-bot/termchat-ai-bot`](https://github.com/prophecy1345/termchat/blob/main/deploy/ai-bot/termchat-ai-bot) answers each message with a language model, next to a [daemon](#a-daemon-for-a-bot-that-answers) on a machine of yours. It needs only Python 3.
+termchat has no AI inside, and nothing you write reaches a model unless you send it there. If you want one, run it as a contact of its own: [`deploy/ai-bot/termchat-ai-bot`](https://github.com/prophecy1345/termchat.app/blob/main/deploy/ai-bot/termchat-ai-bot) answers each message with a language model, next to a [daemon](#a-daemon-for-a-bot-that-answers) on a machine of yours. It needs only Python 3.
 
 By default it talks to [Ollama](https://ollama.com) on the same machine, so the whole path stays yours:
 

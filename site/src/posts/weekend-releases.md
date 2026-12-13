@@ -28,4 +28,4 @@ Each of these runs from the command line, best with `termchat daemon` keeping th
 - **Alerts from your monitoring (0.25).** `termchat hook` takes webhooks from Alertmanager, Grafana, Uptime Kuma or Gatus on localhost, with a token, and passes each alert on as an encrypted message to a verified contact or a group. No Telegram bot, no Slack.
 - **On-call paging (0.25).** `termchat page` keeps reminding Alice until she answers `ack CODE`, passes the page to Bob after a while, and tells everyone who acknowledged it or that it resolved. A webhook route can page too: a firing alert opens a page, the resolved one closes it.
 
-An acknowledgement only stops the reminders: nothing a contact sends can run a command on the server. What an alert says lands in the chat history, so keep secrets out of it. [How paging works](https://github.com/prophecy1345/termchat/blob/main/docs/adr/040-paging.md)
+An acknowledgement only stops the reminders: nothing a contact sends can run a command on the server. What an alert says lands in the chat history, so keep secrets out of it. [How paging works](https://github.com/prophecy1345/termchat.app/blob/main/docs/adr/040-paging.md)

@@ -7,7 +7,7 @@ lang: en
 
 A work group mutes fast. Thirty people, three teams, a stream of messages that are mostly not for you. Then the CI breaks at night, and the two people who can fix it have the group muted like everyone else.
 
-[0.72](https://github.com/prophecy1345/termchat/releases/tag/v0.72.0) added `@all`: the admins can reach everyone, even in a muted group. That is too loud for "the backend is down". 0.73 adds the narrower call: **mention labels**.
+[0.72](https://github.com/prophecy1345/termchat.app/releases/tag/v0.72.0) added `@all`: the admins can reach everyone, even in a muted group. That is too loud for "the backend is down". 0.73 adds the narrower call: **mention labels**.
 
 ## How it works
 
@@ -32,4 +32,4 @@ Labels never leave the group. There is no search by label and no list of labels 
 - A member on 0.72 or older sees `@backend` as text and gets no alert from it until they update.
 - The terminal shows and edits labels but has no group alerts, as before; alerts come on the desktop app and Android.
 
-The design is in [ADR-072](https://github.com/prophecy1345/termchat/blob/main/docs/adr/072-group-mentions.md). The release is on [GitHub](https://github.com/prophecy1345/termchat/releases/tag/v0.73.0) and on Google Play.
+The design is in [ADR-072](https://github.com/prophecy1345/termchat.app/blob/main/docs/adr/072-group-mentions.md). The release is on [GitHub](https://github.com/prophecy1345/termchat.app/releases/tag/v0.73.0) and on Google Play.

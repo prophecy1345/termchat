@@ -1,8 +1,8 @@
 <p align="center"><img src="docs/logo/termchat-mark-dark.svg" alt="логотип termchat.app" width="160"></p>
 
 <p align="center">
-<a href="https://github.com/prophecy1345/termchat/releases/latest"><img src="https://img.shields.io/github/v/release/prophecy1345/termchat?style=for-the-badge&labelColor=181825&color=cba6f7&label=release&logo=github&logoColor=cdd6f4" alt="release"></a>
-<a href="https://github.com/prophecy1345/termchat/commits/main"><img src="https://img.shields.io/github/last-commit/prophecy1345/termchat?style=for-the-badge&labelColor=181825&color=94e2d5&label=commit&logo=git&logoColor=cdd6f4" alt="last commit"></a>
+<a href="https://github.com/prophecy1345/termchat.app/releases/latest"><img src="https://img.shields.io/github/v/release/prophecy1345/termchat.app?style=for-the-badge&labelColor=181825&color=cba6f7&label=release&logo=github&logoColor=cdd6f4" alt="release"></a>
+<a href="https://github.com/prophecy1345/termchat.app/commits/main"><img src="https://img.shields.io/github/last-commit/prophecy1345/termchat.app?style=for-the-badge&labelColor=181825&color=94e2d5&label=commit&logo=git&logoColor=cdd6f4" alt="last commit"></a>
 <a href="https://termchat.app/ru/docs/"><img src="https://img.shields.io/badge/docs-read-89b4fa?style=for-the-badge&labelColor=181825&logo=readthedocs&logoColor=cdd6f4" alt="docs"></a>
 <a href="https://play.google.com/store/apps/details?id=app.termchat"><img src="https://img.shields.io/badge/google%20play-get-a6e3a1?style=for-the-badge&labelColor=181825&logo=googleplay&logoColor=cdd6f4" alt="google play"></a>
 <a href="https://www.reddit.com/r/termchat_app/"><img src="https://img.shields.io/badge/r%2Ftermchat__app-join-fab387?style=for-the-badge&labelColor=181825&logo=reddit&logoColor=cdd6f4" alt="reddit"></a>
@@ -27,7 +27,7 @@ English: [README.md](README.md).
   то, кто с кем говорит. Свой relay — один бинарник, по желанию с onion-адресом.
 
 ```sh
-brew install prophecy1345/tap/termchat    # или: curl -fsSL https://raw.githubusercontent.com/prophecy1345/termchat/main/scripts/install.sh | sh
+brew install prophecy1345/tap/termchat    # или: curl -fsSL https://raw.githubusercontent.com/prophecy1345/termchat.app/main/scripts/install.sh | sh
 ```
 
 <p align="center"><img src="docs/demo/demo.gif" alt="демо termchat.app: два терминала переписываются, сверяют номер безопасности, termchat ask ждёт «да»" width="800"></p>
@@ -127,11 +127,11 @@ termchat.app — бесплатный некоммерческий проект 
 
 ```sh
 brew install prophecy1345/tap/termchat                       # macOS, Linux
-curl -fsSL https://raw.githubusercontent.com/prophecy1345/termchat/main/scripts/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/prophecy1345/termchat.app/main/scripts/install.sh | sh
 ```
 
 ```powershell
-irm https://raw.githubusercontent.com/prophecy1345/termchat/main/scripts/install.ps1 | iex   # Windows
+irm https://raw.githubusercontent.com/prophecy1345/termchat.app/main/scripts/install.ps1 | iex   # Windows
 ```
 
 Затем запустите `termchat`. Приложение для компьютера (`TERMCHAT_GUI=1` перед
@@ -220,7 +220,7 @@ termchat.app — для приватного общения. Он **не** пр�
 - [Руководство пользователя](docs/guide/) · [Модель угроз](docs/threat-model.ru.md) ·
   [Протокол](docs/protocol.ru.md) · [Свой relay](docs/self-host.ru.md)
 - [Решения (ADR)](docs/adr/): каждое решение по протоколу и безопасности и его цена.
-- [Вопросы и идеи: GitHub Discussions](https://github.com/prophecy1345/termchat/discussions) ·
+- [Вопросы и идеи: GitHub Discussions](https://github.com/prophecy1345/termchat.app/discussions) ·
   [Как участвовать](CONTRIBUTING.md) · [Как сообщить об уязвимости](SECURITY.md) (на английском)
 
 ## Поддержать проект

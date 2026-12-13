@@ -28,7 +28,7 @@ On Android the app is woken for each reminder, even when it is locked. Locked, i
 
 Some of you saw a document leave the sender in seconds and then take much longer to arrive, even with both phones on one Wi-Fi network. One network does not help: every byte goes through the relay. The slow side was the receiver. After every 64 KiB part it saved its whole state, every encrypted session and the whole history, before it told the relay the part had arrived. With a long history, on a phone above all, that save took longer than the time between parts.
 
-Now the receiver saves once a second and only then tells the relay. If the app stops in between, the relay delivers the last second of parts again, and nothing is lost. Anything the app sends back is still saved first. The decision and its reasoning are in [ADR-047](https://github.com/prophecy1345/termchat/blob/main/docs/adr/047-faster-documents.md).
+Now the receiver saves once a second and only then tells the relay. If the app stops in between, the relay delivers the last second of parts again, and nothing is lost. Anything the app sends back is still saved first. The decision and its reasoning are in [ADR-047](https://github.com/prophecy1345/termchat.app/blob/main/docs/adr/047-faster-documents.md).
 
 ## Also in 0.40
 

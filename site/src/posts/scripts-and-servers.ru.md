@@ -39,7 +39,7 @@ termchat recv --from alice --wait 600 --json
 **1. Установите termchat** для всех пользователей сервера (это один статический файл):
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/prophecy1345/termchat/main/scripts/install.sh | TERMCHAT_INSTALL_DIR=/usr/local/bin sh
+curl -fsSL https://raw.githubusercontent.com/prophecy1345/termchat.app/main/scripts/install.sh | TERMCHAT_INSTALL_DIR=/usr/local/bin sh
 ```
 
 **2. Системный пользователь**, которому принадлежит только личность сервера, его папка и случайный пароль, который может прочитать только он:

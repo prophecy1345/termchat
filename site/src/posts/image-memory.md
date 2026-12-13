@@ -40,4 +40,4 @@ An image above your phone's limit no longer opens in the Android viewer. It says
 
 Most phones save ordinary photos at 12 megapixels, and those open everywhere. If yours shoots at 50 megapixels, that photo was already above the 40-megapixel limit and still opens nowhere.
 
-The details are in [ADR-044, amendment 1](https://github.com/prophecy1345/termchat/blob/main/docs/adr/044-viewing-images.md). The update is out on GitHub and Homebrew and is rolling out on Google Play; the F-Droid build is still in review.
+The details are in [ADR-044, amendment 1](https://github.com/prophecy1345/termchat.app/blob/main/docs/adr/044-viewing-images.md). The update is out on GitHub and Homebrew and is rolling out on Google Play; the F-Droid build is still in review.

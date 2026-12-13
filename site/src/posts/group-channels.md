@@ -43,4 +43,4 @@ The relay fix helps every group, channels or not: a fast burst of group messages
 - Only the main admin creates, renames and deletes channels.
 - A member who stays offline until their queue is full (1,000 messages or 10 MiB) can still miss group messages, as before. A missing post is missing whole; it never turns up in another channel.
 
-The design is in [ADR-074](https://github.com/prophecy1345/termchat/blob/main/docs/adr/074-group-channels.md) and [ADR-075](https://github.com/prophecy1345/termchat/blob/main/docs/adr/075-group-fan-out-pace.md). The release is on [GitHub](https://github.com/prophecy1345/termchat/releases/tag/v0.74.0) and on Google Play.
+The design is in [ADR-074](https://github.com/prophecy1345/termchat.app/blob/main/docs/adr/074-group-channels.md) and [ADR-075](https://github.com/prophecy1345/termchat.app/blob/main/docs/adr/075-group-fan-out-pace.md). The release is on [GitHub](https://github.com/prophecy1345/termchat.app/releases/tag/v0.74.0) and on Google Play.

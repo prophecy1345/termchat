@@ -120,7 +120,7 @@ Picking a message (**Shift+Up**, **Ctrl+N**) switches to **NORMAL**: **j** and *
 
 ## Groups
 
-A small private group of up to 32 devices (32 people with one each; fewer when members use several), by invitation only ([ADR-027](https://github.com/prophecy1345/termchat/blob/main/docs/adr/027-small-private-groups.md)).
+A small private group of up to 32 devices (32 people with one each; fewer when members use several), by invitation only ([ADR-027](https://github.com/prophecy1345/termchat.app/blob/main/docs/adr/027-small-private-groups.md)).
 
 - **New group:** **Ctrl+P**, then **g**, and a name. You are its main admin.
 - **Invite:** in the group, **Ctrl+R** opens the members, **a** lists contacts you can invite. Any admin invites, only their own contacts, on a version that knows groups.
@@ -130,10 +130,10 @@ A small private group of up to 32 devices (32 people with one each; fewer when m
 - **Remove:** **Ctrl+R**, pick the member, **x** (main admin only). The group moves to a new queue; they read nothing from then on.
 - **Moderation log:** **Ctrl+R**, then **l**. It shows the verified member, admin, moderator and pin actions this device knows, newest first; it starts when this device joins and starts anew after Clear history or a rejoin. Rows whose signer cannot be verified after a catch-up gap are marked.
 - **Channels:** **Ctrl+R**, then **c**: arrows pick a channel, **Enter** opens it, **m** mutes it. The main admin also has **n** new, **e** rename, **u** and **d** to move, **x** delete. With channels the header shows the open one and the unread count of the others.
-- **Admins:** up to 4, marked "main admin" and "admin" in **Ctrl+R**. There the main admin picks a member and presses **m** to make or remove an admin, or **h** to hand the group over (then **y** to stay, **l** to leave). Another admin can only invite their own contacts, and steps down with **d**. Only the main admin removes people, sets the timer and makes admins. If the main admin leaves, the admin made first takes over. Every member's app must be updated first. Make admins only of people you trust: an admin can cut a member off at the relay ([ADR-042](https://github.com/prophecy1345/termchat/blob/main/docs/adr/042-group-admins.md)).
+- **Admins:** up to 4, marked "main admin" and "admin" in **Ctrl+R**. There the main admin picks a member and presses **m** to make or remove an admin, or **h** to hand the group over (then **y** to stay, **l** to leave). Another admin can only invite their own contacts, and steps down with **d**. Only the main admin removes people, sets the timer and makes admins. If the main admin leaves, the admin made first takes over. Every member's app must be updated first. Make admins only of people you trust: an admin can cut a member off at the relay ([ADR-042](https://github.com/prophecy1345/termchat.app/blob/main/docs/adr/042-group-admins.md)).
 - **Moderators:** in **Ctrl+R** the main admin picks an ordinary member and presses **o** to make or remove a moderator. A moderator or admin picks an ordinary member's text message and presses **d** to delete it for everyone, or picks a member and presses **t** for a timeout; the choices are exactly 1 hour, 1 day and 7 days. A removed message shows "Message removed by" and the moderator's name. A muted member's input is replaced by the local end time. The timeout is cooperative: a modified client can still write, so it is not a ban.
 - **Your group profile:** **Ctrl+P**, **y** picks your own nickname and icon in this group; see [Messages](messages.md#your-group-profile).
-- **Group emoji pack:** **Ctrl+P**, **j** (main admin: attach or remove one of your packs) and **x** (add the group's pack to yours) appear only for the main admin and in a group that has a pack; see [Emoji and packs](https://github.com/prophecy1345/termchat/blob/main/docs/emoji-packs.md#a-pack-for-a-group).
+- **Group emoji pack:** **Ctrl+P**, **j** (main admin: attach or remove one of your packs) and **x** (add the group's pack to yours) appear only for the main admin and in a group that has a pack; see [Emoji and packs](https://github.com/prophecy1345/termchat.app/blob/main/docs/emoji-packs.md#a-pack-for-a-group).
 - **Leave:** **Ctrl+D**. The others are told; the chat stays with you, read-only.
 
 A new member does not see what was said before they joined.

@@ -39,7 +39,7 @@ Steps for Linux with systemd, run as root.
 **1. Install termchat** for every user of the server (it is one static binary):
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/prophecy1345/termchat/main/scripts/install.sh | TERMCHAT_INSTALL_DIR=/usr/local/bin sh
+curl -fsSL https://raw.githubusercontent.com/prophecy1345/termchat.app/main/scripts/install.sh | TERMCHAT_INSTALL_DIR=/usr/local/bin sh
 ```
 
 **2. A system user** that owns the server's identity and nothing else, its folder, and a random password that only it can read:

@@ -9,7 +9,7 @@ lang: ru
 
 termchat.app осторожен здесь с [0.30](/ru/blog/view-images/). Полученная картинка никогда не открывается сама: вы нажимаете **View**, и только тогда её декодирует наш код на Rust, с пределами по пикселям и памяти. Без системного декодера, без превью и миниатюр. Rust исключает большинство ошибок с памятью, на которых держались те атаки. Но декодер зависит от библиотек, в которых есть немного низкоуровневого `unsafe`-кода, и ошибку там исключить нельзя.
 
-0.70 выносит этот оставшийся риск из процесса приложения на Android — по [поправке 2 к ADR-044](https://github.com/prophecy1345/termchat/blob/main/docs/adr/044-viewing-images.ru.md).
+0.70 выносит этот оставшийся риск из процесса приложения на Android — по [поправке 2 к ADR-044](https://github.com/prophecy1345/termchat.app/blob/main/docs/adr/044-viewing-images.ru.md).
 
 ## Что изменилось
 
@@ -34,4 +34,4 @@ termchat.app осторожен здесь с [0.30](/ru/blog/view-images/). П�
 - Десктоп и терминал не изменились. Десктопное приложение декодирует внутри себя, как и раньше.
 - Свои картинки, которые вы отправляете ИИ-контакту, по-прежнему готовятся в процессе приложения: это файлы, которые вы выбрали сами, а не то, что прислал контакт.
 
-Полное устройство решения, с замерами и отвергнутыми вариантами, — в [ADR-044](https://github.com/prophecy1345/termchat/blob/main/docs/adr/044-viewing-images.ru.md). Выпуск — на [GitHub](https://github.com/prophecy1345/termchat/releases/tag/v0.70.0) и в Google Play.
+Полное устройство решения, с замерами и отвергнутыми вариантами, — в [ADR-044](https://github.com/prophecy1345/termchat.app/blob/main/docs/adr/044-viewing-images.ru.md). Выпуск — на [GitHub](https://github.com/prophecy1345/termchat.app/releases/tag/v0.70.0) и в Google Play.

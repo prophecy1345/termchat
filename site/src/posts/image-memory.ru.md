@@ -40,4 +40,4 @@ lang: ru
 
 Большинство телефонов сохраняют обычные фото в 12 мегапикселях, и они открываются везде. Если ваш снимает в 50 мегапикселях, такое фото было выше предела 40 и раньше и по-прежнему нигде не открывается.
 
-Подробности — в [ADR-044, поправка 1](https://github.com/prophecy1345/termchat/blob/main/docs/adr/044-viewing-images.ru.md). Обновление уже на GitHub и в Homebrew и раскатывается в Google Play; сборка F-Droid всё ещё на проверке.
+Подробности — в [ADR-044, поправка 1](https://github.com/prophecy1345/termchat.app/blob/main/docs/adr/044-viewing-images.ru.md). Обновление уже на GitHub и в Homebrew и раскатывается в Google Play; сборка F-Droid всё ещё на проверке.

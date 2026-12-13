@@ -12,7 +12,7 @@ depends=('glibc' 'libgl' 'fontconfig' 'ttf-font' 'wayland' 'libxkbcommon' 'libxk
 optdepends=('libnotify: desktop notifications'
             'xdg-desktop-portal: desktop file dialogs with a portal backend')
 options=('!strip' '!debug')
-_release="https://github.com/prophecy1345/termchat/releases/download/v${pkgver}"
+_release="https://github.com/prophecy1345/termchat.app/releases/download/v${pkgver}"
 source_x86_64=("${_release}/termchat-v${pkgver}-x86_64-unknown-linux-musl.tar.gz"
                "${_release}/termchat-gui-v${pkgver}-x86_64-unknown-linux-gnu.tar.gz")
 sha256sums_x86_64=('4c3ce87255eb75a894ad7e0bb4c589a50338ba224d97e15f4f9a1f70018e5a88'

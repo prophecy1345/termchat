@@ -9,7 +9,7 @@ tag=$1
 sums=$2
 name=termchat
 [ "${3:-}" = gui ] && name=termchat-gui
-url="https://github.com/prophecy1345/termchat/releases/download/$tag"
+url="https://github.com/prophecy1345/termchat.app/releases/download/$tag"
 sha() {
     s=$(awk -v f="$name-$tag-$1.tar.gz" '$2 == f { print $1 }' "$sums")
     [ -n "$s" ] || { echo "no checksum for $1" >&2; exit 1; }
@@ -19,7 +19,7 @@ if [ "$name" = termchat-gui ]; then
     cat <<RUBY
 class TermchatGui < Formula
   desc "Private, end-to-end encrypted messenger: the desktop app"
-  homepage "https://github.com/prophecy1345/termchat"
+  homepage "https://github.com/prophecy1345/termchat.app"
   license "AGPL-3.0-or-later"
 
   on_macos do
@@ -77,7 +77,7 @@ fi
 cat <<RUBY
 class Termchat < Formula
   desc "Private, text-only, end-to-end encrypted messenger for the terminal"
-  homepage "https://github.com/prophecy1345/termchat"
+  homepage "https://github.com/prophecy1345/termchat.app"
   license "AGPL-3.0-or-later"
 
   on_macos do

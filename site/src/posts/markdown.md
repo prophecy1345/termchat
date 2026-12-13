@@ -31,7 +31,7 @@ This is less convenient than a tap that opens a page. It is the price of the app
 - **Nothing changes on the wire.** A message is the same encrypted text as before. The relay cannot tell formatting from plain text, and a contact on an older version sees the source, which reads fine as it is.
 - **Copy and forward keep the source**, markup included.
 
-The reasoning and the risks are in [ADR-048](https://github.com/prophecy1345/termchat/blob/main/docs/adr/048-markdown.md).
+The reasoning and the risks are in [ADR-048](https://github.com/prophecy1345/termchat.app/blob/main/docs/adr/048-markdown.md).
 
 ## Writing it
 

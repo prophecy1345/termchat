@@ -15,7 +15,7 @@ The testers were people from Reddit test-for-test swaps, Threads and a testers' 
 
 ## What is the same
 
-The Play build is the same app as the APK on the [releases page](https://github.com/prophecy1345/termchat/releases), signed with the same key. It still uses no Google services, no analytics and no trackers. Messages arrive over the app's own background connection, or through UnifiedPush if you turn on wake-ups. Google Play only delivers the file.
+The Play build is the same app as the APK on the [releases page](https://github.com/prophecy1345/termchat.app/releases), signed with the same key. It still uses no Google services, no analytics and no trackers. Messages arrive over the app's own background connection, or through UnifiedPush if you turn on wake-ups. Google Play only delivers the file.
 
 The Data safety form says what is true for the whole app: the relay keeps public keys, prekeys and the encrypted queue, nothing about you. The [privacy page](/privacy/) has the details, and how to delete everything.
 

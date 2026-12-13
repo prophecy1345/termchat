@@ -1,12 +1,12 @@
 // Every word on the page, in both languages. Keep in step with README.md and
 // README.ru.md: the site must not promise more than they do.
 
-export const REPO = "https://github.com/prophecy1345/termchat";
+export const REPO = "https://github.com/prophecy1345/termchat.app";
 export const SPONSOR = "https://github.com/sponsors/prophecy1345";
 export const PATREON = "https://www.patreon.com/termchat_app";
 export const REDDIT = "https://www.reddit.com/r/termchat_app/";
 export const PLAY = "https://play.google.com/store/apps/details?id=app.termchat";
-const RAW = "https://raw.githubusercontent.com/prophecy1345/termchat/main";
+const RAW = "https://raw.githubusercontent.com/prophecy1345/termchat.app/main";
 
 export const commands = {
   brew: "brew install prophecy1345/tap/termchat",

@@ -7,7 +7,7 @@ lang: en
 
 Most messengers know when you are online, when you were last seen and when you are typing. That is not something you chose to say. It is something your device gives away, and the server sees it for every contact at once. termchat.app has never had any of it, and still does not.
 
-What people did ask for is smaller: a way to say "on holiday until Monday" or "please don't expect an answer tonight", and to get some quiet themselves. 0.67 adds exactly that, under [ADR-068](https://github.com/prophecy1345/termchat/blob/main/docs/adr/068-status.md).
+What people did ask for is smaller: a way to say "on holiday until Monday" or "please don't expect an answer tonight", and to get some quiet themselves. 0.67 adds exactly that, under [ADR-068](https://github.com/prophecy1345/termchat.app/blob/main/docs/adr/068-status.md).
 
 ## What it is
 

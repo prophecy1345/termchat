@@ -23,7 +23,7 @@ The viewer opens over the chat: zoom with the wheel, the trackpad or a pinch, dr
 
 Only accepted contacts can send you files at all, so a stranger cannot reach your decoder. The terminal shows no images.
 
-What we do not claim: a bug in a Rust decoder is far less likely, not impossible. That is why the tap stays, and why the limits exist. The details are in [ADR-044](https://github.com/prophecy1345/termchat/blob/main/docs/adr/044-viewing-images.md) and the [threat model](https://github.com/prophecy1345/termchat/blob/main/docs/threat-model.md).
+What we do not claim: a bug in a Rust decoder is far less likely, not impossible. That is why the tap stays, and why the limits exist. The details are in [ADR-044](https://github.com/prophecy1345/termchat.app/blob/main/docs/adr/044-viewing-images.md) and the [threat model](https://github.com/prophecy1345/termchat.app/blob/main/docs/threat-model.md).
 
 ## Large files five times faster
 

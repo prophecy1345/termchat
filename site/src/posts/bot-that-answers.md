@@ -48,4 +48,4 @@ The guide has [a systemd unit and the details](/docs/scripts/).
 - **The daemon never opens a path it is given.** A document to send is read by the command, as its own user; one to save goes into a folder you name.
 - **No broadcasts, no accepting strangers**, as before: one message to one contact, and a server identity cannot let anyone in by itself.
 
-The daemon runs on Linux and macOS; Windows has no Unix sockets for it. It is not a new cryptographic protocol: the same engine, sessions and queues, only a shorter way for commands to reach them. The decision and what was rejected are in [ADR-029](https://github.com/prophecy1345/termchat/blob/main/docs/adr/029-daemon.md).
+The daemon runs on Linux and macOS; Windows has no Unix sockets for it. It is not a new cryptographic protocol: the same engine, sessions and queues, only a shorter way for commands to reach them. The decision and what was rejected are in [ADR-029](https://github.com/prophecy1345/termchat.app/blob/main/docs/adr/029-daemon.md).

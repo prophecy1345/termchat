@@ -26,7 +26,7 @@ brew install prophecy1345/tap/termchat
 **Одна команда** (macOS, Linux). Скачивает сборку для вашего компьютера, сверяет её с `SHA256SUMS` релиза и кладёт `termchat` в `~/.local/bin`:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/prophecy1345/termchat/main/scripts/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/prophecy1345/termchat.app/main/scripts/install.sh | sh
 ```
 
 Если `~/.local/bin` нет в `PATH`, скрипт напечатает строку, которую нужно добавить в `~/.zshrc` или `~/.bashrc`. Другая папка: `TERMCHAT_INSTALL_DIR=/some/folder` перед `sh`.
@@ -34,7 +34,7 @@ curl -fsSL https://raw.githubusercontent.com/prophecy1345/termchat/main/scripts/
 **Одна команда** (Windows, в PowerShell). Ставит в `%LOCALAPPDATA%\Programs\termchat` и добавляет эту папку в `PATH`:
 
 ```powershell
-irm https://raw.githubusercontent.com/prophecy1345/termchat/main/scripts/install.ps1 | iex
+irm https://raw.githubusercontent.com/prophecy1345/termchat.app/main/scripts/install.ps1 | iex
 ```
 
 Затем откройте новый терминал и запустите `termchat`. `termchat --version` показывает версию.
@@ -46,7 +46,7 @@ irm https://raw.githubusercontent.com/prophecy1345/termchat/main/scripts/install
 ```sh
 # macOS: termchat.app ставится в ~/Applications.
 # Linux: termchat-gui ставится в ~/.local/bin, с пунктом в меню.
-curl -fsSL https://raw.githubusercontent.com/prophecy1345/termchat/main/scripts/install.sh | TERMCHAT_GUI=1 sh
+curl -fsSL https://raw.githubusercontent.com/prophecy1345/termchat.app/main/scripts/install.sh | TERMCHAT_GUI=1 sh
 
 # или через Homebrew
 brew install prophecy1345/tap/termchat-gui
@@ -54,7 +54,7 @@ brew install prophecy1345/tap/termchat-gui
 
 ```powershell
 # Windows: рядом с termchat.exe, с пунктом в меню «Пуск»
-$env:TERMCHAT_GUI = 1; irm https://raw.githubusercontent.com/prophecy1345/termchat/main/scripts/install.ps1 | iex
+$env:TERMCHAT_GUI = 1; irm https://raw.githubusercontent.com/prophecy1345/termchat.app/main/scripts/install.ps1 | iex
 ```
 
 Приложение не подписано платным сертификатом Apple или Microsoft. Установленное так, как выше, оно открывается сразу. Если скачать его браузером:
@@ -72,14 +72,14 @@ Android 8.1 или новее; сервисы Google не нужны.
 
 [Установите из Google Play](https://play.google.com/store/apps/details?id=app.termchat) или поставьте APK сами:
 
-1. Скачайте `termchat-<версия>-android-arm64.apk` со страницы [релизов](https://github.com/prophecy1345/termchat/releases).
+1. Скачайте `termchat-<версия>-android-arm64.apk` со страницы [релизов](https://github.com/prophecy1345/termchat.app/releases).
 2. Откройте его. Android один раз попросит разрешить установку из браузера.
 
 Google Play обновляет приложение сам. Установленный APK показывает отметку в списке чатов, когда выходит новая версия. Сборка для F-Droid на подходе, с той же подписью.
 
 ## Вручную
 
-Скачайте архив для своего компьютера со страницы [релизов](https://github.com/prophecy1345/termchat/releases). В каждом — `termchat` и `termchat-relay`, сервер.
+Скачайте архив для своего компьютера со страницы [релизов](https://github.com/prophecy1345/termchat.app/releases). В каждом — `termchat` и `termchat-relay`, сервер.
 
 | Ваш компьютер | Архив |
 |---|---|
@@ -117,8 +117,10 @@ Google Play обновляет приложение сам. Установлен
 2. **Происхождение.** С помощью GitHub CLI:
 
    ```sh
-   gh attestation verify termchat-<версия>-<платформа>.tar.gz --repo prophecy1345/termchat
+   gh attestation verify termchat-<версия>-<платформа>.tar.gz --repo prophecy1345/termchat.app
    ```
+
+   После 0.78.0 репозиторий переименован из `termchat` в `termchat.app`. Файлы 0.78.0 и раньше проверяются с `--repo prophecy1345/termchat`.
 
    Это доказывает, что файл собран процессом выпуска этого репозитория из известного коммита (Sigstore; доверять каким-то ключам не нужно). Работает для архивов, APK и пакета для Android.
 
@@ -129,7 +131,7 @@ Google Play обновляет приложение сам. Установлен
 4. **Соберите сами.** Сборки для Linux и приложение для Android воспроизводимы: каждый релиз собирается дважды на разных машинах и публикуется, только если байты совпали. Чтобы проверить сборку для Linux самому, нужны [zig](https://ziglang.org) и `cargo install cargo-zigbuild`:
 
    ```sh
-   git clone https://github.com/prophecy1345/termchat && cd termchat
+   git clone https://github.com/prophecy1345/termchat.app && cd termchat
    git checkout v<версия> && git submodule update --init
    BUILD=zigbuild scripts/build-release.sh x86_64-unknown-linux-musl
    sha256sum target/x86_64-unknown-linux-musl/release/termchat target/x86_64-unknown-linux-musl/release/termchat-relay

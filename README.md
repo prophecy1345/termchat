@@ -1,8 +1,8 @@
 <p align="center"><img src="docs/logo/termchat-mark-dark.svg" alt="termchat.app logo" width="160"></p>
 
 <p align="center">
-<a href="https://github.com/prophecy1345/termchat/releases/latest"><img src="https://img.shields.io/github/v/release/prophecy1345/termchat?style=for-the-badge&labelColor=181825&color=cba6f7&label=release&logo=github&logoColor=cdd6f4" alt="release"></a>
-<a href="https://github.com/prophecy1345/termchat/commits/main"><img src="https://img.shields.io/github/last-commit/prophecy1345/termchat?style=for-the-badge&labelColor=181825&color=94e2d5&label=commit&logo=git&logoColor=cdd6f4" alt="last commit"></a>
+<a href="https://github.com/prophecy1345/termchat.app/releases/latest"><img src="https://img.shields.io/github/v/release/prophecy1345/termchat.app?style=for-the-badge&labelColor=181825&color=cba6f7&label=release&logo=github&logoColor=cdd6f4" alt="release"></a>
+<a href="https://github.com/prophecy1345/termchat.app/commits/main"><img src="https://img.shields.io/github/last-commit/prophecy1345/termchat.app?style=for-the-badge&labelColor=181825&color=94e2d5&label=commit&logo=git&logoColor=cdd6f4" alt="last commit"></a>
 <a href="https://termchat.app/docs/"><img src="https://img.shields.io/badge/docs-read-89b4fa?style=for-the-badge&labelColor=181825&logo=readthedocs&logoColor=cdd6f4" alt="docs"></a>
 <a href="https://play.google.com/store/apps/details?id=app.termchat"><img src="https://img.shields.io/badge/google%20play-get-a6e3a1?style=for-the-badge&labelColor=181825&logo=googleplay&logoColor=cdd6f4" alt="google play"></a>
 <a href="https://www.reddit.com/r/termchat_app/"><img src="https://img.shields.io/badge/r%2Ftermchat__app-join-fab387?style=for-the-badge&labelColor=181825&logo=reddit&logoColor=cdd6f4" alt="reddit"></a>
@@ -28,7 +28,7 @@ Website: [termchat.app](https://termchat.app).
   you like.
 
 ```sh
-brew install prophecy1345/tap/termchat    # or: curl -fsSL https://raw.githubusercontent.com/prophecy1345/termchat/main/scripts/install.sh | sh
+brew install prophecy1345/tap/termchat    # or: curl -fsSL https://raw.githubusercontent.com/prophecy1345/termchat.app/main/scripts/install.sh | sh
 ```
 
 <p align="center"><img src="docs/demo/demo.gif" alt="termchat.app demo: two terminals chat, compare safety numbers, and termchat ask waits for a yes" width="800"></p>
@@ -127,11 +127,11 @@ Full details: [docs/threat-model.md](docs/threat-model.md).
 
 ```sh
 brew install prophecy1345/tap/termchat                       # macOS, Linux
-curl -fsSL https://raw.githubusercontent.com/prophecy1345/termchat/main/scripts/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/prophecy1345/termchat.app/main/scripts/install.sh | sh
 ```
 
 ```powershell
-irm https://raw.githubusercontent.com/prophecy1345/termchat/main/scripts/install.ps1 | iex   # Windows
+irm https://raw.githubusercontent.com/prophecy1345/termchat.app/main/scripts/install.ps1 | iex   # Windows
 ```
 
 Then run `termchat`. The desktop app (`TERMCHAT_GUI=1` before `sh`, or
@@ -220,7 +220,7 @@ send. Not message contents, not nicknames, not who talks to whom, not IP history
   [Protocol](docs/protocol.md) · [Running a relay](docs/self-host.md)
 - [Decisions (ADRs)](docs/adr/): every protocol and security choice, with what it
   costs.
-- [Questions and ideas: GitHub Discussions](https://github.com/prophecy1345/termchat/discussions) ·
+- [Questions and ideas: GitHub Discussions](https://github.com/prophecy1345/termchat.app/discussions) ·
   [Contributing](CONTRIBUTING.md) · [Security policy: how to report a vulnerability](SECURITY.md)
 
 ## Support the project

@@ -23,7 +23,7 @@ termchat.app 0.29 научился передавать большие доку�
 
 Присылать файлы могут только принятые контакты, так что незнакомец до вашего декодера не доберётся. Терминал картинок не показывает.
 
-Чего мы не обещаем: ошибка в декодере на Rust гораздо менее вероятна, но не невозможна. Поэтому остаётся нажатие и поэтому есть пределы. Подробности — в [ADR-044](https://github.com/prophecy1345/termchat/blob/main/docs/adr/044-viewing-images.ru.md) и в [модели угроз](https://github.com/prophecy1345/termchat/blob/main/docs/threat-model.ru.md).
+Чего мы не обещаем: ошибка в декодере на Rust гораздо менее вероятна, но не невозможна. Поэтому остаётся нажатие и поэтому есть пределы. Подробности — в [ADR-044](https://github.com/prophecy1345/termchat.app/blob/main/docs/adr/044-viewing-images.ru.md) и в [модели угроз](https://github.com/prophecy1345/termchat.app/blob/main/docs/threat-model.ru.md).
 
 ## Большие файлы в пять раз быстрее
 

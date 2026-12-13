@@ -40,4 +40,4 @@ Carol also learns Bob's nickname and fingerprint when she is asked, before Bob h
 - **Desktop and Android:** the chat menu, **Introduce**; the answers appear as buttons in the chat with the person who introduced you.
 - **Terminal:** **Ctrl+P**, then **o** to introduce; **a**, **c** or **n** to answer.
 
-Everyone involved needs 0.32 or later. The design and its limits are in [ADR-045](https://github.com/prophecy1345/termchat/blob/main/docs/adr/045-introductions.md); the step-by-step guide is in [Contacts](/docs/contacts/).
+Everyone involved needs 0.32 or later. The design and its limits are in [ADR-045](https://github.com/prophecy1345/termchat.app/blob/main/docs/adr/045-introductions.md); the step-by-step guide is in [Contacts](/docs/contacts/).
