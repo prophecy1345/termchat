@@ -9,24 +9,30 @@ use termchat_relay::{Limits, Rate};
 #[track_caller]
 fn advance<'a>(
     peers: &'a mut [&mut Engine],
-    mut done: impl FnMut(&mut [&mut Engine]) -> bool + 'a,
+    done: impl FnMut(&mut [&mut Engine]) -> bool + 'a,
 ) -> impl Future<Output = ()> + 'a {
-    let caller = std::panic::Location::caller();
-    async move {
-        let deadline = Instant::now() + Duration::from_secs(20);
-        while !done(peers) {
-            assert!(
-                Instant::now() < deadline,
-                "group scenario timed out at {caller}"
-            );
-            for e in peers.iter_mut() {
-                while let Ok(ev) = e.events.try_recv() {
-                    e.on_relay(ev);
-                }
-                e.tick();
+    wait_until(peers, 20, std::panic::Location::caller(), done)
+}
+
+async fn wait_until(
+    peers: &mut [&mut Engine],
+    secs: u64,
+    caller: &std::panic::Location<'_>,
+    mut done: impl FnMut(&mut [&mut Engine]) -> bool,
+) {
+    let deadline = Instant::now() + Duration::from_secs(secs);
+    while !done(peers) {
+        assert!(
+            Instant::now() < deadline,
+            "group scenario timed out at {caller}"
+        );
+        for e in peers.iter_mut() {
+            while let Ok(ev) = e.events.try_recv() {
+                e.on_relay(ev);
             }
-            tokio::time::sleep(Duration::from_millis(15)).await;
+            e.tick();
         }
+        tokio::time::sleep(Duration::from_millis(15)).await;
     }
 }
 
@@ -62,12 +68,18 @@ fn cli(home: &Path, args: &[&str], input: Option<&str>) -> Child {
 struct Child(Option<std::process::Child>);
 
 impl Child {
-    async fn output(mut self, peers: &mut [&mut Engine]) -> Output {
-        advance(peers, |_| {
-            self.0.as_mut().unwrap().try_wait().unwrap().is_some()
-        })
-        .await;
-        self.0.take().unwrap().wait_with_output().unwrap()
+    /// A CLI waits for the relay up to its own 60 s timeout, and a loaded
+    /// CI runner unlocks state slowly, so a child gets that long.
+    #[track_caller]
+    fn output<'a>(mut self, peers: &'a mut [&mut Engine]) -> impl Future<Output = Output> + 'a {
+        let caller = std::panic::Location::caller();
+        async move {
+            wait_until(peers, 60, caller, |_| {
+                self.0.as_mut().unwrap().try_wait().unwrap().is_some()
+            })
+            .await;
+            self.0.take().unwrap().wait_with_output().unwrap()
+        }
     }
 
     async fn stop(self, peers: &mut [&mut Engine]) {
