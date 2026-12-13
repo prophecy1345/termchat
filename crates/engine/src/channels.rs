@@ -69,6 +69,7 @@ impl data::Group {
             .max_by_key(|w| (w.seq, w.device));
         confirmed.is_some_and(|w| w.channels.iter().any(|c| c.id == channel && c.admins_only))
             && !self.admin_keys().contains(&who)
+            && !self.speaker(channel, who)
     }
 
     pub(super) fn allows_row(&self, m: &data::Msg, who: Ed25519Key) -> bool {
@@ -3097,6 +3098,263 @@ mod tests {
         assert!(!e.group_replies_only(g, news));
         e.group_body(g, member, post(11));
         assert_eq!(e.data.groups[g].messages.last().unwrap().id, Some(11));
+        drop(e);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    fn rules_body(
+        gid: proto::GroupId,
+        channel: [u8; 16],
+        seq: u64,
+        device: Ed25519Key,
+        slow: u16,
+        speakers: Vec<Ed25519Key>,
+    ) -> Body {
+        Body::ChannelRules {
+            group: gid,
+            channel,
+            seq,
+            device,
+            slow,
+            speakers,
+        }
+    }
+
+    /// ADR-074 I16: only the main admin's rules count, speakers only on a
+    /// stage and only while members and not admins, rules may come before
+    /// their channel, and a copy never undoes a heard write.
+    #[tokio::test]
+    async fn stage_speakers_follow_the_main_admins_rules() {
+        let (mut e, dir) = offline("stage");
+        let (g, main, helper, moderator, member) = channel_group(&mut e);
+        let gid = e.data.groups[g].id;
+        let (news, general) = ([1; 16], proto::GENERAL_CHANNEL);
+        let me = e.identity_key();
+        hear_channels(&mut e, g, main, 1, vec![channel(1, "news")]);
+        e.group_body(g, main, announcements(gid, main));
+        // Not the main admin, speakers outside a stage, a bad interval.
+        e.group_body(g, helper, rules_body(gid, news, 3, helper, 0, vec![member]));
+        e.group_body(
+            g,
+            moderator,
+            rules_body(gid, news, 3, moderator, 0, vec![member]),
+        );
+        e.group_body(g, main, rules_body(gid, general, 3, main, 0, vec![member]));
+        e.group_body(g, main, rules_body(gid, news, 3, main, 5, vec![member]));
+        // Speakers that beat the stage flag are kept and count once it comes.
+        let open = [3; 16];
+        let news_stage = proto::Channel {
+            admins_only: true,
+            ..channel(1, "news")
+        };
+        e.group_body(
+            g,
+            main,
+            Body::GroupChannelsV2 {
+                group: gid,
+                seq: 3,
+                device: main,
+                channels: vec![news_stage.clone(), channel(3, "open")],
+            },
+        );
+        e.group_body(g, main, rules_body(gid, open, 3, main, 0, vec![member]));
+        assert!(e.data.groups[g].speaker(open, member));
+        assert!(!e.data.groups[g].restricted(open, member));
+        e.data.groups[g].channel_rules_heard.clear();
+        e.data.groups[g].channel_rules.clear();
+        e.data.groups[g].modlog.clear();
+        assert!(e.data.groups[g].channel_rules_heard.is_empty());
+        let post = |id| in_ch(news, text_body(id, None, "talk"));
+        e.group_body(g, member, post(1));
+        assert!(e.data.groups[g].messages.is_empty());
+        e.group_body(g, main, rules_body(gid, news, 3, main, 0, vec![member, me]));
+        e.group_body(g, member, post(2));
+        e.group_body(g, moderator, post(3));
+        assert_eq!(e.data.groups[g].messages.len(), 1);
+        assert!(!e.group_replies_only(g, news));
+        e.send_group_in_channel(g, news, "on stage").unwrap();
+        let speakers = e.data.groups[g]
+            .modlog
+            .iter()
+            .filter(|r| {
+                matches!(
+                    r.event,
+                    data::ModLogEvent::ChannelSpeaker { speaker: true, .. }
+                )
+            })
+            .count();
+        assert_eq!(speakers, 2);
+        // An older write and a copy change nothing.
+        e.group_body(g, main, rules_body(gid, news, 2, main, 0, vec![]));
+        e.take_register(g, main, rules_body(gid, news, 9, main, 0, vec![]), false);
+        assert_eq!(e.data.groups[g].rules(&news).unwrap().seq, 3);
+        // A speaker who leaves the roster is no speaker any more.
+        if let Some(r) = e.data.groups[g].roster.as_mut() {
+            r.members.retain(|m| m.ed25519 != member);
+        }
+        e.group_body(g, member, post(4));
+        assert_eq!(e.data.groups[g].messages.len(), 2);
+        // Rules ahead of their channel wait for it.
+        let later = [2; 16];
+        e.group_body(g, main, rules_body(gid, later, 4, main, 0, vec![me]));
+        assert!(e.data.groups[g].rules(&later).is_some());
+        let restored: data::Group =
+            serde_json::from_slice(&serde_json::to_vec(&e.data.groups[g]).unwrap()).unwrap();
+        assert_eq!(
+            restored.channel_rules_heard,
+            e.data.groups[g].channel_rules_heard
+        );
+        let stage = proto::Channel {
+            admins_only: true,
+            ..channel(2, "stage")
+        };
+        e.group_body(
+            g,
+            main,
+            Body::GroupChannelsV2 {
+                group: gid,
+                seq: 5,
+                device: main,
+                channels: vec![news_stage, stage],
+            },
+        );
+        assert!(!e.group_replies_only(g, later));
+        drop(e);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// ADR-074 I16: the main admin's own write is checked, queued, shown
+    /// before it is heard, rolled back, sent again after a restart, and only
+    /// confirmed rules go out as catch-up copies.
+    #[tokio::test]
+    async fn the_main_admins_rules_queue_roll_back_and_requeue() {
+        let (mut e, dir) = offline("rules-admin");
+        let (g, _, helper, _, member) = channel_group(&mut e);
+        let me = e.identity_key();
+        let group = &mut e.data.groups[g];
+        group.roster.as_mut().unwrap().admin = me;
+        group.admins[0].signer = me;
+        group.admins[0].admins = vec![me, helper];
+        let news = [1; 16];
+        e.set_group_channels(
+            g,
+            vec![proto::Channel {
+                admins_only: true,
+                ..channel(1, "news")
+            }],
+        )
+        .unwrap();
+        let general = proto::GENERAL_CHANNEL;
+        assert!(e.set_channel_rules(g, general, 30, vec![member]).is_err());
+        assert!(e.set_channel_rules(g, news, 30, vec![helper]).is_err());
+        assert!(e.set_channel_rules(g, news, 7, vec![]).is_err());
+        assert!(e.set_channel_rules(g, [9; 16], 30, vec![]).is_err());
+        e.set_channel_rules(g, news, 30, vec![member]).unwrap();
+        let queued = |e: &Engine| {
+            e.data.groups[g]
+                .outbox
+                .iter()
+                .filter(|b| matches!(b, Body::ChannelRules { .. }))
+                .count()
+        };
+        assert_eq!(queued(&e), 1);
+        assert_eq!(e.data.groups[g].shown_rules(&news).unwrap().slow, 30);
+        assert!(e.data.groups[g].rules(&news).is_none());
+        assert!(e.rules_copies(g, &member).is_empty());
+        e.data.groups[g].rollback_rules();
+        assert_eq!(queued(&e), 0);
+        assert!(e.data.groups[g].shown_rules(&news).is_none());
+        e.set_channel_rules(g, news, 60, vec![]).unwrap();
+        e.data.groups[g].outbox.clear();
+        e.requeue_unheard_rules();
+        e.requeue_unheard_rules();
+        assert_eq!(queued(&e), 1);
+        // Our echo confirms it; then a member gets one copy.
+        let gid = e.data.groups[g].id;
+        let seq = e.data.groups[g].shown_rules(&news).unwrap().seq;
+        let own = e.me();
+        e.take_register(g, own, rules_body(gid, news, seq, own, 60, vec![]), true);
+        assert_eq!(e.data.groups[g].rules(&news).unwrap().slow, 60);
+        assert_eq!(e.rules_copies(g, &member).len(), 1);
+        e.data.groups[g].erase_rules();
+        assert!(e.data.groups[g].channel_rules.is_empty() && queued(&e) == 0);
+        drop(e);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// ADR-074 I16: copies of the rules skip a device known to be older,
+    /// go to one of unknown level, and a failed send marks nobody as served.
+    #[tokio::test]
+    async fn rules_catch_up_only_devices_that_read_them() {
+        let (mut e, dir) = offline("rules-copy");
+        let (g, ..) = channel_group(&mut e);
+        let me = e.me();
+        e.data.groups[g].admins[0].admins = vec![me];
+        e.data.groups[g].roster.as_mut().unwrap().admin = me;
+        let linked = [9; 32];
+        add_linked_device(&mut e, g, me, linked);
+        e.data.groups[g].channel_rules_heard = vec![data::ChannelRulesWrite {
+            channel: proto::GENERAL_CHANNEL,
+            seq: 5,
+            device: me,
+            slow: 60,
+            speakers: vec![],
+        }];
+        let i = e.data.push_person(data::Contact {
+            key: linked,
+            own: true,
+            verified: true,
+            ..Default::default()
+        });
+        assert_eq!(e.rules_copies(g, &linked).len(), 1);
+        e.data.contacts[i].understands = proto::ANNOUNCEMENTS_LEVEL;
+        assert!(e.rules_copies(g, &linked).is_empty());
+        e.data.contacts[i].understands = proto::CHANNEL_RULES_LEVEL;
+        assert_eq!(e.rules_copies(g, &linked).len(), 1);
+        // No session here: the copy does not go, so it is not marked sent.
+        e.catch_up_rules(i, proto::ANNOUNCEMENTS_LEVEL);
+        assert!(e.data.groups[g].rules_sent.is_empty());
+        e.data.groups[g].rules_sent.push(linked);
+        assert!(e.rules_copies(g, &linked).is_empty());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// ADR-074 I16: slow mode stops only our own new content; edits pass,
+    /// others' posts all show, a send for later waits, and admins and
+    /// moderators are not slowed.
+    #[tokio::test]
+    async fn slow_mode_holds_only_our_new_content() {
+        let (mut e, dir) = offline("slow");
+        let (g, main, _, _, member) = channel_group(&mut e);
+        let gid = e.data.groups[g].id;
+        let general = proto::GENERAL_CHANNEL;
+        e.group_body(g, main, rules_body(gid, general, 3, main, 30, vec![]));
+        assert!(
+            e.data.groups[g]
+                .modlog
+                .iter()
+                .any(|r| matches!(r.event, data::ModLogEvent::ChannelSlow { slow: 30, .. }))
+        );
+        e.send_group(g, "one").unwrap();
+        let refused = e.send_group(g, "two").unwrap_err();
+        assert!(refused.starts_with("Slow mode"), "{refused}");
+        assert!(e.send_group_file(g, "a.txt", vec![1]).is_err());
+        e.edit_group_message(g, 0, "one, edited").unwrap();
+        e.group_body(g, member, text_body(1, None, "a"));
+        e.group_body(g, member, text_body(2, None, "b"));
+        assert_eq!(e.data.groups[g].messages.len(), 3);
+        e.send_group_later(g, "planned", now() + 60).unwrap();
+        e.data.groups[g].later[0].at = now();
+        e.tick();
+        assert_eq!(e.data.groups[g].later.len(), 1);
+        e.data.groups[g].messages[0].at -= 31;
+        e.tick();
+        assert!(e.data.groups[g].later.is_empty());
+        assert_eq!(e.data.groups[g].messages.len(), 4);
+        // A moderator writes freely.
+        let me = e.identity_key();
+        e.data.groups[g].moderators[0].moderators.push(me);
+        e.send_group(g, "free").unwrap();
         drop(e);
         std::fs::remove_dir_all(dir).unwrap();
     }

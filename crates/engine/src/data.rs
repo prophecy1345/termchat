@@ -342,6 +342,26 @@ pub enum ModLogEvent {
         name: String,
         admins_only: bool,
     },
+    /// ADR-074 I16: the main admin set `channel`'s slow mode, 0 for off.
+    ChannelSlow {
+        by: Ed25519Key,
+        seq: u64,
+        device: Ed25519Key,
+        channel: [u8; 16],
+        name: String,
+        slow: u16,
+    },
+    /// ADR-074 I16: the main admin made `member` a speaker on the stage
+    /// `channel`, or took the role back.
+    ChannelSpeaker {
+        by: Ed25519Key,
+        seq: u64,
+        device: Ed25519Key,
+        channel: [u8; 16],
+        name: String,
+        member: Ed25519Key,
+        speaker: bool,
+    },
     /// ADR-074: a channel write heard from the group changed the relative
     /// order of the channels that stayed.
     ChannelsReordered {
@@ -613,6 +633,16 @@ pub struct Group {
     /// ADR-074: devices our one-to-one catch-up copy already went to.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub channels_sent: Vec<Ed25519Key>,
+    /// ADR-074 I16: each channel's rules as shown; our own may be unsent.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub channel_rules: Vec<ChannelRulesWrite>,
+    /// ADR-074 I16: the rules heard from the group or the main admin's copy;
+    /// reception, slow mode and catch-up go by these.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub channel_rules_heard: Vec<ChannelRulesWrite>,
+    /// ADR-074 I16: devices our catch-up copies of the rules went to.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub rules_sent: Vec<Ed25519Key>,
     /// ADR-074: local quiet settings by channel id.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub channel_mutes: Vec<ChannelMute>,
@@ -644,6 +674,17 @@ pub struct GroupChannelsWrite {
     pub device: Ed25519Key,
     pub channels: Vec<termchat_proto::Channel>,
     pub broadcast: bool,
+}
+
+/// ADR-074 I16: one channel's slow mode (seconds, 0 off) and stage speakers,
+/// the last write that won the `(seq, device)` ordering.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChannelRulesWrite {
+    pub channel: [u8; 16],
+    pub seq: u64,
+    pub device: Ed25519Key,
+    pub slow: u16,
+    pub speakers: Vec<Ed25519Key>,
 }
 
 /// ADR-074: a local quiet setting of one channel; `u64::MAX` is always.
@@ -872,6 +913,7 @@ impl Group {
                     self.profiles_sent.retain(|d| !devices.contains(d));
                     self.labels_sent.retain(|d| !devices.contains(d));
                     self.channels_sent.retain(|d| !devices.contains(d));
+                    self.rules_sent.retain(|d| !devices.contains(d));
                     self.packs_sent.retain(|d| !devices.contains(d));
                     self.former.retain(|(k, _)| *k != m.ed25519);
                     self.former.push((m.ed25519, name));
@@ -2101,6 +2143,7 @@ impl Data {
             g.unreadable = 0;
             g.rollback_registers();
             g.channels_sent.clear();
+            g.rules_sent.clear();
             let active: Vec<_> = g
                 .channels
                 .as_ref()

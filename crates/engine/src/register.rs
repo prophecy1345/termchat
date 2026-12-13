@@ -6,11 +6,13 @@ impl Group {
     pub(crate) fn rollback_registers(&mut self) {
         Labels::rollback(self);
         Channels::rollback(self);
+        self.rollback_rules();
     }
 
     pub(super) fn erase_registers(&mut self) {
         Labels::erase(self);
         Channels::erase(self);
+        self.erase_rules();
         self.channel_mutes.clear();
     }
 }
@@ -31,6 +33,9 @@ impl Engine {
         body: Body,
         broadcast: bool,
     ) {
+        if matches!(body, Body::ChannelRules { .. }) {
+            return self.take_rules(g, from, body, broadcast);
+        }
         let state = &mut self.data.groups[g];
         if matches!(body, Body::GroupLabels { .. }) {
             Labels::take(state, from, body, broadcast);
@@ -42,6 +47,7 @@ impl Engine {
     pub(super) fn catch_up_registers(&mut self, i: usize, previous: u16) {
         Labels::catch_up(self, i, previous);
         Channels::catch_up(self, i, previous);
+        self.catch_up_rules(i, previous);
     }
 }
 

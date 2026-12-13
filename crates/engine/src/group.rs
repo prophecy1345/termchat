@@ -1042,6 +1042,7 @@ impl Engine {
             .map_or(channel, |row| group.messages[row].channel);
         self.check_channel_action(g, channel, reply_to)
             .map_err(Refused)?;
+        self.check_slow(g, channel).map_err(Refused)?;
         let thread_only = self.group_replies_only(g, channel);
         let id = getrandom::u64().map_err(|e| State(e.to_string()))?;
         if group.messages.iter().any(|m| m.mine && m.id == Some(id)) {
@@ -1543,6 +1544,7 @@ impl Engine {
             return Err("you are muted in this group".into());
         }
         self.check_group_channel_write(g, channel)?;
+        self.check_slow(g, channel)?;
         let name = name.trim();
         proto::check_file_name(name).map_err(|_| "this file name cannot be sent")?;
         if bytes.is_empty() {
@@ -2282,6 +2284,7 @@ impl Engine {
         match body {
             Body::GroupLabels { .. } => |s| &mut s.labels_sent,
             Body::GroupChannels { .. } | Body::GroupChannelsV2 { .. } => |s| &mut s.channels_sent,
+            Body::ChannelRules { .. } => |s| &mut s.rules_sent,
             Body::GroupPack { .. } => |s| &mut s.packs_sent,
             _ => |s| &mut s.profiles_sent,
         }
@@ -2334,12 +2337,16 @@ impl Engine {
                     Channels::copy_for(self, g, &m.ed25519),
                     self.pack_copy_for(g, &m.ed25519),
                 ];
+                let rules = self.rules_copies(g, &m.ed25519);
                 let owner = owner.filter(|_| contact.is_none());
                 if self.send_to_member(owner, m.ed25519, body) {
-                    for copy in copies.into_iter().flatten() {
+                    for copy in copies.into_iter().flatten().chain(rules) {
                         let sent = Self::copy_sent_list(&copy);
                         if self.send_to_member(owner, m.ed25519, copy) {
-                            sent(&mut self.data.groups[g]).push(m.ed25519);
+                            let sent = sent(&mut self.data.groups[g]);
+                            if !sent.contains(&m.ed25519) {
+                                sent.push(m.ed25519);
+                            }
                         }
                     }
                     self.data.groups[g].shared.push(m.ed25519);
@@ -2409,6 +2416,9 @@ impl Engine {
             .retain(|k| members.iter().any(|m| m.ed25519 == *k));
         self.data.groups[g]
             .channels_sent
+            .retain(|k| members.iter().any(|m| m.ed25519 == *k));
+        self.data.groups[g]
+            .rules_sent
             .retain(|k| members.iter().any(|m| m.ed25519 == *k));
         let mut core = self.core();
         let at = core.group_index(&gid).unwrap_or(0);
@@ -2665,7 +2675,8 @@ impl Engine {
                         Labels::copy_for(self, g, &m.ed25519),
                         Channels::copy_for(self, g, &m.ed25519),
                     ];
-                    for copy in copies.into_iter().flatten() {
+                    let rules = self.rules_copies(g, &m.ed25519);
+                    for copy in copies.into_iter().flatten().chain(rules) {
                         let sent_list = Self::copy_sent_list(&copy);
                         let sealed = {
                             let mut core = self.core();
@@ -2685,8 +2696,10 @@ impl Engine {
                                     envelope: copy,
                                 },
                             ) {
-                                let sent = &mut self.data.groups[g];
-                                sent_list(sent).push(m.ed25519);
+                                let sent = sent_list(&mut self.data.groups[g]);
+                                if !sent.contains(&m.ed25519) {
+                                    sent.push(m.ed25519);
+                                }
                                 self.persist();
                             }
                         }
@@ -5242,6 +5255,37 @@ impl Engine {
                         Some(format!("#{channel}")),
                         false,
                     ),
+                    ModLogEvent::ChannelSlow {
+                        by,
+                        name: channel,
+                        slow,
+                        ..
+                    } => (
+                        name(&by),
+                        if slow == 0 {
+                            "turned slow mode off in the channel".to_string()
+                        } else {
+                            format!("set slow mode to {} in the channel", slow_label(slow))
+                        },
+                        Some(format!("#{channel}")),
+                        false,
+                    ),
+                    ModLogEvent::ChannelSpeaker {
+                        by,
+                        name: channel,
+                        member,
+                        speaker,
+                        ..
+                    } => (
+                        name(&by),
+                        if speaker {
+                            format!("made a speaker in #{channel}")
+                        } else {
+                            format!("took the speaker role in #{channel} from")
+                        },
+                        Some(name(&member)),
+                        false,
+                    ),
                     ModLogEvent::ChannelsReordered { by, .. } => {
                         (name(&by), "reordered the channels".to_string(), None, false)
                     }
@@ -5883,6 +5927,7 @@ impl Engine {
             | Body::GroupLabels { .. }
             | Body::GroupChannels { .. }
             | Body::GroupChannelsV2 { .. }
+            | Body::ChannelRules { .. }
             | Body::GroupPack { .. }) => self.group_from(from, None, body),
             _ => {}
         }
@@ -6130,7 +6175,8 @@ impl Engine {
             }
             body @ (Body::GroupLabels { group, .. }
             | Body::GroupChannels { group, .. }
-            | Body::GroupChannelsV2 { group, .. }) => {
+            | Body::GroupChannelsV2 { group, .. }
+            | Body::ChannelRules { group, .. }) => {
                 if let Some(g) = self.data.groups.iter().position(|x| x.id == group) {
                     self.take_register(g, from, body, false);
                 }

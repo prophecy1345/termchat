@@ -39,6 +39,9 @@ pub use large::{DocumentRead, PendingOffer, SealedOffer};
 mod ai_impl;
 #[path = "channels.rs"]
 mod channels;
+#[path = "rules.rs"]
+mod rules;
+pub use rules::slow_label;
 #[path = "labels.rs"]
 mod labels;
 #[path = "notes.rs"]
@@ -1274,6 +1277,7 @@ impl Engine {
         engine.requeue_unheard_packs();
         Labels::requeue_unheard(&mut engine);
         Channels::requeue_unheard(&mut engine);
+        engine.requeue_unheard_rules();
         // ADR-051 amendment 1, addition: late answers kept before it.
         if engine.data.redact_secrets() | ai_outbox {
             engine.persist();
@@ -4030,6 +4034,8 @@ impl Engine {
                     !l.remind
                         && !muted
                         && l.at <= t
+                        // ADR-074 I16: a send for later waits out slow mode.
+                        && group.slow_wait(l.channel, self.identity_key(), t).is_none()
                         && (l.channel == proto::GENERAL_CHANNEL
                             || group.left
                             || (group.channel_write_open(&l.channel)
