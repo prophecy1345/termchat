@@ -16,6 +16,30 @@ const PASSWORD: &str = "correct horse battery staple violin";
 #[path = "cli/groups.rs"]
 mod groups;
 
+/// A started `termchat`, killed and reaped however the test ends: a failed
+/// assert must not leave a daemon running (audit 2026-12-13, finding 12).
+struct Reap(std::process::Child);
+
+impl Drop for Reap {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+impl std::ops::Deref for Reap {
+    type Target = std::process::Child;
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl std::ops::DerefMut for Reap {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.0
+    }
+}
+
 async fn start_relay() -> String {
     start_relay_with(Limits::default()).await
 }
@@ -72,7 +96,9 @@ async fn termchat(phone: &mut Engine, home: &Path, args: &[&str]) -> Output {
 }
 
 async fn pump(phone: &mut Engine, mut done: impl FnMut(&Engine) -> bool) {
-    let deadline = Instant::now() + Duration::from_secs(20);
+    // A loaded runner unlocks state slowly; 60 s as in cli/groups.rs
+    // (audit 2026-12-13, finding 13).
+    let deadline = Instant::now() + Duration::from_secs(60);
     while !done(phone) {
         assert!(Instant::now() < deadline, "timed out: {:?}", phone.happened);
         tokio::select! {
@@ -148,18 +174,22 @@ async fn mcp_in_notes_is_answered_from_our_phone() {
     let (laptop, mut phone) = (engine("laptop"), engine("new"));
     let home = dir.join("laptop");
     let daemon = |home: &Path| {
-        let mut child = Command::new(env!("CARGO_BIN_EXE_termchat"))
-            .env("TERMCHAT_HOME", home)
-            .args(["daemon", "--password-file", pw.to_str().unwrap()])
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .unwrap();
+        let mut child = Reap(
+            Command::new(env!("CARGO_BIN_EXE_termchat"))
+                .env("TERMCHAT_HOME", home)
+                .args(["daemon", "--password-file", pw.to_str().unwrap()])
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+                .unwrap(),
+        );
         let sock = home.join("daemon.sock");
-        let deadline = Instant::now() + Duration::from_secs(20);
+        let deadline = Instant::now() + Duration::from_secs(60);
         while !sock.exists() {
-            assert!(Instant::now() < deadline && child.try_wait().unwrap().is_none());
+            let exited = child.try_wait().unwrap();
+            assert!(exited.is_none(), "daemon exited: {exited:?}");
+            assert!(Instant::now() < deadline, "daemon not ready in 60 s");
             std::thread::sleep(Duration::from_millis(50));
         }
         child
@@ -277,14 +307,16 @@ async fn mcp_notifies_and_asks_the_contact_on_its_command_line() {
     drop(box_);
     let home = dir.join("box");
     let spawn = |args: &[&str], stdin: Stdio| {
-        Command::new(env!("CARGO_BIN_EXE_termchat"))
-            .env("TERMCHAT_HOME", &home)
-            .args(args)
-            .stdin(stdin)
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .unwrap()
+        Reap(
+            Command::new(env!("CARGO_BIN_EXE_termchat"))
+                .env("TERMCHAT_HOME", &home)
+                .args(args)
+                .stdin(stdin)
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .unwrap(),
+        )
     };
     let mut daemon = spawn(
         &["daemon", "--password-file", pw.to_str().unwrap()],
@@ -395,14 +427,16 @@ async fn mcp_asks_the_computer_first_then_the_phone() {
     drop(box_);
     let home = dir.join("box");
     let spawn = |args: &[&str], stdin: Stdio| {
-        Command::new(env!("CARGO_BIN_EXE_termchat"))
-            .env("TERMCHAT_HOME", &home)
-            .args(args)
-            .stdin(stdin)
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()
-            .unwrap()
+        Reap(
+            Command::new(env!("CARGO_BIN_EXE_termchat"))
+                .env("TERMCHAT_HOME", &home)
+                .args(args)
+                .stdin(stdin)
+                .stdout(Stdio::piped())
+                .stderr(Stdio::null())
+                .spawn()
+                .unwrap(),
+        )
     };
     let mut daemon = spawn(
         &["daemon", "--password-file", pw.to_str().unwrap()],
@@ -522,14 +556,16 @@ async fn ask_secret_hands_the_value_over_and_keeps_none() {
     drop(box_);
     let home = dir.join("box");
     let spawn = |args: &[&str]| {
-        Command::new(env!("CARGO_BIN_EXE_termchat"))
-            .env("TERMCHAT_HOME", &home)
-            .args(args)
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .unwrap()
+        Reap(
+            Command::new(env!("CARGO_BIN_EXE_termchat"))
+                .env("TERMCHAT_HOME", &home)
+                .args(args)
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .unwrap(),
+        )
     };
     let mut daemon = spawn(&["daemon", "--password-file", pw.to_str().unwrap()]);
     pump(&mut alice, |_| home.join("daemon.sock").exists()).await;
