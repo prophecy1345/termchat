@@ -231,11 +231,12 @@ fun Chats(m: Model) {
                     val (former, active) = channels.partition { it.former }
                     active.forEach { c ->
                         val muted = g.mute != "off" || (c.mutedUntil ?: 0uL) > now
-                        ChannelRow("#${c.name}", c.unread.toLong(), muted, m.groupChannel[g.id] == c.id) { open(c.id) }
+                        ChannelRow("#${c.name}", c.unread.toLong(), muted) { open(c.id) }
                     }
                     if (former.isNotEmpty()) {
-                        ChannelRow("Earlier channels", former.sumOf { it.unread.toLong() }, g.mute != "off",
-                            m.groupChannel[g.id] == FORMER_CHANNELS) { open(FORMER_CHANNELS) }
+                        ChannelRow("Earlier channels", former.sumOf { it.unread.toLong() }, g.mute != "off") {
+                            open(FORMER_CHANNELS)
+                        }
                     }
                 }
                 Line()
@@ -254,16 +255,17 @@ fun Chats(m: Model) {
 }
 
 @Composable
-private fun ChannelRow(name: String, unread: Long, muted: Boolean, current: Boolean, open: () -> Unit) {
+private fun ChannelRow(name: String, unread: Long, muted: Boolean, open: () -> Unit) {
     val mute = if (muted) "muted" else "mute off"
     Row(
         Modifier.fillMaxWidth().clickable(onClickLabel = "Open", onClick = open)
             .clearAndSetSemantics { contentDescription = "$name, $unread unread, $mute" }
-            .padding(start = 102.dp, end = 16.dp).heightIn(min = 48.dp),
+            // Nested under the group like a file in a folder: a small step right of its icon.
+            .padding(start = 32.dp, end = 16.dp).heightIn(min = 48.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        Text(name, Modifier.weight(1f), style = if (current) Tc.name.copy(color = Tc.lime) else Tc.mono)
+        Text(name, Modifier.weight(1f), style = Tc.mono)
         if (muted) PixelIcon("muted", Tc.dim)
         if (unread > 0) Text("$unread", style = Tc.small.copy(color = if (muted) Tc.dim else Tc.lime))
     }
