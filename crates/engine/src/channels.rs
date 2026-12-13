@@ -1045,6 +1045,36 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
+    /// Our own linked device that reads no channels yet gets no copy, so no
+    /// sent mark blocks the copy once it reads them (ADR-074, upgrade).
+    #[tokio::test]
+    async fn our_own_linked_device_catches_up_on_upgrade() {
+        let (mut e, dir) = offline("own-copy");
+        let (g, ..) = channel_group(&mut e);
+        let me = e.me();
+        e.data.groups[g].admins[0].admins = vec![me];
+        let linked = [9; 32];
+        add_linked_device(&mut e, g, me, linked);
+        e.data.groups[g].channels_heard = Some(data::GroupChannelsWrite {
+            seq: 5,
+            device: me,
+            channels: vec![channel(1, "dev")],
+            broadcast: true,
+        });
+        let i = e.data.push_person(data::Contact {
+            key: linked,
+            own: true,
+            verified: true,
+            ..Default::default()
+        });
+        e.data.contacts[i].understands = proto::GROUP_LABELS_LEVEL;
+        assert!(Channels::copy_for(&e, g, &linked).is_none());
+
+        e.data.contacts[i].understands = proto::GROUP_CHANNELS_LEVEL;
+        assert!(Channels::copy_for(&e, g, &linked).is_some());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     #[tokio::test]
     async fn channel_copies_catch_up_but_never_undo_group_writes() {
         let (mut e, dir) = offline("copy");

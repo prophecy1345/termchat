@@ -1426,3 +1426,51 @@ async fn channel_copy_reaches_a_members_linked_device() {
     );
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+/// The main admin's channels reach the admin's own other device: those made
+/// before it was linked and those made after, from either device.
+#[tokio::test(flavor = "multi_thread")]
+async fn channels_reach_the_admins_own_linked_device() {
+    let url = start_relay().await;
+    let dir = std::env::temp_dir().join(format!(
+        "termchat-devices-own-channels-{}",
+        std::process::id()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let names = |e: &Engine| -> Vec<String> {
+        e.data
+            .groups
+            .first()
+            .and_then(|g| g.channels.as_ref())
+            .map(|w| w.channels.iter().map(|c| c.name.clone()).collect())
+            .unwrap_or_default()
+    };
+    let channel = |n: u8, name: &str| termchat_core::proto::Channel {
+        id: [n; 16],
+        name: name.into(),
+    };
+    let mut e = vec![engine(&dir, "alice", &url), engine(&dir, "new", &url)];
+    pump(&mut e, |e| e.iter().all(|x| x.data.invite_queue.is_some())).await;
+
+    // The phone has a group with a channel before the laptop is linked.
+    let g = e[0].create_group("ours").unwrap();
+    pump(&mut e, |e| e[0].data.groups[0].reader.is_some()).await;
+    e[0].set_group_channels(g, vec![channel(1, "dev")]).unwrap();
+    pump(&mut e, |e| e[0].data.groups[0].channels_heard.is_some()).await;
+    let code = e[1].link_code().unwrap();
+    let at_phone = e[0].add_device(&code).unwrap();
+    pump(&mut e, |e| e[1].pending_link().is_some()).await;
+    let at_laptop = e[1].pending_link().unwrap();
+    e[1].confirm_link(at_laptop);
+    e[0].confirm_link(at_phone);
+    pump(&mut e, |e| names(&e[1]) == ["dev"]).await;
+
+    // Made on the phone after, and then on the laptop.
+    e[0].set_group_channels(g, vec![channel(1, "dev"), channel(2, "weekend")])
+        .unwrap();
+    pump(&mut e, |e| names(&e[1]) == ["dev", "weekend"]).await;
+    e[1].set_group_channels(0, vec![channel(2, "weekend")])
+        .unwrap();
+    pump(&mut e, |e| names(&e[0]) == ["weekend"]).await;
+    std::fs::remove_dir_all(&dir).unwrap();
+}

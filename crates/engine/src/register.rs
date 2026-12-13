@@ -175,9 +175,11 @@ macro_rules! register {
                 let group = &e.data.groups[g];
                 let owner = group.owner(who)?;
                 let w = Self::copy(group)?;
+                // Our own linked device has its own level, not our identity's.
                 if !e.can_edit_register(g)
                     || group.$sent.contains(who)
                     || e.index(&owner)
+                        .or_else(|| e.index(who))
                         .is_some_and(|i| matches!(e.data.contacts[i].understands, 1..proto::$level))
                 {
                     return None;
@@ -189,15 +191,16 @@ macro_rules! register {
                 if previous >= proto::$level || e.data.contacts[i].understands < proto::$level {
                     return;
                 }
-                let key = e.data.contacts[i].key;
+                let (key, own) = (e.data.contacts[i].key, e.data.contacts[i].own);
                 for g in 0..e.data.groups.len() {
                     if !e.can_edit_register(g) {
                         continue;
                     }
                     for m in e.data.groups[g].devices() {
                         let who = m.ed25519;
+                        // Contact `i` owns `who`, or is our own linked device `who`.
                         if who != e.me()
-                            && e.data.groups[g].owner(&who) == Some(key)
+                            && ((own && who == key) || e.data.groups[g].owner(&who) == Some(key))
                             && let Some(body) = Self::copy_for(e, g, &who)
                             && e.send_to_member((who != key).then_some(key), who, body)
                         {
