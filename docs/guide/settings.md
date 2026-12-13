@@ -47,13 +47,17 @@ A receipt is encrypted like a message, but its timing is visible: a small messag
 
 The **interface** tab turns the mouse on or off. While it is on, the terminal's own text selection needs **Shift** held while dragging.
 
+## Vim keys (terminal)
+
+**Vim keys** in the **interface** tab are off by default and affect only the terminal app. They add Normal/Insert navigation with `hjkl`, `gg`/`G`, `/` and `:`; see [Terminal](terminal.md#vim-keys-optional).
+
 ## Where data lives
 
 | | |
 |---|---|
 | `~/.termchat/state` | Everything about your identity: keys, contacts, history. One file, encrypted with your password. Windows: `C:\Users\<you>\.termchat\state`. |
 | `~/.termchat/arti` | Tor's directory cache, when Tor is on. |
-| `~/.termchat/settings.json` | Theme, sound, mouse, message formatting, lock time. This file is plain text so the lock screen can use your theme. It holds nothing about your contacts. A wipe removes it. |
+| `~/.termchat/settings.json` | Theme, sound, mouse, message formatting, vim keys, lock time. This file is plain text so the lock screen can use your theme. It holds nothing about your contacts. A wipe removes it. |
 | `~/.termchat/lock` | Keeps a second program from opening the same account. |
 
 The terminal client and the desktop app share this folder. Set `TERMCHAT_HOME` to keep a separate identity elsewhere, for example to try termchat.app with two identities on one computer:

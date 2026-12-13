@@ -5,6 +5,10 @@ the desktop app.
 
 ## Unreleased
 
+- **Optional vim keys in the terminal.** The interface setting adds
+  Normal/Insert modes with `hjkl`, `gg`/`G`, half-page scrolling, `/` for
+  search and `:` for the existing input commands. It is off by default;
+  off, the keys and help look exactly as before.
 - A mistyped terminal input command keeps its text in the field, so a
   message like `/etc/hosts is wrong` is not lost; send it with `//`. Tab
   adds the space after a command that takes an argument.

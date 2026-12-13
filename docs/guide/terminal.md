@@ -94,6 +94,30 @@ While typing, **F2** inserts bold, **F3** italic, **F4** strikethrough, **F5** i
 
 Pick a message with **Shift+↑** or **Ctrl+N**. **c** copies its source text. **l** shows its link addresses, **↑/↓** selects one, **PgUp/PgDn** scrolls a long address, and **Enter** copies it. Links appear in the chat as `label <address>`. Copying uses the terminal clipboard (OSC 52).
 
+## Vim keys (optional)
+
+Vim keys are off by default. Turn them on in the terminal settings: **Ctrl+P**, **s**, the **interface** tab, **Vim keys**. This affects only the terminal app. When they are off, every key and the **?** / **F1** help stay exactly as above.
+
+The status line shows **NORMAL list**, **NORMAL history** or **INSERT**. The client starts in **NORMAL**. Menus and other windows keep their own keys; arrows still move in them.
+
+| Key | Action in vim mode |
+|---|---|
+| **i** or **a** | enter **INSERT** without changing the text or cursor |
+| **Enter** | in history, enter **INSERT**; in the contact list, open the contact or channel, or fold/expand a group header |
+| **Esc** | in **INSERT**, return to **NORMAL**; in **NORMAL**, cancel or go back as before |
+| **h** / **l** | choose the contact list / the history for **j** and **k** |
+| **j** / **k** | move down / up in the chosen list or history |
+| **gg** / **G** | first / last row or message; one **g** only waits for the second key |
+| **Ctrl+D** / **Ctrl+U** | in history, half a page down / up |
+| **/** | search, as `/search` without text |
+| **:** | open the command line with `/`: `:mute 1d` then **Enter** is `/mute 1d` |
+| **?** | the list of keys |
+| **P** | jump to the pinned message |
+
+In **INSERT** every printable key is text, including `j`, `k`, `g`, `G`, `h`, `l`, `:`, `/`, `?` and `P`. **Enter** sends or runs a command, **Tab** completes commands and names, and **F2**–**F10** insert formatting. Pasted text enters **INSERT** instead of being lost.
+
+When a message is picked in **NORMAL**, **j** and **k** move the pick, and the other message keys stay as they are. In **INSERT** printable keys remain text. **Enter** in **NORMAL** enters the input instead of answering; use **r** to answer. **Ctrl+D** in the list still deletes a contact or leaves a group after confirmation. A `:` command starts only in an empty input; otherwise nothing changes and the status says `input not empty`.
+
 ## Groups
 
 A small private group of up to 32 devices (32 people with one each; fewer when members use several), by invitation only ([ADR-027](https://github.com/prophecy1345/termchat/blob/main/docs/adr/027-small-private-groups.md)).
