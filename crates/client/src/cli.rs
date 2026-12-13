@@ -25,15 +25,18 @@ mod hook;
 #[cfg(unix)]
 mod mcp;
 mod run;
+mod signatures;
 mod unit;
 
-pub const COMMANDS: [&str; 23] = [
+pub const COMMANDS: [&str; 25] = [
     "--help",
     "-h",
     "help",
     "unread",
     "init",
     "daemon",
+    "sign",
+    "verify",
     "invite",
     "add",
     "contacts",
@@ -107,6 +110,9 @@ struct Args {
     relay: Option<String>,
     onion: Option<String>,
     tor: bool,
+    allow_sign: bool,
+    detached: bool,
+    contacts: bool,
     password_file: Option<PathBuf>,
     password_stdin: bool,
     timeout: Option<u64>,
@@ -155,6 +161,15 @@ fn parse(args: &[String]) -> Result<Args, Fail> {
     };
     while let Some(arg) = it.next() {
         match arg.as_str() {
+            "--allow-sign" if a.command == "daemon" => a.allow_sign = true,
+            "--detached" if a.command == "sign" => a.detached = true,
+            "--contacts" if a.command == "verify" => a.contacts = true,
+            flag if matches!(a.command.as_str(), "sign" | "verify")
+                && flag.starts_with("--")
+                && !matches!(flag, "--password-file" | "--password-stdin") =>
+            {
+                return fail(2, hint);
+            }
             "--nickname" => a.nickname = Some(value(&mut it, arg)?),
             "--relay" => a.relay = Some(value(&mut it, arg)?),
             "--onion" => a.onion = Some(value(&mut it, arg)?),
@@ -243,6 +258,12 @@ fn parse(args: &[String]) -> Result<Args, Fail> {
     let ok = match a.command.as_str() {
         "init" => n == 0 && a.nickname.is_some(),
         "invite" | "contacts" | "groups" | "recv" | "daemon" => n == 0,
+        "sign" => n == 1 || (n == 0 && !a.detached && !a.password_stdin),
+        "verify" => {
+            n <= 2
+                && (n > 0 || !a.password_stdin)
+                && (a.contacts || (!a.password_stdin && a.password_file.is_none()))
+        }
         "add" => n == 1,
         "send" if a.group.is_some() => {
             n <= 1 && (n == 1 || !a.password_stdin) && a.expires.is_none()
@@ -530,6 +551,9 @@ async fn run_job(a: Args) -> Result<(), Fail> {
 
 async fn execute(a: &Args) -> Result<(), Fail> {
     let path = data::home().join("state");
+    if matches!(a.command.as_str(), "sign" | "verify") {
+        return signatures::run(a, &path).await;
+    }
     if a.command == "init" {
         return init(a, &path).await;
     }
@@ -582,15 +606,7 @@ async fn execute(a: &Args) -> Result<(), Fail> {
     if a.command == "run" && a.password_file.is_none() {
         return fail(2, "run needs a running daemon or --password-file");
     }
-    let password = password(a, false)?;
-    let mut e = match Engine::unlock(&path, password.as_bytes()) {
-        Ok(Unlocked::Open(e)) => e,
-        // The duress password erased everything (ADR-003): say no more than
-        // a wrong password would.
-        Ok(Unlocked::Wiped) => return fail(1, "wrong password"),
-        Err(why) => return fail(1, why),
-    };
-    drop(password);
+    let mut e = unlock(a, &path)?;
     e.connect_now().map_err(|why| Fail(1, why))?;
     let deadline = group::deadline(a.timeout.unwrap_or(60))?;
     if a.group.is_some() || a.command == "groups" {
@@ -616,7 +632,7 @@ async fn execute(a: &Args) -> Result<(), Fail> {
             .await
             .map(drop),
         #[cfg(unix)]
-        "daemon" => daemon::serve(&mut e, &data::home()).await,
+        "daemon" => daemon::serve(&mut e, &data::home(), a.allow_sign).await,
         other => fail(2, help::unknown(other)),
     };
     // ADR-053: what came in is saved and acknowledged before we exit.
@@ -627,6 +643,22 @@ async fn execute(a: &Args) -> Result<(), Fail> {
         eprintln!("termchat: the relay did not answer everything in time");
     }
     done
+}
+
+fn unlock(a: &Args, path: &Path) -> Result<Box<Engine>, Fail> {
+    let password = password(a, false)?;
+    let open = if matches!(a.command.as_str(), "sign" | "verify") {
+        Engine::unlock_offline
+    } else {
+        Engine::unlock
+    };
+    match open(path, password.as_bytes()) {
+        Ok(Unlocked::Open(e)) => Ok(e),
+        // The duress password erased everything (ADR-003): say no more than
+        // a wrong password would.
+        Ok(Unlocked::Wiped) => fail(1, "wrong password"),
+        Err(why) => fail(1, why),
+    }
 }
 
 /// One process holds a state file: say so at once rather than wait.

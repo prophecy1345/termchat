@@ -1773,3 +1773,114 @@ fn help_goes_to_stdout_and_errors_stay_short() {
     let o = out(&["run", "--to", "nobody", "--", "true", "--help"]);
     assert!(!String::from_utf8_lossy(&o.stdout).contains("Usage"));
 }
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn public_signatures() {
+    let url = start_relay().await;
+    let dir = tmp("sign");
+    let pw = secret(&dir, PASSWORD, 0o600);
+    let pw = pw.to_str().unwrap();
+    let engine = |name| {
+        Engine::setup(
+            &dir.join(name).join("state"),
+            &Setup {
+                relay_url: &url,
+                onion_url: None,
+                tor: false,
+                nickname: name,
+                password: PASSWORD,
+            },
+        )
+        .unwrap()
+    };
+    let (mut alice, mut bob) = (engine("alice"), engine("bob"));
+    pair(&mut alice, &mut bob).await;
+    let key = alice.me();
+    let mut linked = engine("linked");
+    linked.data.primary = Some(alice.core().identity());
+    assert!(linked.persist());
+    drop(linked);
+    drop(alice);
+    let run = |home: &str, args: &[&str], code: i32| {
+        let out = Command::new(env!("CARGO_BIN_EXE_termchat"))
+            .current_dir(&dir)
+            .env("TERMCHAT_HOME", dir.join(home))
+            .args(args)
+            .output()
+            .unwrap();
+        assert_eq!(
+            out.status.code(),
+            Some(code),
+            "{args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        out
+    };
+    std::fs::write(dir.join("note"), "hello \n").unwrap();
+    let sign = ["sign", "note", "--password-file", pw];
+    run("linked", &sign, 1);
+    let signed = run("alice", &sign, 0).stdout;
+    assert_eq!(
+        termchat_core::signature::verify_clear(&signed).unwrap(),
+        key
+    );
+    std::fs::write(dir.join("signed"), &signed).unwrap();
+    run("empty", &["verify", "signed"], 6);
+    run("empty", &["verify", "--contacts", "note"], 7);
+    let check = ["verify", "--contacts", "signed", "--password-file", pw];
+    run("alice", &check, 6);
+    run("bob", &check, 0);
+    bob.edit(bob.index(&key).unwrap(), |c| c.verified = false);
+    let unverified = run("bob", &check, 6);
+    assert!(String::from_utf8_lossy(&unverified.stdout).contains("not verified"));
+    bob.edit(bob.index(&key).unwrap(), |c| {
+        c.verified = true;
+        c.blocked = true;
+    });
+    assert!(bob.signature_contact(&key).is_none());
+    drop(bob);
+    let home = dir.join("alice");
+    let socket = home.join("daemon.sock");
+    for allow in [false, true] {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_termchat"));
+        cmd.env("TERMCHAT_HOME", &home)
+            .args(["daemon", "--password-file", pw]);
+        if allow {
+            cmd.arg("--allow-sign");
+        }
+        let mut child = cmd.spawn().unwrap();
+        let deadline = Instant::now() + Duration::from_secs(15);
+        while !socket.exists() {
+            assert!(Instant::now() < deadline && child.try_wait().unwrap().is_none());
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        let result = std::panic::catch_unwind(|| {
+            if !allow {
+                let denied = run("alice", &sign, 1);
+                assert!(String::from_utf8_lossy(&denied.stderr).contains("--allow-sign"));
+                assert!(denied.stdout.is_empty());
+                return;
+            }
+            assert_eq!(run("alice", &["sign", "note"], 0).stdout, signed);
+            run("alice", &["verify", "signed"], 6);
+            run("alice", &["verify", "--contacts", "signed"], 6);
+            std::fs::write(dir.join("bin"), vec![0xff; 1 << 20]).unwrap();
+            let detached = ["sign", "--detached", "bin"];
+            run("alice", &detached, 0);
+            run("alice", &["verify", "bin", "bin.tcsig"], 6);
+            std::fs::write(dir.join("bin"), b"x\r\n").unwrap();
+            run("alice", &detached, 1);
+            run("alice", &["verify", "bin", "bin.tcsig"], 7);
+            let rejected = run("alice", &["sign", "bin"], 1);
+            assert!(String::from_utf8_lossy(&rejected.stderr).contains("--detached"));
+        });
+        let _ = child.kill();
+        let _ = child.wait();
+        let _ = std::fs::remove_file(&socket);
+        if let Err(err) = result {
+            std::panic::resume_unwind(err);
+        }
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}

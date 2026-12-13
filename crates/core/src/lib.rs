@@ -6,6 +6,7 @@
 
 mod fingerprint;
 mod group;
+pub mod signature;
 pub mod store;
 
 use std::collections::{BTreeSet, HashMap};

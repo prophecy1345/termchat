@@ -860,8 +860,16 @@ pub fn restore_with_device(
             if let Some(device) = &device {
                 device.delete();
             }
-            Engine::open(core, key, data, state.to_owned(), device, Some(password))
-                .map(Unlocked::Open)
+            Engine::open(
+                core,
+                key,
+                data,
+                state.to_owned(),
+                device,
+                Some(password),
+                true,
+            )
+            .map(Unlocked::Open)
         }
     }
 }
@@ -1069,7 +1077,15 @@ impl Engine {
             levels_handed: true,
             ..Data::default()
         };
-        let mut engine = Self::open(Client::default(), key, data, path.to_owned(), device, None)?;
+        let mut engine = Self::open(
+            Client::default(),
+            key,
+            data,
+            path.to_owned(),
+            device,
+            None,
+            true,
+        )?;
         if !engine.persist() {
             return Err(engine.take_note());
         }
@@ -1087,6 +1103,20 @@ impl Engine {
         password: &[u8],
         device: Option<Arc<dyn DeviceWrapper>>,
     ) -> Result<Unlocked, String> {
+        Self::load(path, password, device, true)
+    }
+
+    /// ADR-076. Open local state without starting relay connections.
+    pub fn unlock_offline(path: &Path, password: &[u8]) -> Result<Unlocked, String> {
+        Self::load(path, password, None, false)
+    }
+
+    fn load(
+        path: &Path,
+        password: &[u8],
+        device: Option<Arc<dyn DeviceWrapper>>,
+        online: bool,
+    ) -> Result<Unlocked, String> {
         // Argon2 blocks the caller for ~1 s.
         match device_state::load_state(path, password, device.as_ref()) {
             // Erase first, say nothing.
@@ -1100,8 +1130,16 @@ impl Engine {
             Err(e) => Err(e.text()),
             Ok((core, key, app)) => {
                 let data = Data::from_json(&app).map_err(|e| e.to_string())?;
-                Self::open(core, key, data, path.to_owned(), device, Some(password))
-                    .map(Unlocked::Open)
+                Self::open(
+                    core,
+                    key,
+                    data,
+                    path.to_owned(),
+                    device,
+                    Some(password),
+                    online,
+                )
+                .map(Unlocked::Open)
             }
         }
     }
@@ -1113,6 +1151,7 @@ impl Engine {
         path: PathBuf,
         device: Option<Arc<dyn DeviceWrapper>>,
         password: Option<&[u8]>,
+        online: bool,
     ) -> Result<Box<Self>, String> {
         let core = Arc::new(Mutex::new(core));
         let (events_tx, events) = mpsc::channel(256);
@@ -1227,7 +1266,9 @@ impl Engine {
         if engine.data.redact_secrets() | ai_outbox {
             engine.persist();
         }
-        engine.start_links(true)?;
+        if online {
+            engine.start_links(true)?;
+        }
         // ADR-070: a backed-up, restored or linked Android state becomes
         // device-bound here, with the password in hand for a fresh DEK
         // (amendment 1). Failure leaves portable version 1 for a later unlock.
@@ -3693,6 +3734,16 @@ impl Engine {
             return Err("their app knows no second devices yet: write from your main one, or ask them to update".into());
         }
         Ok(c)
+    }
+
+    /// ADR-076. Match the identity itself, never a device or a pending request.
+    pub fn signature_contact(&self, key: &Ed25519Key) -> Option<&Contact> {
+        let c = self.data.contacts.get(self.index(key)?)?;
+        if c.own || c.left || c.blocked || c.request_pending || c.theirs.is_none() || self.removed()
+        {
+            return None;
+        }
+        (self.core_at(self.slot_for(key)?).is_request(key) == Some(false)).then_some(c)
     }
 
     /// ADR-031 and ADR-032: pin a verified contact even if names change.

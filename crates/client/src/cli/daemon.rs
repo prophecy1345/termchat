@@ -77,7 +77,7 @@ fn err(Fail(code, why): Fail) -> String {
     json!({ "ok": false, "code": code, "error": why }).to_string()
 }
 
-pub(super) async fn serve(e: &mut Engine, home: &Path) -> Result<(), Fail> {
+pub(super) async fn serve(e: &mut Engine, home: &Path, allow_sign: bool) -> Result<(), Fail> {
     let path = home.join(SOCKET);
     // We hold the state lock, so a socket here is a crashed daemon's.
     let _ = std::fs::remove_file(&path);
@@ -142,7 +142,7 @@ pub(super) async fn serve(e: &mut Engine, home: &Path) -> Result<(), Fail> {
                         paging::register(e, &request, reply, &mut pages);
                     }
                     Job::Command(request, reply, backlog) => {
-                        handle(e, request, reply, backlog, &mut pending, &mut readers);
+                        handle(e, request, reply, backlog, allow_sign, &mut pending, &mut readers);
                     }
                 }
             }
@@ -271,6 +271,7 @@ fn handle(
     request: Value,
     reply: mpsc::UnboundedSender<String>,
     backlog: Arc<AtomicUsize>,
+    allow_sign: bool,
     pending: &mut Vec<Pending>,
     readers: &mut Vec<Reader>,
 ) {
@@ -288,6 +289,7 @@ fn handle(
         e.find(&q).map_err(|why| Fail(3, why))
     };
     let answer = match request["cmd"].as_str().unwrap_or_default() {
+        "sign" | "signature_contact" => super::signatures::answer(e, &request, allow_sign).map(ok),
         "groups" | "group_send" | "group_check" => {
             let result = groups::command(e, request, &reply, pending);
             if let Some(answer) = result {
@@ -529,6 +531,10 @@ pub(super) async fn call(home: &Path, request: &Value) -> Result<String, String>
     let stream = UnixStream::connect(home.join(SOCKET))
         .await
         .map_err(|_| NONE)?;
+    exchange(stream, request).await
+}
+
+pub(super) async fn exchange(stream: UnixStream, request: &Value) -> Result<String, String> {
     // As for `ask`: a socket of another user never gets the question.
     let mine = stream
         .peer_cred()

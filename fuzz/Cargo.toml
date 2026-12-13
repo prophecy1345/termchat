@@ -72,3 +72,7 @@ name = "device_state"
 path = "fuzz_targets/device_state.rs"
 test = false
 doc = false
+
+[[bin]]
+name = "signature"
+path = "fuzz_targets/signature.rs"

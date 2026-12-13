@@ -31,9 +31,12 @@ description: "Send end-to-end encrypted messages from a shell script, cron job, 
 | `hook --token-file PATH --route NAME=contact:C \| group:G [...]` | takes monitoring webhooks and passes them on (requires a daemon; see below) |
 | `page --to C [--then C ...] [--key K] [--every 5m] [--escalate 15m] [--give-up 2h] TEXT` | pages a verified contact until someone answers `ack CODE`, then the next one (requires a daemon) |
 | `resolve --key K` | ends a page and tells everyone paged that it is resolved |
-| `daemon` | keeps the identity open, so the commands above need no password and answer at once (Linux, macOS; see below) |
+| `sign [FILE]` | signs text from a file or stdin and writes to stdout |
+| `sign --detached FILE` | creates a separate FILE.tcsig signature |
+| `verify [--contacts] [FILE [FILE.tcsig]]` | checks a signature and optionally looks up the key in contacts |
+| `daemon [--allow-sign]` | keeps the identity open on Linux and macOS. Signing requires explicit permission |
 
-Commands that open the identity take `--password-file PATH` or `--password-stdin` and `--timeout SECS` (60 by default). The state folder is `TERMCHAT_HOME`, or `~/.termchat`.
+Commands that open the identity take `--password-file PATH` or `--password-stdin` for the password. Relay commands take `--timeout SECS` (60 by default). The state folder is `TERMCHAT_HOME`, or `~/.termchat`.
 
 - `CONTACT` is the name the app shows, or the start of the fingerprint. If more than one contact matches, nothing is sent.
 - **The password never comes from the environment**: every child process inherits it. Use a file that belongs to you and has mode `600`, stdin, or the keyboard. Without any of them termchat asks at the keyboard, and a script has none: it ends with "no terminal to type the password".
@@ -50,6 +53,24 @@ printf '%s\n' "$DB_PASSWORD" | termchat send alice --expires 5m
 The timer limits how long the text stays in both chats. It does not stop a screenshot, a notification on screen or a copy. Group messages follow the group's timer, so `--expires` works only for a contact.
 
 `send` and `send-file` wait for the relay to accept the message within `--timeout`. They return `0` on delivery to the relay, `1` for a password or state error, `2` for invalid arguments, `3` for a missing or ambiguous contact, `4` if the message is still queued, and `5` if it cannot be sent.
+
+## Public signatures
+
+```sh
+termchat sign release.txt > release.signed
+termchat verify release.signed
+termchat verify --contacts release.signed
+termchat sign --detached archive.zip
+termchat verify archive.zip archive.zip.tcsig
+```
+
+Only the main device can sign, using your main identity. Publishing a signature reveals your key. You cannot revoke it.
+
+The payload limit is 1 MiB. Use UTF-8 text with LF, no CR or NUL, no lines starting with `-----` and at most 64 KiB per line. Spaces and the final newline matter. Use `--detached` for other bytes. It never overwrites an existing signature. When reading data from stdin, use `--password-file` or a daemon.
+
+Plain `verify` needs no identity and returns **6** for a valid signature. Compare the fingerprint over an independent channel. With `--contacts`, verification uses a password or daemon. Exit **0** means a valid signature from any verified contact, **6** a valid signature from an unknown or unverified key. For a specific author, check their key too. Exit **7** means invalid format or signature, **1** a local error and **2** bad arguments.
+
+By default the daemon refuses to sign. Stop it to use a password or restart it with `termchat daemon --allow-sign`. This lets any process running as you, including scripts, obtain signatures through the local socket without a password. Verification requires no such flag.
 
 ## Unread count in a status bar
 
@@ -207,7 +228,7 @@ Pass the password as a Docker or Kubernetes secret file with `--password-file`, 
 
 ## A daemon, for a bot that answers
 
-Each command above unlocks the identity and connects to the relay anew: over Tor that is 10–30 seconds a command. `termchat daemon` does it once and stays (ADR-029). While it runs, `send`, `send-file`, `recv`, `groups`, `contacts`, `invite` and `add` for the same `TERMCHAT_HOME` go through it without a password, and several can run at a time, and `run` checks and reports through it. When no daemon runs, they work as before. `watch` and `ask` work only through a daemon.
+Each send or receive command unlocks the identity and connects to the relay anew: over Tor that is 10–30 seconds a command. `termchat daemon` does it once and stays (ADR-029). While it runs, `send`, `send-file`, `recv`, `groups`, `contacts`, `invite` and `add` for the same `TERMCHAT_HOME` go through it without a password, and several can run at a time, and `run` checks and reports through it. When no daemon runs, they work as before. `watch` and `ask` work only through a daemon.
 
 ```ini
 # /etc/systemd/system/termchat-daemon.service

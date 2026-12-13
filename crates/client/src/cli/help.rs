@@ -148,11 +148,43 @@ Example (tmux):
   set -g status-right '#(termchat unread --format tmux)'",
     },
     Cmd {
+        name: "sign",
+        group: "Scripts and servers",
+        about: "sign text or a file with your main identity",
+        body: "Usage:
+  termchat sign [FILE]
+  termchat sign --detached FILE
+
+Sign UTF-8 text from FILE or stdin to stdout. Use --detached for arbitrary
+bytes. It creates FILE.tcsig without overwriting. Limit 1 MiB.
+Main device only. A running daemon needs --allow-sign.
+Otherwise use --password-file PATH or, with FILE, --password-stdin.
+Public signatures expose your main key and cannot be revoked.",
+    },
+    Cmd {
+        name: "verify",
+        group: "Scripts and servers",
+        about: "verify a public signature offline",
+        body: "Usage:
+  termchat verify [--contacts] [FILE]
+  termchat verify [--contacts] FILE FILE.tcsig
+
+Read signed text from FILE or stdin, or check a separate signature.
+Compare the fingerprint independently. Only --contacts opens your identity
+(password or daemon) to look up the key.
+
+Exit codes: 0 verified contact, 6 valid but trust unknown or unchecked,
+7 bad signature or format, 1 local error, 2 arguments.",
+    },
+    Cmd {
         name: "daemon",
         group: "Scripts and servers",
         about: "keep the identity open for other commands",
         body: "Usage:
-  termchat daemon
+  termchat daemon [--allow-sign]
+
+--allow-sign lets any process running as you sign with your main key.
+Signing is disabled by default.
 
 While it runs, other commands need no password and answer at once.
 unread, ask, ask-secret, watch, hook, page and mcp require it.
@@ -359,10 +391,20 @@ pub fn command(name: &str) -> Option<String> {
     if let Some(first) = about.get_mut(..1) {
         first.make_ascii_uppercase();
     }
-    // These go through the daemon, which holds the identity.
+    // Some commands are local or use only the daemon. Signing has no timeout.
     let identity = !matches!(
         name,
-        "unread" | "pack" | "hook" | "mcp" | "ask" | "ask-secret" | "watch" | "page" | "resolve"
+        "sign"
+            | "verify"
+            | "unread"
+            | "pack"
+            | "hook"
+            | "mcp"
+            | "ask"
+            | "ask-secret"
+            | "watch"
+            | "page"
+            | "resolve"
     );
     Some(format!(
         "{about}.\n\n{}{}",

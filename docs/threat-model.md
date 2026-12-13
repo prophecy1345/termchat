@@ -352,6 +352,12 @@ that shows when someone was active, for as long as Prometheus keeps it.
   the relay cannot prove the reported key wrote it. Operators should treat a
   report as a claim.
 
+## Public signatures (ADR-076)
+
+A public signature permanently links the signed bytes to your main public key. Anyone with its fingerprint or invite can recognize it and correlate posts. Anyone can copy and replay a signature. It cannot be revoked, proves no signing time and does not identify the person holding the key. Compare the fingerprint through an independent trusted channel.
+
+With `termchat daemon --allow-sign`, any process running as you can request these signatures without a password. The daemon refuses by default.
+
 ## Assumptions
 
 - The cryptography of vodozemac and RustCrypto is correct. vodozemac had an
