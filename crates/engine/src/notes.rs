@@ -290,6 +290,51 @@ mod tests {
         assert!(!note_shown(&gone, &NoteFilter::All));
     }
 
+    /// Audit 2026-12-13, finding 6: a note whose send to our device fails
+    /// after encryption stays in that device's outbox for the next try.
+    #[tokio::test]
+    async fn a_note_that_fails_to_reach_a_device_waits_in_its_outbox() {
+        let dir = std::env::temp_dir().join(format!("termchat-notes-fail-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let setup = crate::engine::Setup {
+            relay_url: "ws://127.0.0.1:9/",
+            onion_url: None,
+            tor: false,
+            nickname: "me",
+            password: "correct horse battery staple violin",
+        };
+        let mut e = Engine::setup(&dir.join("state"), &setup).unwrap();
+        let mut laptop = termchat_core::Client::default();
+        let id = laptop.identity();
+        let prekey = laptop.prekeys(1, false).one_time.remove(0);
+        e.core().add_contact(&id).unwrap();
+        e.core().start_session(&id.ed25519, &prekey).unwrap();
+        e.data.contacts.push(Contact {
+            key: id.ed25519,
+            own: true,
+            understands: NOTES_LEVEL,
+            theirs: Some(crate::data::Addr {
+                relay_url: "ws://127.0.0.1:9/".into(),
+                onion_url: None,
+                send_id: [5; 16],
+            }),
+            ..Contact::default()
+        });
+        let i = e.notes().unwrap();
+        e.data.contacts[i].outbox.push(Body::Delete { id: 7 });
+        // The save inside `transmit` fails: encrypted, never sent.
+        e.broken_disk = true;
+        e.flush_notes(i);
+        let d = e.index(&id.ed25519).unwrap();
+        assert!(matches!(
+            e.data.contacts[d].outbox.as_slice(),
+            [Body::Note { body }] if matches!(**body, Body::Delete { id: 7 })
+        ));
+        assert!(e.data.contacts[i].outbox.is_empty());
+        drop(e);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     /// Audit 2026-12-13, finding 3: a delete from one device wins over an
     /// edit or star from another that crossed it.
     #[tokio::test]

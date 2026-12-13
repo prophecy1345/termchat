@@ -3513,11 +3513,7 @@ impl Engine {
             g.messages.retain(|m| m.expires_at.is_none_or(|e| e > t));
             // Only when some went: a long history is scanned on every tick otherwise.
             if g.messages.len() != before {
-                let ids: BTreeSet<u64> = g.messages.iter().filter_map(|m| m.id).collect();
-                g.reactions.retain(|(id, _, _)| ids.contains(id));
-                g.prune_unknown_channel_unread();
-                g.prune_poll_outbox(own, t);
-                group::prune_event_reminders(g, t);
+                g.prune_dropped(own, t);
                 changed = true;
             }
         }
@@ -4184,11 +4180,7 @@ impl Engine {
         let group = self.data.groups.get_mut(g).ok_or("no such group")?;
         let was = group.clone();
         let n = drop_rows(&mut group.messages, rows);
-        let kept: Vec<u64> = group.messages.iter().filter_map(|m| m.id).collect();
-        group.reactions.retain(|(id, _, _)| kept.contains(id));
-        group.prune_unknown_channel_unread();
-        group.prune_poll_outbox(own, now());
-        group::prune_event_reminders(group, now());
+        group.prune_dropped(own, now());
         if !self.persist() {
             self.data.groups[g] = was;
             return Err(self.take_note());
@@ -4202,10 +4194,7 @@ impl Engine {
         let group = self.data.groups.get_mut(g).ok_or("no such group")?;
         let was = group.clone();
         group.messages.retain(on_its_way);
-        let kept: Vec<u64> = group.messages.iter().filter_map(|m| m.id).collect();
-        group.reactions.retain(|(id, _, _)| kept.contains(id));
-        group.prune_poll_outbox(own, now());
-        group::prune_event_reminders(group, now());
+        group.prune_dropped(own, now());
         group.unread = 0;
         group.channel_unread.clear();
         group.modlog.clear();

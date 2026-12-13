@@ -220,6 +220,18 @@ pub(crate) fn prune_event_reminders(group: &mut Group, at: u64) {
         .retain(|l| l.event_offset.is_none() || l.rung || event_reminder_target(messages, l, at));
 }
 
+impl Group {
+    /// After rows went (expiry, delete here, clear history): what pointed at
+    /// them goes too, reactions, channel unread, votes and event reminders.
+    pub(crate) fn prune_dropped(&mut self, own: Ed25519Key, now: u64) {
+        let ids: BTreeSet<u64> = self.messages.iter().filter_map(|m| m.id).collect();
+        self.reactions.retain(|(id, _, _)| ids.contains(id));
+        self.prune_unknown_channel_unread();
+        self.prune_poll_outbox(own, now);
+        prune_event_reminders(self, now);
+    }
+}
+
 #[derive(Debug)]
 pub enum GroupScriptError {
     State(String),
