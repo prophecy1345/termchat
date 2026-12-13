@@ -1,0 +1,1 @@
+Fixes and small improvements. The desktop and terminal apps can show the unread count in a status bar.

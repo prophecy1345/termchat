@@ -3,6 +3,18 @@
 Shown inside termchat.app: Ctrl+P, n in the terminal, Settings → What's new in
 the desktop app.
 
+## 0.76.0
+
+- **Unread count in your status bar.** `termchat unread` prints how many
+  unread messages wait in chats, groups and channels that are not muted. It
+  asks the running `termchat daemon`, needs no password and shows only the
+  number, no names. `--format tmux` prints `3 unread` and nothing at zero;
+  `--format waybar` prints the JSON Waybar expects. The guide has recipes for
+  tmux, Zellij, Waybar and Neovim.
+- **The desktop badge skips muted channels.** The count on the tray icon and
+  the dock now leaves out channels you muted, as the chat list does.
+- `termchat --help` prints the usage instead of opening the app.
+
 ## 0.75.2
 
 - **Channels sit under their group on Android.** In the chat list, channel
