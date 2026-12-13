@@ -1,0 +1,1 @@
+Channels in the chat list sit just right of their group. The last opened channel is no longer highlighted after going back. Channels made on your other device reach this one after an update.

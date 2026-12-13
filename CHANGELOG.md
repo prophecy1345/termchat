@@ -3,6 +3,18 @@
 Shown inside termchat.app: Ctrl+P, n in the terminal, Settings → What's new in
 the desktop app.
 
+## 0.75.2
+
+- **Channels sit under their group on Android.** In the chat list, channel
+  names now start just right of the group icon, like files in a folder,
+  instead of far to the right. The channel you opened last is no longer
+  highlighted after you go back to the chat list.
+- **Channels reach your other devices after an update.** When one of your
+  devices updated to a version with channels, your other device, if you are
+  the group's main admin, did not send it the channels made in the meantime.
+  It now does. A device that already missed them gets the list with the next
+  change to the channels.
+
 ## 0.75.1
 
 - **Channels line up under their group.** In the desktop app, channel names
