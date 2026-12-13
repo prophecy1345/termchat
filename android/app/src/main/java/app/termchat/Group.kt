@@ -288,8 +288,8 @@ fun Group(m: Model, index: UInt, target: JumpTarget? = null) {
         // PLAN Q4: what waits to go later, behind one Reminders button.
         LaterStrip(
             runCatching { a.groupLater(index) }.getOrDefault(emptyList()),
-            cancel = { n, at ->
-                runCatching { a.cancelGroupLater(index, n, at) }.onFailure(fail)
+            cancel = { n, l ->
+                runCatching { a.cancelGroupLater(index, n, l.at, l.text) }.onFailure(fail)
                 m.changed()
             },
         ) { l ->
@@ -939,10 +939,11 @@ private fun Channels(m: Model, g: GroupView, current: String, open: (String) -> 
                         val id = renaming
                         run {
                             if (id != null) a.renameGroupChannel(g.index, id, name.trim(), adminsOnly) else a.createGroupChannel(g.index, name.trim(), adminsOnly)
+                            // Only after it was taken: a refused name keeps the form to fix it.
+                            adminsOnly = false
+                            renaming = null
+                            name = ""
                         }
-                        adminsOnly = false
-                        renaming = null
-                        name = ""
                     }
                 }
             }

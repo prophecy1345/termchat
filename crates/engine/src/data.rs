@@ -332,6 +332,16 @@ pub enum ModLogEvent {
         old: String,
         new: String,
     },
+    /// ADR-074 I17: a channel write heard from the group turned **Only
+    /// admins can post** on or off for `channel` (audit 2026-12-13, 11).
+    ChannelPosting {
+        by: Ed25519Key,
+        seq: u64,
+        device: Ed25519Key,
+        channel: [u8; 16],
+        name: String,
+        admins_only: bool,
+    },
     /// ADR-074: a channel write heard from the group changed the relative
     /// order of the channels that stayed.
     ChannelsReordered {
@@ -1036,12 +1046,27 @@ impl Group {
             Body::EventChange { id, .. } => self.event_row(own, *id, own, now).is_some(),
             _ => true,
         };
-        let removed_first = outbox.first().is_some_and(|body| !keep(body));
+        let in_flight = Self::poll_update_at(&outbox);
+        let removed = in_flight.is_some_and(|i| !keep(&outbox[i]));
         outbox.retain(keep);
-        if removed_first {
+        if removed {
             self.poll_outbox_id = None;
         }
         self.outbox = outbox;
+    }
+
+    /// The poll or event update in flight: the first one queued, since the
+    /// flush sends them one at a time in order. A held edit can sit before it.
+    pub(crate) fn poll_update_at(outbox: &[Body]) -> Option<usize> {
+        outbox.iter().position(|b| {
+            matches!(
+                b,
+                Body::Vote { .. }
+                    | Body::PollClose { .. }
+                    | Body::Rsvp { .. }
+                    | Body::EventChange { .. }
+            )
+        })
     }
 
     /// The disappearing timer the admin set, seconds.

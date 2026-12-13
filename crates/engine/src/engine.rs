@@ -628,6 +628,10 @@ fn reminder(messages: &[Msg], id: u64, at: u64) -> Result<data::Later, String> {
         at,
         remind: true,
         of: Some(id),
+        // Audit 2026-12-13, finding 9: bound to its author, as event
+        // reminders are; another author may reuse the id.
+        author: m.author,
+        author_mine: m.mine,
         ..Default::default()
     })
 }
@@ -642,20 +646,24 @@ fn find(messages: &[Msg], id: u64) -> Option<&Msg> {
 /// require an event row, as ADR-062 requires in a group.
 pub fn find_reminded<'a>(messages: &'a [Msg], l: &data::Later) -> Option<&'a Msg> {
     let id = l.of?;
-    if l.event_offset.is_none() {
-        return find(messages, id);
-    }
+    let named = |m: &&Msg| {
+        m.id == Some(id) && !m.deleted && (l.event_offset.is_none() || m.event.is_some())
+    };
     // ADR-062: another author's message may carry the same id.
-    messages.iter().find(|m| {
-        m.id == Some(id)
-            && !m.deleted
-            && m.event.is_some()
-            && if l.author_mine {
+    if l.author_mine || l.author.is_some() {
+        return messages.iter().filter(named).find(|m| {
+            if l.author_mine {
                 m.mine
             } else {
-                l.author.is_some_and(|author| m.author == Some(author))
+                m.author == l.author
             }
-    })
+        });
+    }
+    // Their message in a chat, or a reminder saved before authors were
+    // kept: only an unambiguous one.
+    let mut hits = messages.iter().filter(named);
+    let first = hits.next()?;
+    hits.next().is_none().then_some(first)
 }
 
 /// What a listed item says: the text to send, or the reminded message's.
@@ -4014,8 +4022,12 @@ impl Engine {
             // Audit 2026-12-12, finding 3: never taken out, so no save loses it.
             loop {
                 let group = &self.data.groups[g];
+                // Audit 2026-12-13, finding 5: a timed mute holds sends for
+                // later; they go once it ends instead of failing and vanishing.
+                let muted = Self::member_muted(group, &self.identity_key(), t);
                 let Some(n) = group.later.iter().position(|l| {
                     !l.remind
+                        && !muted
                         && l.at <= t
                         && (l.channel == proto::GENERAL_CHANNEL
                             || group.left
@@ -4098,12 +4110,13 @@ impl Engine {
             id,
             text: text.to_string(),
         };
+        let was = self.data.contacts[i].clone();
         self.own_change(i, m, body)?;
         let msg = &mut self.data.contacts[i].messages[m];
         // Still queued: it goes out with the new text, as a first version.
         msg.edited = msg.status != Status::Queued;
         msg.replace_text(text.to_string());
-        self.persist();
+        self.save_or_restore(i, was)?;
         self.deliver(i);
         Ok(())
     }
@@ -4111,7 +4124,7 @@ impl Engine {
     /// Deletes our message `m` of chat `i` for both sides (ADR-025).
     pub fn delete_message(&mut self, i: usize, m: usize) -> Result<(), String> {
         let id = self.target(i, m)?.id;
-        self.ai_payloads.remove(&id);
+        let was = self.data.contacts[i].clone();
         self.own_change(i, m, Body::Delete { id })?;
         let messages = &mut self.data.contacts[i].messages;
         match messages[m].status {
@@ -4119,9 +4132,20 @@ impl Engine {
             Status::Queued => drop(messages.remove(m)),
             _ => messages[m].wipe(),
         }
-        self.persist();
+        self.save_or_restore(i, was)?;
+        self.ai_payloads.remove(&id);
         self.deliver(i);
         Ok(())
+    }
+
+    /// Audit 2026-12-13, finding 4: an unsaved change is put back and
+    /// reported, or a restart would undo what the user was told was done.
+    fn save_or_restore(&mut self, i: usize, was: Contact) -> Result<(), String> {
+        if self.persist() {
+            return Ok(());
+        }
+        self.data.contacts[i] = was;
+        Err(self.take_note())
     }
 
     /// Clears chat `i`'s history on this device: the contact and our other
@@ -4145,8 +4169,9 @@ impl Engine {
     /// `clear_chat` does: what is on its way stays. How many went.
     pub fn delete_here(&mut self, i: usize, rows: &[usize]) -> Result<usize, String> {
         let c = self.data.contacts.get_mut(i).ok_or("no such chat")?;
+        let was = c.clone();
         let n = drop_rows(&mut c.messages, rows);
-        self.persist();
+        self.save_or_restore(i, was)?;
         Ok(n)
     }
 
@@ -4154,13 +4179,17 @@ impl Engine {
     pub fn delete_group_here(&mut self, g: usize, rows: &[usize]) -> Result<usize, String> {
         let own = self.identity_key();
         let group = self.data.groups.get_mut(g).ok_or("no such group")?;
+        let was = group.clone();
         let n = drop_rows(&mut group.messages, rows);
         let kept: Vec<u64> = group.messages.iter().filter_map(|m| m.id).collect();
         group.reactions.retain(|(id, _, _)| kept.contains(id));
         group.prune_unknown_channel_unread();
         group.prune_poll_outbox(own, now());
         group::prune_event_reminders(group, now());
-        self.persist();
+        if !self.persist() {
+            self.data.groups[g] = was;
+            return Err(self.take_note());
+        }
         Ok(n)
     }
 
@@ -6050,6 +6079,75 @@ mod tests {
         e.send_due();
         assert!(e.data.groups[g].later.is_empty());
         assert!(e.data.groups[g].messages.iter().any(|m| m.text == "later"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Audit 2026-12-13, finding 9: a reminder stays with its author's
+    /// message when another author reuses the id.
+    #[test]
+    fn a_reminder_follows_its_author_not_its_id() {
+        let row = |text: &str, author: Option<Ed25519Key>| {
+            let mut m = Msg::default();
+            (m.id, m.text, m.author) = (Some(7), text.into(), author);
+            m
+        };
+        let mut msgs = vec![row("first", Some([1; 32])), row("second", Some([2; 32]))];
+        let l = reminder(&msgs, 7, now() + 60).unwrap();
+        assert_eq!(later_text(&l, &msgs), "first");
+        msgs[0].wipe();
+        assert_eq!(later_text(&l, &msgs), "", "not the other author's");
+        let old = data::Later {
+            of: Some(7),
+            remind: true,
+            ..Default::default()
+        };
+        let both = vec![row("a", Some([1; 32])), row("b", Some([2; 32]))];
+        assert_eq!(later_text(&old, &both), "", "ambiguous old reminder");
+        assert_eq!(later_text(&old, &both[1..]), "b");
+    }
+
+    /// Audit 2026-12-13, finding 5: a send for later waits out a mute.
+    #[tokio::test]
+    async fn a_due_message_waits_out_a_mute() {
+        let (mut e, dir) = offline("due-muted");
+        let g = e.create_group("ops").unwrap();
+        e.send_group_later(g, "later", now() + 60).unwrap();
+        e.data.groups[g].later[0].at = now() - 1;
+        let me = e.identity_key();
+        e.data.groups[g].mutes.push(crate::data::MuteWrite {
+            member: me,
+            by: me,
+            list_no: 0,
+            at: now(),
+            until: Some(now() + 3600),
+        });
+        e.send_due();
+        assert_eq!(e.data.groups[g].later.len(), 1, "held, not dropped");
+        e.data.groups[g].mutes.clear();
+        e.send_due();
+        assert!(e.data.groups[g].later.is_empty());
+        assert!(e.data.groups[g].messages.iter().any(|m| m.text == "later"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Audit 2026-12-13, finding 4: an edit or delete that could not be
+    /// saved is put back and reported, not shown as done.
+    #[tokio::test]
+    async fn an_unsaved_edit_or_delete_is_undone_and_reported() {
+        let (mut e, dir) = offline("edit-unsaved");
+        let g = e.create_group("ops").unwrap();
+        e.send_group(g, "before").unwrap();
+        e.data.groups[g].messages[0].status = Status::Sent;
+        e.broken_disk = true;
+        assert!(e.edit_group_message(g, 0, "after").is_err());
+        assert!(e.delete_group_message(g, 0).is_err());
+        assert!(e.delete_group_here(g, &[0]).is_err());
+        let m = &e.data.groups[g].messages[0];
+        assert!(m.text == "before" && !m.deleted && !m.edited);
+        assert!(e.data.groups[g].outbox.is_empty());
+        e.broken_disk = false;
+        e.edit_group_message(g, 0, "after").unwrap();
+        assert_eq!(e.data.groups[g].messages[0].text, "after");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

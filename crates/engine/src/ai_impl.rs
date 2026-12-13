@@ -187,6 +187,25 @@ impl Engine {
                     }
                 }
             }
+            // Audit 2026-12-13, finding 2: a send for later was meant for the
+            // old address. Keep its text in the chat, unsent, to send again.
+            let c = &mut self.data.contacts[index];
+            let (held, kept) = std::mem::take(&mut c.later)
+                .into_iter()
+                .partition(|l| !l.remind);
+            c.later = kept;
+            for mut l in held {
+                c.messages.push(Msg {
+                    mine: true,
+                    text: std::mem::take(&mut l.text),
+                    at: now(),
+                    status: Status::Failed("the AI address changed; send it again".into()),
+                    file: None,
+                    poll: None,
+                    event: None,
+                    ..Default::default()
+                });
+            }
         }
         // ADR-059 amendment 3: the old provider's key and what was said to
         // it never reach a new one.
@@ -940,9 +959,16 @@ mod tests {
             image: None,
         };
         e.ai_payloads.insert(7, payload());
+        e.send_later(i, "for the old host", now() + 3600).unwrap();
         e.edit_ai(i, "http://127.0.0.1:11434/v1", "other").unwrap();
         assert_eq!(e.data.contacts[i].messages[0].status, Status::Queued);
+        assert_eq!(e.data.contacts[i].later.len(), 1, "same address keeps it");
         e.edit_ai(i, "http://localhost:11434/v1", "other").unwrap();
+        // Audit 2026-12-13, finding 2: the send for later stays unsent.
+        assert!(e.data.contacts[i].later.is_empty());
+        let held = e.data.contacts[i].messages.last().unwrap();
+        assert_eq!(held.text, "for the old host");
+        assert!(matches!(held.status, Status::Failed(_)));
         assert!(matches!(
             e.data.contacts[i].messages[0].status,
             Status::Failed(_)

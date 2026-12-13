@@ -481,8 +481,8 @@ fun Chat(m: Model, index: UInt, ask: String? = null, target: JumpTarget? = null)
         // PLAN Q4: what waits to go later, behind one Reminders button.
         LaterStrip(
             runCatching { a.later(index) }.getOrDefault(emptyList()),
-            cancel = { n, at ->
-                runCatching { a.cancelLater(index, n, at) }.onFailure { m.note = it.message ?: "$it" }
+            cancel = { n, l ->
+                runCatching { a.cancelLater(index, n, l.at, l.text) }.onFailure { m.note = it.message ?: "$it" }
                 m.changed()
             },
         ) { l ->

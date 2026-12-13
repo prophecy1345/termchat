@@ -183,7 +183,7 @@ internal fun LaterMenu(open: Boolean, close: () -> Unit, pick: (ULong) -> Unit) 
 @Composable
 internal fun LaterStrip(
     items: List<app.termchat.engine.LaterView>,
-    cancel: (UInt, ULong) -> Unit,
+    cancel: (UInt, app.termchat.engine.LaterView) -> Unit,
     show: (app.termchat.engine.LaterView) -> Unit,
 ) {
     // What waits here: one button, the list in its own window, so many
@@ -217,7 +217,7 @@ internal fun LaterStrip(
                         overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         if (l.message != null) Flat("Show") { open = false; show(l) }
-                        Flat(if (l.rung) "Done" else "Cancel", color = Tc.dim) { cancel(n.toUInt(), l.at) }
+                        Flat(if (l.rung) "Done" else "Cancel", color = Tc.dim) { cancel(n.toUInt(), l) }
                     }
                 }
             }

@@ -116,8 +116,9 @@ impl Engine {
             labels,
             broadcast: true,
         };
+        let was = self.data.groups[g].clone();
         write.queue(&mut self.data.groups[g]);
-        self.persist();
+        self.save_group_or_restore(g, was)?;
         self.flush_group(g);
         Ok(())
     }

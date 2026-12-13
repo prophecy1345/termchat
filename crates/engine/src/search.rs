@@ -230,62 +230,87 @@ impl Engine {
             return Vec::new();
         }
         let at = now();
-        let mut hits = Vec::new();
-        for c in self.data.contacts.iter().take(self.data.people()) {
+        // Audit 2026-12-13, finding 7: cheap matches first, newest first;
+        // snippets and names only for the rows that are returned.
+        // (time, in a group, chat or group index, row)
+        let mut found: Vec<(u64, bool, usize, usize)> = Vec::new();
+        for (i, c) in self
+            .data
+            .contacts
+            .iter()
+            .take(self.data.people())
+            .enumerate()
+        {
             if c.own || c.blocked {
                 continue;
             }
             for (row, m) in c.messages.iter().enumerate().rev() {
-                if !matches(m, &needle, at) {
-                    continue;
+                if matches(m, &needle, at) {
+                    found.push((m.at, false, i, row));
                 }
-                let Some(snippet) = snippet_match(searchable_text(m), &needle) else {
-                    continue;
-                };
-                hits.push(Hit {
-                    chat: HitChat::Contact(c.key),
-                    chat_name: self.name(c),
-                    key: MsgKey::of(m),
-                    row,
-                    at: m.at,
-                    snippet,
-                    author: None,
-                    channel: termchat_core::proto::GENERAL_CHANNEL,
-                });
             }
         }
-        for g in &self.data.groups {
-            for (row, m) in g.messages.iter().enumerate().rev() {
-                if !matches(m, &needle, at) {
-                    continue;
+        for (g, group) in self.data.groups.iter().enumerate() {
+            for (row, m) in group.messages.iter().enumerate().rev() {
+                if matches(m, &needle, at) {
+                    found.push((m.at, true, g, row));
                 }
-                let Some(snippet) = snippet_match(searchable_text(m), &needle) else {
-                    continue;
-                };
-                let author = match m.mine {
-                    true => Some("you".into()),
-                    false => Some(
-                        m.author
-                            .and_then(|key| g.display_name_of(&key))
-                            .unwrap_or_else(|| "someone".into()),
-                    ),
-                };
-                hits.push(Hit {
-                    chat: HitChat::Group(g.id),
-                    chat_name: clean(g.name()),
-                    key: MsgKey::of(m),
-                    row,
-                    at: m.at,
-                    snippet,
-                    author,
-                    channel: m.channel,
-                });
             }
         }
         // Stable sort: equal times keep the deterministic collection order
         // (contacts then groups, then newer rows in each history).
-        hits.sort_by_key(|hit| std::cmp::Reverse(hit.at));
-        hits.truncate(limit);
+        found.sort_by_key(|f| std::cmp::Reverse(f.0));
+        let mut hits = Vec::new();
+        for (_, in_group, i, row) in found {
+            if hits.len() == limit {
+                break;
+            }
+            let hit = match in_group {
+                false => {
+                    let c = &self.data.contacts[i];
+                    let m = &c.messages[row];
+                    let Some(snippet) = snippet_match(searchable_text(m), &needle) else {
+                        continue;
+                    };
+                    Hit {
+                        chat: HitChat::Contact(c.key),
+                        chat_name: self.name(c),
+                        key: MsgKey::of(m),
+                        row,
+                        at: m.at,
+                        snippet,
+                        author: None,
+                        channel: termchat_core::proto::GENERAL_CHANNEL,
+                    }
+                }
+                true => {
+                    let g = &self.data.groups[i];
+                    let m = &g.messages[row];
+                    let Some(snippet) = snippet_match(searchable_text(m), &needle) else {
+                        continue;
+                    };
+                    let author = match m.mine {
+                        true => Some("you".into()),
+                        false => Some(
+                            m.author
+                                .and_then(|key| g.display_name_of(&key))
+                                .unwrap_or_else(|| "someone".into()),
+                        ),
+                    };
+                    Hit {
+                        chat: HitChat::Group(g.id),
+                        chat_name: clean(g.name()),
+                        key: MsgKey::of(m),
+                        row,
+                        at: m.at,
+                        snippet,
+                        author,
+                        channel: m.channel,
+                    }
+                }
+            };
+            hits.push(hit);
+        }
         hits
     }
 }

@@ -504,13 +504,17 @@ pub struct LaterView {
     pub channel: String,
 }
 
+/// Audit 2026-12-13, finding 10: time and text both, so a neighbour due in
+/// the same second that moved up into row `n` is not the one cancelled.
 fn still_planned(
     later: &[termchat_engine::data::Later],
+    messages: &[Msg],
     n: u32,
     at: u64,
+    text: &str,
 ) -> std::result::Result<(), String> {
     match later.get(n as usize) {
-        Some(l) if l.at == at => Ok(()),
+        Some(l) if l.at == at && termchat_engine::engine::later_text(l, messages) == text => Ok(()),
         _ => Err("the list changed; try again".into()),
     }
 }
@@ -3093,16 +3097,18 @@ impl Account {
 
     /// Drops message `n` of `later(index)`, planned for `at`: a message that
     /// went out since the list was read moves the rest up.
-    pub fn cancel_later(&self, index: u32, n: u32, at: u64) -> Result<()> {
+    pub fn cancel_later(&self, index: u32, n: u32, at: u64, text: String) -> Result<()> {
         Ok(self.with(index, |e, i| {
-            still_planned(&e.data.contacts[i].later, n, at)?;
+            let c = &e.data.contacts[i];
+            still_planned(&c.later, &c.messages, n, at, &text)?;
             e.cancel_later(i, n as usize)
         })??)
     }
 
-    pub fn cancel_group_later(&self, group: u32, n: u32, at: u64) -> Result<()> {
+    pub fn cancel_group_later(&self, group: u32, n: u32, at: u64, text: String) -> Result<()> {
         Ok(self.with_group(group, |e, g| {
-            still_planned(&e.data.groups[g].later, n, at)?;
+            let group = &e.data.groups[g];
+            still_planned(&group.later, &group.messages, n, at, &text)?;
             e.cancel_group_later(g, n as usize)
         })??)
     }
@@ -4128,14 +4134,18 @@ mod tests {
     /// must not hit the next one.
     #[test]
     fn a_cancel_names_the_planned_time_too() {
-        let later = |at| termchat_engine::data::Later {
+        let later = |at, text: &str| termchat_engine::data::Later {
             at,
+            text: text.into(),
             ..Default::default()
         };
-        let list = [later(10), later(20)];
-        assert!(still_planned(&list, 1, 20).is_ok());
-        assert!(still_planned(&list[1..], 0, 10).is_err());
-        assert!(still_planned(&list, 2, 20).is_err());
+        let list = [later(10, "a"), later(20, "b")];
+        assert!(still_planned(&list, &[], 1, 20, "b").is_ok());
+        assert!(still_planned(&list[1..], &[], 0, 10, "a").is_err());
+        assert!(still_planned(&list, &[], 2, 20, "b").is_err());
+        // Audit 2026-12-13, finding 10: same second, the other one moved up.
+        let same = [later(20, "b")];
+        assert!(still_planned(&same, &[], 0, 20, "a").is_err());
     }
 
     #[test]

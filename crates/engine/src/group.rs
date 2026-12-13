@@ -1795,7 +1795,8 @@ impl Engine {
         if !msg.mine {
             return Err("only your own messages can be changed".into());
         }
-        if msg.status != Status::Queued {
+        let was = self.data.groups[g].clone();
+        if self.data.groups[g].messages[m].status != Status::Queued {
             self.data.groups[g].outbox.push(Body::Edit {
                 id: target.id,
                 text: text.to_string(),
@@ -1806,19 +1807,29 @@ impl Engine {
         msg.thread_only |= restricted;
         msg.edited = msg.status != Status::Queued;
         msg.replace_text(text.to_string());
-        self.persist();
+        self.save_group_or_restore(g, was)?;
         self.flush_group(g);
         Ok(())
+    }
+
+    /// Audit 2026-12-13, finding 4: as `save_or_restore`, for a group.
+    pub(super) fn save_group_or_restore(&mut self, g: usize, was: Group) -> Result<(), String> {
+        if self.persist() {
+            return Ok(());
+        }
+        self.data.groups[g] = was;
+        Err(self.take_note())
     }
 
     /// Deletes our message `m` of group `g` for everyone.
     pub fn delete_group_message(&mut self, g: usize, m: usize) -> Result<(), String> {
         let target = self.group_target(g, m)?;
         let own = self.identity_key();
-        let messages = &mut self.data.groups[g].messages;
-        if !messages[m].mine {
+        if !self.data.groups[g].messages[m].mine {
             return Err("only your own messages can be changed".into());
         }
+        let was = self.data.groups[g].clone();
+        let messages = &mut self.data.groups[g].messages;
         match messages[m].status {
             Status::Queued => drop(messages.remove(m)),
             _ => {
@@ -1831,7 +1842,7 @@ impl Engine {
         self.data.groups[g].prune_poll_outbox(own, now());
         // Audit 2026-12-08, finding 3: its reminders go in the same save.
         prune_event_reminders(&mut self.data.groups[g], now());
-        self.persist();
+        self.save_group_or_restore(g, was)?;
         self.flush_group(g);
         Ok(())
     }
@@ -2705,7 +2716,9 @@ impl Engine {
                 let poll_sent = group.poll_outbox_id == Some(client_id);
                 if poll_sent {
                     group.poll_outbox_id = None;
-                    group.outbox.remove(0);
+                    if let Some(i) = Group::poll_update_at(&group.outbox) {
+                        group.outbox.remove(i);
+                    }
                 }
                 for m in &mut group.messages {
                     if m.status == Status::Sending(client_id) {
@@ -2725,7 +2738,9 @@ impl Engine {
                 let poll_refused = group.poll_outbox_id == Some(client_id);
                 if poll_refused {
                     group.poll_outbox_id = None;
-                    group.outbox.remove(0);
+                    if let Some(i) = Group::poll_update_at(&group.outbox) {
+                        group.outbox.remove(i);
+                    }
                 }
                 for m in &mut group.messages {
                     if m.status == Status::Sending(client_id) {
@@ -5064,7 +5079,7 @@ impl Engine {
 
     /// ADR-042, amendment 5: whether `member` is muted by the current local
     /// register. A missing `until` is an unmute, never an endless mute.
-    fn member_muted(group: &Group, member: &Ed25519Key, at: u64) -> bool {
+    pub(super) fn member_muted(group: &Group, member: &Ed25519Key, at: u64) -> bool {
         group
             .mute_of(member)
             .and_then(|m| m.until)
@@ -5194,6 +5209,22 @@ impl Engine {
                         name(&by),
                         "renamed the channel".to_string(),
                         Some(format!("#{old} → #{new}")),
+                        false,
+                    ),
+                    ModLogEvent::ChannelPosting {
+                        by,
+                        name: channel,
+                        admins_only,
+                        ..
+                    } => (
+                        name(&by),
+                        if admins_only {
+                            "let only admins post in the channel"
+                        } else {
+                            "let everyone post in the channel"
+                        }
+                        .to_string(),
+                        Some(format!("#{channel}")),
                         false,
                     ),
                     ModLogEvent::ChannelsReordered { by, .. } => {

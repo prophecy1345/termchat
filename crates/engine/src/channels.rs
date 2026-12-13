@@ -319,6 +319,27 @@ impl data::Group {
                 },
             );
         }
+        // An entry missing before counts as off: a new restricted channel
+        // logs its creation and its setting.
+        for c in new {
+            let was = old
+                .iter()
+                .find(|o| o.id == c.id)
+                .is_some_and(|o| o.admins_only);
+            if was != c.admins_only {
+                self.modlog_push(
+                    at,
+                    ModLogEvent::ChannelPosting {
+                        by,
+                        seq: write.seq,
+                        device: write.device,
+                        channel: c.id,
+                        name: c.name.clone(),
+                        admins_only: c.admins_only,
+                    },
+                );
+            }
+        }
         let common_old: Vec<_> = old
             .iter()
             .filter_map(|c| new_by_id.contains_key(&c.id).then_some(c.id))
@@ -2999,6 +3020,13 @@ mod tests {
         assert!(!e.group_replies_only(g, news));
         e.group_body(g, main, announcements(gid, main));
         assert!(e.group_replies_only(g, news));
+        assert!(e.data.groups[g].modlog.iter().any(|r| matches!(
+            r.event,
+            data::ModLogEvent::ChannelPosting {
+                admins_only: true,
+                ..
+            }
+        )));
         e.group_body(g, main, post(2));
         e.group_body(g, helper, post(3));
         e.data.groups[g].admins[0].admins = vec![main];
@@ -3107,6 +3135,34 @@ mod tests {
         let legacy: proto::Channel =
             serde_json::from_value(serde_json::json!({"id":news,"name":"news"})).unwrap();
         assert!(!legacy.admins_only);
+        drop(e);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_poll_ack_removes_the_vote_not_a_held_edit_before_it() {
+        let (mut e, dir) = offline("announce-ack");
+        let (g, ..) = channel_group(&mut e);
+        let held = Body::Edit {
+            id: 1,
+            text: "held".into(),
+        };
+        let vote = Body::Vote {
+            target: proto::Ref {
+                id: 2,
+                theirs: true,
+            },
+            author: [7; 32],
+            choices: vec![0],
+            seq: 1,
+        };
+        e.data.groups[g].outbox = vec![held.clone(), vote];
+        e.data.groups[g].poll_outbox_id = Some(5);
+        e.on_group_frame(g, ServerFrame::Accepted { client_id: 5 });
+        assert_eq!(e.data.groups[g].outbox, vec![held.clone()]);
+        e.data.groups[g].poll_outbox_id = Some(6);
+        e.on_group_frame(g, ServerFrame::Accepted { client_id: 6 });
+        assert_eq!(e.data.groups[g].outbox, vec![held], "no vote in flight");
         drop(e);
         std::fs::remove_dir_all(dir).unwrap();
     }

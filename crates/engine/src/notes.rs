@@ -91,15 +91,13 @@ impl Engine {
         let Some(i) = self.notes() else {
             return Vec::new();
         };
-        let mut counts: Vec<(String, usize)> = Vec::new();
+        let mut counts = std::collections::HashMap::<String, usize>::new();
         for m in self.data.contacts[i].messages.iter().filter(|m| !m.deleted) {
             for t in tags_of(&m.text) {
-                match counts.iter_mut().find(|(x, _)| *x == t) {
-                    Some((_, n)) => *n += 1,
-                    None => counts.push((t, 1)),
-                }
+                *counts.entry(t).or_default() += 1;
             }
         }
+        let mut counts: Vec<_> = counts.into_iter().collect();
         counts.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
         counts
     }
@@ -158,8 +156,13 @@ impl Engine {
                 let note = Body::Note {
                     body: Box::new(body.clone()),
                 };
-                if let Err(e) = self.transmit(d, note) {
+                if let Err(e) = self.transmit(d, note.clone()) {
                     self.note(e);
+                    // Audit 2026-12-13, finding 6: kept for that device, whose
+                    // own outbox retries it like any edit, instead of lost.
+                    if let Some(j) = self.index(d) {
+                        self.data.contacts[j].outbox.push(note);
+                    }
                 }
             }
         }
@@ -217,6 +220,8 @@ impl Engine {
         let Some(i) = self.notes() else { return };
         let msgs = &mut self.data.contacts[i].messages;
         let at = |msgs: &Vec<Msg>, id: u64| msgs.iter().position(|m| m.id == Some(id));
+        // Audit 2026-12-13, finding 3: a delete wins over a late edit or star.
+        let live = |msgs: &Vec<Msg>, id: u64| at(msgs, id).filter(|&m| !msgs[m].deleted);
         match body {
             Body::Message {
                 id,
@@ -233,7 +238,7 @@ impl Engine {
                 msgs.push(m);
             }
             Body::Edit { id, text } => {
-                if let Some(m) = at(msgs, id) {
+                if let Some(m) = live(msgs, id) {
                     msgs[m].replace_text(text);
                     msgs[m].edited = true;
                 }
@@ -245,7 +250,7 @@ impl Engine {
             }
             // Amendment 1: a star, only on one of our notes.
             Body::React { target, reaction } if !target.theirs => {
-                if let Some(m) = at(msgs, target.id) {
+                if let Some(m) = live(msgs, target.id) {
                     msgs[m].my_reaction = reaction;
                 }
             }
@@ -283,5 +288,46 @@ mod tests {
         let mut gone = note("buy milk", None);
         gone.wipe();
         assert!(!note_shown(&gone, &NoteFilter::All));
+    }
+
+    /// Audit 2026-12-13, finding 3: a delete from one device wins over an
+    /// edit or star from another that crossed it.
+    #[tokio::test]
+    async fn a_late_edit_does_not_refill_a_deleted_note() {
+        let dir = std::env::temp_dir().join(format!("termchat-notes-del-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let setup = crate::engine::Setup {
+            relay_url: "ws://127.0.0.1:9/",
+            onion_url: None,
+            tor: false,
+            nickname: "me",
+            password: "correct horse battery staple violin",
+        };
+        let mut e = Engine::setup(&dir.join("state"), &setup).unwrap();
+        e.note_in(Body::Message {
+            id: 1,
+            sent_at: now(),
+            expires_in: None,
+            reply_to: None,
+            text: "#a #b secret #a".into(),
+        });
+        assert_eq!(e.note_tags(), [("a".to_string(), 1), ("b".to_string(), 1)]);
+        e.note_in(Body::Delete { id: 1 });
+        e.note_in(Body::Edit {
+            id: 1,
+            text: "concurrent edit".into(),
+        });
+        e.note_in(Body::React {
+            target: proto::Ref {
+                id: 1,
+                theirs: false,
+            },
+            reaction: Some(0),
+        });
+        let i = e.notes().unwrap();
+        let m = &e.data.contacts[i].messages[0];
+        assert!(m.deleted && m.text.is_empty() && !m.edited && m.my_reaction.is_none());
+        drop(e);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }
