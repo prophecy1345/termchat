@@ -359,7 +359,11 @@ pub fn command(name: &str) -> Option<String> {
     if let Some(first) = about.get_mut(..1) {
         first.make_ascii_uppercase();
     }
-    let identity = !matches!(name, "unread" | "pack" | "hook" | "mcp");
+    // These go through the daemon, which holds the identity.
+    let identity = !matches!(
+        name,
+        "unread" | "pack" | "hook" | "mcp" | "ask" | "ask-secret" | "watch" | "page" | "resolve"
+    );
     Some(format!(
         "{about}.\n\n{}{}",
         c.body,
@@ -369,6 +373,39 @@ pub fn command(name: &str) -> Option<String> {
             String::new()
         }
     ))
+}
+
+/// Terminal colours for help text: headings bold, commands and flags bold
+/// cyan, their arguments dim, descriptions as they are.
+pub fn paint(text: &str) -> String {
+    const BOLD: &str = "\x1b[1m";
+    const CMD: &str = "\x1b[1;36m";
+    const DIM: &str = "\x1b[2m";
+    const RESET: &str = "\x1b[0m";
+    let mut out = String::with_capacity(text.len() * 2);
+    for line in text.lines() {
+        let row = line
+            .strip_prefix("  ")
+            .filter(|r| !r.starts_with(' '))
+            .and_then(|r| r.split_once("  "));
+        if !line.starts_with(' ') && line.ends_with(':') {
+            out.push_str(&format!("{BOLD}{line}{RESET}"));
+        } else if let Some((key, about)) = row.filter(|(k, _)| !k.starts_with("termchat ")) {
+            let (name, args) = key.split_once(' ').unwrap_or((key, ""));
+            let gap = about.len() - about.trim_start().len();
+            out.push_str(&format!(
+                "  {CMD}{name}{RESET}{DIM}{}{args}{RESET}  {}{}",
+                if args.is_empty() { "" } else { " " },
+                " ".repeat(gap),
+                about.trim_start()
+            ));
+        } else {
+            out.push_str(line);
+        }
+        out.push('\n');
+    }
+    out.pop();
+    out
 }
 
 /// The line after an argument error.
@@ -428,6 +465,31 @@ mod tests {
             assert!(line.chars().count() <= 80, "too wide: {line}");
             assert!(!line.contains("ADR-") && !line.contains('…'), "{line}");
         }
+    }
+
+    #[test]
+    fn paint_keeps_the_text() {
+        let strip = |s: &str| {
+            let mut out = String::new();
+            let mut esc = false;
+            for c in s.chars() {
+                match (esc, c) {
+                    (_, '\x1b') => esc = true,
+                    (true, 'm') => esc = false,
+                    (true, _) => {}
+                    _ => out.push(c),
+                }
+            }
+            out
+        };
+        for text in CMDS
+            .iter()
+            .filter_map(|c| command(c.name))
+            .chain([overview()])
+        {
+            assert_eq!(strip(&paint(&text)), text);
+        }
+        assert!(paint("  send          send a message").contains("\x1b[1;36msend"));
     }
 
     #[test]

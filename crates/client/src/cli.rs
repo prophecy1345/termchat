@@ -229,7 +229,7 @@ fn parse(args: &[String]) -> Result<Args, Fail> {
                 break;
             }
             s if a.asks() && s.starts_with("--") => {
-                return fail(2, format!("unknown ask option {s}\n{hint}"));
+                return fail(2, format!("unknown ask option\n{hint}"));
             }
             s if s.starts_with("--") => return fail(2, format!("unknown option {s}\n{hint}")),
             _ => a.positional.push(arg.clone()),
@@ -428,7 +428,11 @@ async fn command(args: &[String]) -> Result<(), Fail> {
         _ => None,
     };
     if let Some(text) = text {
-        println!("{text}");
+        // Colour only for a person at a terminal (no-color.org).
+        let colour = std::io::stdout().is_terminal()
+            && std::env::var_os("NO_COLOR").is_none_or(|v| v.is_empty())
+            && std::env::var("TERM").map_or(true, |t| t != "dumb");
+        println!("{}", if colour { help::paint(&text) } else { text });
         return Ok(());
     }
     if args.first().is_some_and(|c| c == "unread") {
