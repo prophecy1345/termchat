@@ -1173,7 +1173,7 @@ fn unread_without_daemon_never_opens_the_identity() {
 #[cfg(unix)]
 async fn check_unread(phone: &mut Engine, home: &Path, count: u64) {
     let plain = format!("{count}\n");
-    let label = if count == 0 { "\n" } else { "✉ 1\n" };
+    let label = if count == 0 { "\n" } else { "1 unread\n" };
     for (args, expected) in [
         (vec!["unread"], plain.as_str()),
         (vec!["unread", "--format", "plain"], plain.as_str()),

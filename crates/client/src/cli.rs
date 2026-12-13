@@ -429,7 +429,7 @@ async fn unread(args: &[String]) -> Result<(), Fail> {
 fn unread_label(format: &str, count: u64) -> String {
     match format {
         "tmux" if count == 0 => String::new(),
-        "tmux" => format!("✉ {count}"),
+        "tmux" => format!("{count} unread"),
         "waybar" => serde_json::json!({
             "text": if count == 0 { String::new() } else { count.to_string() },
             "tooltip": format!("{count} unread"),
