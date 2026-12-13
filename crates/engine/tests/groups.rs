@@ -964,6 +964,11 @@ async fn channel_posts_reach_a_mixed_group() {
             && said(&e[0], 0, "dev hello")
             && said(&e[2], 0, "general hello")
             && said(&e[2], 0, "dev hello")
+            // The sender's accept can land after the readers' copies.
+            && e[1].data.groups[0]
+                .messages
+                .iter()
+                .any(|m| m.text == "dev hello" && m.status == Status::Sent)
     })
     .await;
     assert_eq!(
