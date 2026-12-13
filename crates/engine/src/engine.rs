@@ -261,6 +261,7 @@ impl Default for GroupFeed {
 /// a short id prefix when no heard moderation row kept its name.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ChannelInfo {
+    pub admins_only: bool,
     pub id: [u8; 16],
     pub name: String,
     pub unread: usize,
@@ -4018,7 +4019,8 @@ impl Engine {
                         && l.at <= t
                         && (l.channel == proto::GENERAL_CHANNEL
                             || group.left
-                            || group.channel_write_open(&l.channel))
+                            || (group.channel_write_open(&l.channel)
+                                && !group.restricted(l.channel, self.identity_key())))
                 }) else {
                     break;
                 };

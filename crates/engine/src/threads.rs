@@ -10,6 +10,7 @@ pub struct ThreadSummary {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ThreadIndex {
+    orphans: std::collections::HashSet<usize>,
     summaries: HashMap<usize, ThreadSummary>,
     roots: HashMap<usize, usize>,
     replies: HashMap<usize, Vec<usize>>,
@@ -29,12 +30,12 @@ impl ThreadIndex {
     }
 
     pub fn is_empty(&self) -> bool {
-        self.summaries.is_empty()
+        self.summaries.is_empty() && self.orphans.is_empty()
     }
 
     /// An answer inside a thread: the main chat leaves it to the thread.
     pub fn in_thread(&self, row: usize) -> bool {
-        self.root(row).is_some_and(|root| root != row)
+        self.orphans.contains(&row) || self.root(row).is_some_and(|root| root != row)
     }
 
     /// The thread `row` belongs to, root first; a message without answers
@@ -77,7 +78,41 @@ pub fn threads(messages: &[Msg]) -> ThreadIndex {
         index.summaries.insert(root, summary);
         index.replies.insert(root, rows);
     }
+    for (row, m) in messages.iter().enumerate() {
+        if m.thread_only && !index.in_thread(row) {
+            index.orphans.insert(row);
+        }
+    }
     index
+}
+
+/// The new edge must bind uniquely. Follow already bound W2 edges only,
+/// rejecting cycles and incomplete chains instead of inventing a root.
+pub(super) fn valid_reply(messages: &[Msg], channel: [u8; 16], id: u64) -> bool {
+    let Some(mut row) = crate::data::quote_row(messages, id) else {
+        return false;
+    };
+    let first = &messages[row];
+    if first.channel != channel
+        || !threadable(first)
+        || crate::data::bind_quote(messages, id).is_none()
+    {
+        return false;
+    }
+    if first.reply_to.is_none() {
+        return !first.thread_only;
+    }
+    let lookup = lookup(messages);
+    for _ in 0..messages.len() {
+        let Some(up) = parent(&lookup, row, messages) else {
+            return false;
+        };
+        row = up;
+        if messages[row].reply_to.is_none() {
+            return !messages[row].thread_only;
+        }
+    }
+    false
 }
 
 /// Text with an id: it can be a thread's root or an answer in one.
@@ -208,6 +243,9 @@ mod tests {
         let index = threads(&msgs);
         assert!(index.root(0).is_none() && index.root(1).is_none() && index.root(2).is_none());
         assert_eq!(index.summary(3).unwrap().count, 199);
+        assert!(!valid_reply(&msgs, [0; 16], 1));
+        assert!(!valid_reply(&msgs, [0; 16], 3));
+        assert!(valid_reply(&msgs, [0; 16], 209));
     }
 
     #[test]
@@ -242,6 +280,7 @@ mod tests {
             msg(7, true, 2),
             reply(8, true, 3, 7, true),
         ];
+        assert!(!valid_reply(&group, [0; 16], 7));
         group[2].reply_author = None;
         crate::data::bind_quotes(&mut group);
         assert!(threads(&group).is_empty());

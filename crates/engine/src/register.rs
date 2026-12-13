@@ -46,12 +46,24 @@ impl Engine {
 }
 
 impl Labels {
+    fn level(&self) -> u16 {
+        proto::GROUP_LABELS_LEVEL
+    }
+
     fn copy(group: &Group) -> Option<&Self> {
         group.labels.as_ref().filter(|w| !w.labels.is_empty())
     }
 }
 
 impl Channels {
+    fn level(&self) -> u16 {
+        if self.channels.iter().any(|c| c.admins_only) {
+            proto::ANNOUNCEMENTS_LEVEL
+        } else {
+            proto::GROUP_CHANNELS_LEVEL
+        }
+    }
+
     fn copy(group: &Group) -> Option<&Self> {
         // Only confirmed channels, including a reset to #general.
         group.channels_heard.as_ref()
@@ -60,7 +72,7 @@ impl Channels {
 
 macro_rules! register {
     ($write:ident { $value:ident, $heard:ident, $undo:ident, $sent:ident };
-     $body:ident, $check:ident, $level:ident, $log:ident) => {
+     $body:ident $(| $v2:ident)?, $check:ident, $log:ident) => {
         impl $write {
             fn order(&self) -> (u64, Ed25519Key) {
                 (self.seq, self.device)
@@ -79,6 +91,9 @@ macro_rules! register {
             }
 
             fn body(&self, group: proto::GroupId) -> Body {
+                $(if self.level() == proto::ANNOUNCEMENTS_LEVEL {
+                    return Body::$v2 { group, seq: self.seq, device: self.device, $value: self.$value.clone() };
+                })?
                 Body::$body {
                     group,
                     seq: self.seq,
@@ -88,7 +103,7 @@ macro_rules! register {
             }
 
             fn queued(body: &Body) -> bool {
-                matches!(body, Body::$body { .. })
+                matches!(body, Body::$body { .. } $(| Body::$v2 { .. })?)
             }
 
             pub(super) fn queue(self, group: &mut Group) {
@@ -124,14 +139,10 @@ macro_rules! register {
 
             // Only a winning write replaces the displayed register.
             fn take(state: &mut Group, from: Ed25519Key, body: Body, broadcast: bool) -> bool {
-                let Body::$body {
-                    group,
-                    seq,
-                    device,
-                    $value,
-                } = body
-                else {
-                    return false;
+                let (group, seq, device, $value) = match body {
+                    Body::$body { group, seq, device, $value }
+                    $(| Body::$v2 { group, seq, device, $value })? => (group, seq, device, $value),
+                    _ => return false,
                 };
                 let Some(by) = state.owner(&from) else {
                     return false;
@@ -180,7 +191,7 @@ macro_rules! register {
                     || group.$sent.contains(who)
                     || e.index(&owner)
                         .or_else(|| e.index(who))
-                        .is_some_and(|i| matches!(e.data.contacts[i].understands, 1..proto::$level))
+                        .is_some_and(|i| (1..w.level()).contains(&e.data.contacts[i].understands))
                 {
                     return None;
                 }
@@ -188,12 +199,14 @@ macro_rules! register {
             }
 
             fn catch_up(e: &mut Engine, i: usize, previous: u16) {
-                if previous >= proto::$level || e.data.contacts[i].understands < proto::$level {
+                if previous >= e.data.contacts[i].understands {
                     return;
                 }
                 let (key, own) = (e.data.contacts[i].key, e.data.contacts[i].own);
                 for g in 0..e.data.groups.len() {
-                    if !e.can_edit_register(g) {
+                    if !e.can_edit_register(g) || Self::copy(&e.data.groups[g]).is_none_or(|w|
+                        previous >= w.level() || e.data.contacts[i].understands < w.level()
+                    ) {
                         continue;
                     }
                     for m in e.data.groups[g].devices() {
@@ -231,9 +244,9 @@ macro_rules! register {
 
 register!(
     Labels { labels, labels_heard, labels_undo, labels_sent };
-    GroupLabels, check_group_labels, GROUP_LABELS_LEVEL, log_labels
+    GroupLabels, check_group_labels, log_labels
 );
 register!(
     Channels { channels, channels_heard, channels_undo, channels_sent };
-    GroupChannels, check_group_channels, GROUP_CHANNELS_LEVEL, log_channels
+    GroupChannels | GroupChannelsV2, check_group_channels, log_channels
 );

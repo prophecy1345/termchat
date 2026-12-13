@@ -1028,8 +1028,9 @@ impl Engine {
         let channel = reply_to
             .and_then(|r| crate::data::quote_row(&group.messages, r.id))
             .map_or(channel, |row| group.messages[row].channel);
-        self.check_group_channel_write(g, channel)
+        self.check_channel_action(g, channel, reply_to)
             .map_err(Refused)?;
+        let thread_only = self.group_replies_only(g, channel);
         let id = getrandom::u64().map_err(|e| State(e.to_string()))?;
         if group.messages.iter().any(|m| m.mine && m.id == Some(id)) {
             return Err(State("group message ID collision".into()));
@@ -1058,6 +1059,7 @@ impl Engine {
             channel,
             reply_to,
             reply_author,
+            thread_only,
             group_local,
             ..Default::default()
         });
@@ -1591,6 +1593,11 @@ impl Engine {
                     msg.status = Status::Failed(CHANNEL_UNAVAILABLE.into());
                     continue;
                 }
+                if !self.group_edit_allowed(g, m) {
+                    self.data.groups[g].messages[m].status =
+                        Status::Failed("Only admins can post".into());
+                    continue;
+                }
                 if !self.data.groups[g].channel_write_open(&channel) {
                     continue;
                 }
@@ -1778,6 +1785,9 @@ impl Engine {
             return Err("an edit is 1 to 16 000 bytes".into());
         }
         let target = self.group_target(g, m)?;
+        if !self.group_edit_allowed(g, m) {
+            return Err("Only admins can edit posts here".into());
+        }
         let msg = &mut self.data.groups[g].messages[m];
         if msg.poll.is_some() || msg.event.is_some() {
             return Err("a poll or event cannot be edited".into());
@@ -1791,7 +1801,9 @@ impl Engine {
                 text: text.to_string(),
             });
         }
+        let restricted = self.group_replies_only(g, self.data.groups[g].messages[m].channel);
         let msg = &mut self.data.groups[g].messages[m];
+        msg.thread_only |= restricted;
         msg.edited = msg.status != Status::Queued;
         msg.replace_text(text.to_string());
         self.persist();
@@ -2065,7 +2077,11 @@ impl Engine {
                         Status::Failed(CHANNEL_UNAVAILABLE.into());
                     continue;
                 }
-                // A newly created channel waits for its register's echo.
+                if !self.group_edit_allowed(g, m) {
+                    self.data.groups[g].messages[m].status =
+                        Status::Failed("Only admins can post".into());
+                    continue;
+                }
                 if !self.data.groups[g].channel_write_open(&channel) {
                     continue;
                 }
@@ -2114,6 +2130,22 @@ impl Engine {
             // ADR-042, amendment 5: a muted member's queued user content is
             // held, not transmitted or deleted, and does not hold back what
             // stays possible: deleting their own earlier messages.
+            if let Body::Edit { id, .. } = &body {
+                let group = &self.data.groups[g];
+                let Some(target) = group
+                    .messages
+                    .iter()
+                    .find(|m| m.mine && m.id == Some(*id) && !m.deleted)
+                else {
+                    // The target expired or was deleted while the edit waited.
+                    self.data.groups[g].outbox.remove(next);
+                    continue;
+                };
+                if !group.allows_row(target, own) {
+                    next += 1;
+                    continue;
+                }
+            }
             if own_muted
                 && matches!(
                     body,
@@ -2226,7 +2258,7 @@ impl Engine {
     fn copy_sent_list(body: &Body) -> fn(&mut Group) -> &mut Vec<Ed25519Key> {
         match body {
             Body::GroupLabels { .. } => |s| &mut s.labels_sent,
-            Body::GroupChannels { .. } => |s| &mut s.channels_sent,
+            Body::GroupChannels { .. } | Body::GroupChannelsV2 { .. } => |s| &mut s.channels_sent,
             Body::GroupPack { .. } => |s| &mut s.packs_sent,
             _ => |s| &mut s.profiles_sent,
         }
@@ -3013,7 +3045,10 @@ impl Engine {
             },
             body => (body, None),
         };
-        if matches!(body, Body::GroupChannels { .. } | Body::GroupLabels { .. }) {
+        if matches!(
+            body,
+            Body::GroupChannels { .. } | Body::GroupChannelsV2 { .. } | Body::GroupLabels { .. }
+        ) {
             if !self.removed() {
                 self.take_register(g, device, body, true);
             }
@@ -3080,6 +3115,13 @@ impl Engine {
         {
             return;
         }
+        if matches!(
+            body,
+            Body::Poll { .. } | Body::Event { .. } | Body::File { index: 0, .. }
+        ) && posted_in.is_some_and(|id| self.data.groups[g].restricted(id, sender))
+        {
+            return;
+        }
         match body {
             Body::Message {
                 id,
@@ -3089,18 +3131,7 @@ impl Engine {
                 ..
             } => {
                 let at = now();
-                let mention = !mine && {
-                    let ours: Vec<Ed25519Key> =
-                        (0..self.cores.len()).map(|s| self.key_of(s)).collect();
-                    group_mention_alert(
-                        &self.data.groups[g],
-                        &ours,
-                        &self.data.nickname,
-                        &sender,
-                        &text,
-                    )
-                };
-                let group = &mut self.data.groups[g];
+                let group = &self.data.groups[g];
                 if group
                     .messages
                     .iter()
@@ -3125,6 +3156,26 @@ impl Engine {
                     }
                     None => parent_channel.unwrap_or(proto::GENERAL_CHANNEL),
                 };
+                let thread_only = group.restricted(channel, sender);
+                if thread_only
+                    && !reply_to.is_some_and(|r| {
+                        super::threads::valid_reply(&group.messages, channel, r.id)
+                    })
+                {
+                    return;
+                }
+                let mention = !mine && {
+                    let ours: Vec<Ed25519Key> =
+                        (0..self.cores.len()).map(|s| self.key_of(s)).collect();
+                    group_mention_alert(
+                        &self.data.groups[g],
+                        &ours,
+                        &self.data.nickname,
+                        &sender,
+                        &text,
+                    )
+                };
+                let group = &mut self.data.groups[g];
                 group.messages.push(Msg {
                     mine,
                     text,
@@ -3139,6 +3190,7 @@ impl Engine {
                     channel,
                     reply_to,
                     reply_author,
+                    thread_only,
                     unfetched: !mine,
                     group_unfetched: !mine,
                     ..Default::default()
@@ -3421,13 +3473,18 @@ impl Engine {
             } if device == sender => self.take_member_devices(g, sender, member, list, readers),
             // Edits and deletes reach only the sender's own messages.
             Body::Edit { id, text } => {
-                if let Some(m) = self.data.groups[g].messages.iter_mut().find(|m| {
+                let group = &self.data.groups[g];
+                if let Some(row) = group.messages.iter().position(|m| {
                     m.id == Some(id)
                         && m.author == Some(sender)
                         && !m.deleted
                         && m.poll.is_none()
                         && m.event.is_none()
-                }) {
+                }) && group.allows_row(&group.messages[row], sender)
+                {
+                    let thread_only = group.restricted(group.messages[row].channel, sender);
+                    let m = &mut self.data.groups[g].messages[row];
+                    m.thread_only |= thread_only;
                     m.replace_text(text);
                     m.edited = true;
                 }
@@ -5779,6 +5836,7 @@ impl Engine {
             | Body::GroupProfile { .. }
             | Body::GroupLabels { .. }
             | Body::GroupChannels { .. }
+            | Body::GroupChannelsV2 { .. }
             | Body::GroupPack { .. }) => self.group_from(from, None, body),
             _ => {}
         }
@@ -6024,7 +6082,9 @@ impl Engine {
                 self.group_system(g, "the admin removed you from the group".to_string());
                 self.lose_group_access(g);
             }
-            body @ (Body::GroupLabels { group, .. } | Body::GroupChannels { group, .. }) => {
+            body @ (Body::GroupLabels { group, .. }
+            | Body::GroupChannels { group, .. }
+            | Body::GroupChannelsV2 { group, .. }) => {
                 if let Some(g) = self.data.groups.iter().position(|x| x.id == group) {
                     self.take_register(g, from, body, false);
                 }

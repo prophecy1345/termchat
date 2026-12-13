@@ -531,3 +531,59 @@ async fn channel_copy_waits_for_the_level_update() {
     );
     let _ = std::fs::remove_dir_all(dir);
 }
+
+/// ADR-074 I17. The joining member sees only the Olm copy. A stale
+/// sender can still transmit, but both up-to-date readers drop its post.
+#[tokio::test(flavor = "multi_thread")]
+async fn announcements_through_relay_and_direct_copy() {
+    let url = start_relay().await;
+    let dir = dir_for("announcements");
+    let mut e = group_with(&dir, &url, "news", &[1]).await;
+    let news = e[0].create_channel(0, "news", true).unwrap();
+    pump(&mut e, |e| {
+        e[..2]
+            .iter()
+            .all(|x| x.data.groups[0].channels_heard.is_some())
+    })
+    .await;
+    join(&mut e, 0, 2).await;
+    pump(&mut e, |e| e[2].group_replies_only(0, news)).await;
+    assert!(e[2].send_group_in_channel(0, news, "denied").is_err());
+    e[0].send_group_in_channel(0, news, "release").unwrap();
+    pump(&mut e, |e| {
+        e[2].data.groups[0]
+            .messages
+            .iter()
+            .any(|m| m.text == "release")
+    })
+    .await;
+    let row = e[2].data.groups[0]
+        .messages
+        .iter()
+        .position(|m| m.text == "release")
+        .unwrap();
+    e[2].reply_group_in_thread(0, row, "thanks").unwrap();
+    // Simulate a level-18 sender that missed the flag.
+    let group = &mut e[1].data.groups[0];
+    group.channels_heard.as_mut().unwrap().channels[0].admins_only = false;
+    group.channels.as_mut().unwrap().channels[0].admins_only = false;
+    e[1].send_group_in_channel(0, news, "not an announcement")
+        .unwrap();
+    e[1].send_group(0, "general").unwrap();
+    pump(&mut e, |e| {
+        [0, 2].iter().all(|&i| {
+            let rows = &e[i].data.groups[0].messages;
+            rows.iter().any(|m| m.text == "general") && rows.iter().any(|m| m.text == "thanks")
+        })
+    })
+    .await;
+    for i in [0, 2] {
+        assert!(
+            !e[i].data.groups[0]
+                .messages
+                .iter()
+                .any(|m| m.text == "not an announcement")
+        );
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}

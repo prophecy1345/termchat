@@ -54,6 +54,35 @@ impl Engine {
 }
 
 impl data::Group {
+    /// A local write may be optimistic. Use a verified broadcast or the
+    /// newer direct copy, including the one under a pending local edit.
+    pub(super) fn restricted(&self, channel: [u8; 16], who: Ed25519Key) -> bool {
+        if channel == proto::GENERAL_CHANNEL {
+            return false;
+        }
+        let confirmed = self
+            .channels
+            .iter()
+            .chain(self.channels_undo.iter().flatten())
+            .filter(|w| !w.broadcast)
+            .chain(self.channels_heard.iter())
+            .max_by_key(|w| (w.seq, w.device));
+        confirmed.is_some_and(|w| w.channels.iter().any(|c| c.id == channel && c.admins_only))
+            && !self.admin_keys().contains(&who)
+    }
+
+    pub(super) fn allows_row(&self, m: &data::Msg, who: Ed25519Key) -> bool {
+        !self.restricted(m.channel, who)
+            || (m.poll.is_none()
+                && m.event.is_none()
+                && m.file.is_none()
+                && m.reply_to.is_some_and(|r| {
+                    m.reply_author.is_some()
+                        && m.reply_author == data::bind_quote(&self.messages, r.id)
+                        && super::threads::valid_reply(&self.messages, m.channel, r.id)
+                }))
+    }
+
     /// ADR-074: whether `channel` is in the register currently shown.
     pub fn channel_known(&self, channel: &[u8; 16]) -> bool {
         *channel == proto::GENERAL_CHANNEL
@@ -67,14 +96,18 @@ impl data::Group {
     /// for its register's echo; a removed one closes with the local write.
     pub fn channel_write_open(&self, channel: &[u8; 16]) -> bool {
         *channel == proto::GENERAL_CHANNEL
-            || self
-                .channels
-                .as_ref()
-                .is_some_and(|w| w.channels.iter().any(|c| c.id == *channel))
-                && self
-                    .channels_heard
-                    .as_ref()
-                    .is_some_and(|w| w.channels.iter().any(|c| c.id == *channel))
+            || self.channels.as_ref().is_some_and(|w| {
+                // An Olm copy of an announcement is already confirmed by the
+                // main admin. A newcomer can discuss it before the next edit.
+                w.channels.iter().any(|c| {
+                    c.id == *channel
+                        && ((!w.broadcast && c.admins_only)
+                            || self
+                                .channels_heard
+                                .as_ref()
+                                .is_some_and(|h| h.channels.iter().any(|c| c.id == *channel)))
+                })
+            })
     }
 
     /// The channel is either active now or still has rows as a former one.
@@ -339,6 +372,11 @@ impl Engine {
 
     fn channel_info(group: &data::Group, id: [u8; 16], name: String, former: bool) -> ChannelInfo {
         ChannelInfo {
+            admins_only: group
+                .channels
+                .iter()
+                .flat_map(|w| &w.channels)
+                .any(|c| c.id == id && c.admins_only),
             id,
             name,
             unread: group.channel_unread(&id),
@@ -487,11 +525,41 @@ impl Engine {
         }
     }
 
+    pub fn group_replies_only(&self, g: usize, channel: [u8; 16]) -> bool {
+        self.data
+            .groups
+            .get(g)
+            .is_some_and(|group| group.restricted(channel, self.identity_key()))
+    }
+
+    pub fn group_edit_allowed(&self, g: usize, row: usize) -> bool {
+        self.data.groups.get(g).is_some_and(|group| {
+            group
+                .messages
+                .get(row)
+                .is_some_and(|m| group.allows_row(m, self.identity_key()))
+        })
+    }
+
     /// ADR-074: whether new content may be queued for `channel` now.
     /// `#general` is always open in a joined group; another channel must be
-    /// in the shown register and confirmed by its group echo.
+    /// confirmed under `channel_write_open`.
     pub fn check_group_channel_write(&self, g: usize, channel: [u8; 16]) -> Result<(), String> {
+        self.check_channel_action(g, channel, None)
+    }
+
+    pub(super) fn check_channel_action(
+        &self,
+        g: usize,
+        channel: [u8; 16],
+        reply: Option<proto::Ref>,
+    ) -> Result<(), String> {
         let group = self.data.groups.get(g).ok_or("no such group")?;
+        if self.group_replies_only(g, channel)
+            && !reply.is_some_and(|r| super::threads::valid_reply(&group.messages, channel, r.id))
+        {
+            return Err("Only admins can post. Reply in a thread.".into());
+        }
         if channel == proto::GENERAL_CHANNEL {
             return Ok(());
         }
@@ -598,6 +666,15 @@ impl Engine {
     /// ADR-074: creates a custom channel and returns its id. `#general` is
     /// implicit and is never in the wire list.
     pub fn create_group_channel(&mut self, g: usize, name: &str) -> Result<[u8; 16], String> {
+        self.create_channel(g, name, false)
+    }
+
+    pub fn create_channel(
+        &mut self,
+        g: usize,
+        name: &str,
+        admins_only: bool,
+    ) -> Result<[u8; 16], String> {
         let mut channels = self.channel_list(g)?;
         let mut id = [0; 16];
         for _ in 0..100 {
@@ -610,7 +687,7 @@ impl Engine {
             return Err("could not pick a channel id".into());
         }
         channels.push(proto::Channel {
-            admins_only: false,
+            admins_only,
             id,
             name: channel_name(name),
         });
@@ -624,11 +701,24 @@ impl Engine {
         channel: [u8; 16],
         name: &str,
     ) -> Result<(), String> {
+        self.update_channel(g, channel, name, None)
+    }
+
+    pub fn update_channel(
+        &mut self,
+        g: usize,
+        channel: [u8; 16],
+        name: &str,
+        admins_only: Option<bool>,
+    ) -> Result<(), String> {
         let mut channels = self.channel_list(g)?;
         let Some(row) = channels.iter_mut().find(|c| c.id == channel) else {
             return Err("no such channel".into());
         };
         row.name = channel_name(name);
+        if let Some(value) = admins_only {
+            row.admins_only = value;
+        }
         self.set_group_channels(g, channels)
     }
 
@@ -2882,5 +2972,176 @@ mod tests {
             Status::Sending(_)
         ));
         assert_ne!(after, Status::Queued, "timers alone left the message stuck");
+    }
+
+    fn announcements(gid: proto::GroupId, device: Ed25519Key) -> Body {
+        Body::GroupChannelsV2 {
+            group: gid,
+            device,
+            seq: 2,
+            channels: vec![proto::Channel {
+                admins_only: true,
+                ..channel(1, "news")
+            }],
+        }
+    }
+
+    #[tokio::test]
+    async fn announcements_check_roles_before_history_and_keep_replies_in_threads() {
+        let (mut e, dir) = offline("announce");
+        let (g, main, helper, moderator, member) = channel_group(&mut e);
+        let gid = e.data.groups[g].id;
+        let news = [1; 16];
+        let post = |id| in_ch(news, text_body(id, None, "@all"));
+        hear_channels(&mut e, g, main, 1, vec![channel(1, "news")]);
+        e.group_body(g, member, post(1));
+        e.group_body(g, helper, announcements(gid, helper));
+        assert!(!e.group_replies_only(g, news));
+        e.group_body(g, main, announcements(gid, main));
+        assert!(e.group_replies_only(g, news));
+        e.group_body(g, main, post(2));
+        e.group_body(g, helper, post(3));
+        e.data.groups[g].admins[0].admins = vec![main];
+        let unread = e.data.groups[g].unread;
+        for who in [member, moderator, helper] {
+            e.group_body(g, who, post(4));
+        }
+        e.group_body(g, member, in_ch(news, poll_body(5, "poll")));
+        e.group_body(g, member, in_ch(news, event_body(6, now() + 900)));
+        e.group_body(g, member, in_ch(news, file_body(7, 1, 0, 1)));
+        e.group_body(
+            g,
+            member,
+            Body::Edit {
+                id: 1,
+                text: "changed".into(),
+            },
+        );
+        let reply = |id| Some(proto::Ref { id, theirs: true });
+        e.group_body(g, member, in_ch(news, text_body(8, reply(99), "fake")));
+        e.group_body(g, main, text_body(90, None, "general"));
+        e.group_body(
+            g,
+            member,
+            in_ch(news, text_body(9, reply(90), "wrong channel")),
+        );
+        assert_eq!(e.data.groups[g].messages.len(), 4);
+        assert_eq!(e.data.groups[g].messages[0].text, "@all");
+        assert_eq!(e.data.groups[g].unread, unread + 1);
+        e.group_body(
+            g,
+            member,
+            Body::React {
+                target: reply(2).unwrap(),
+                reaction: Some(2),
+            },
+        );
+        assert!(!e.data.groups[g].reactions.is_empty());
+        e.group_body(g, member, in_ch(news, text_body(10, reply(2), "reply")));
+        e.group_body(
+            g,
+            member,
+            Body::Edit {
+                id: 10,
+                text: "edited".into(),
+            },
+        );
+        assert_eq!(e.data.groups[g].messages[4].text, "edited");
+        assert_eq!(e.group_threads(g).unwrap().root(4), Some(1));
+        assert!(e.send_group_in_channel(g, news, "post").is_err());
+        assert!(e.send_group_file_in_channel(g, news, "a", vec![1]).is_err());
+        e.reply_group_in_thread(g, 1, "ok").unwrap();
+        e.edit_group_message(g, 5, "ok too").unwrap();
+        e.group_body(g, main, in_ch(news, poll_body(20, "poll")));
+        e.group_body(g, main, in_ch(news, event_body(21, now() + 3600)));
+        e.vote(g, 6, vec![0]).unwrap();
+        e.answer_event(g, 7, proto::RSVP_GOING).unwrap();
+        assert_eq!(e.group_poll(g, 6).unwrap().voters, 1);
+        assert_eq!(e.group_event(g, 7).unwrap().going.len(), 1);
+        e.group_body(g, member, Body::Delete { id: 1 });
+        assert!(e.data.groups[g].messages[0].deleted);
+        e.data.groups[g].messages.remove(1);
+        let restored: data::Group =
+            serde_json::from_slice(&serde_json::to_vec(&e.data.groups[g]).unwrap()).unwrap();
+        assert!(super::super::threads(&restored.messages).in_thread(3));
+        assert!(super::super::threads(&restored.messages).in_thread(4));
+        hear_channels(&mut e, g, main, 3, vec![channel(1, "news")]);
+        assert!(!e.group_replies_only(g, news));
+        e.group_body(g, member, post(11));
+        assert_eq!(e.data.groups[g].messages.last().unwrap().id, Some(11));
+        drop(e);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn announcements_recheck_queued_posts_and_preserve_confirmed_flags() {
+        let (mut e, dir) = offline("announce-queue");
+        let (g, main, ..) = channel_group(&mut e);
+        let gid = e.data.groups[g].id;
+        let news = [1; 16];
+        hear_channels(&mut e, g, main, 1, vec![channel(1, "news")]);
+        e.send_group_later_in_channel(g, news, "later", now() + 3600)
+            .unwrap();
+        e.send_group_in_channel(g, news, "queued").unwrap();
+        e.send_group_file_in_channel(g, news, "a", vec![1]).unwrap();
+        e.group_body(g, main, announcements(gid, main));
+        e.data.groups[g].later[0].at = now() - 1;
+        e.send_due();
+        assert_eq!(e.data.groups[g].later[0].text, "later");
+        assert!(
+            e.send_group_later_in_channel(g, news, "later", now() + 3600)
+                .is_err()
+        );
+        let _link = fake_group_link(&mut e, g);
+        e.flush_group(g);
+        e.send_group_chunks();
+        assert!(
+            e.data.groups[g]
+                .messages
+                .iter()
+                .all(|m| matches!(m.status, Status::Failed(_)))
+        );
+        let mut backup = e.data.clone();
+        backup.strip_conversations();
+        assert!(backup.groups[g].restricted(news, e.me()));
+        let legacy: proto::Channel =
+            serde_json::from_value(serde_json::json!({"id":news,"name":"news"})).unwrap();
+        assert!(!legacy.admins_only);
+        drop(e);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn announcements_copies_require_level_19_and_share_the_w1_register() {
+        let (mut e, dir) = offline("announce-copy");
+        let (g, _, _, _, member) = channel_group(&mut e);
+        let me = e.me();
+        e.data.groups[g].admins[0].admins = vec![me];
+        let id = e.create_channel(g, "news", true).unwrap();
+        let write = e.data.groups[g].outbox.pop().unwrap();
+        assert!(matches!(write, Body::GroupChannelsV2 { .. }));
+        e.data.groups[g].channels_undo = None;
+        e.group_body(g, me, write.clone());
+        let i = e.data.push_person(data::Contact {
+            key: member,
+            verified: true,
+            ..Default::default()
+        });
+        e.data.contacts[i].understands = proto::GROUP_CHANNELS_LEVEL;
+        assert!(Channels::copy_for(&e, g, &member).is_none());
+        assert!(e.data.groups[g].channels_sent.is_empty());
+        e.data.contacts[i].understands = proto::ANNOUNCEMENTS_LEVEL;
+        assert_eq!(Channels::copy_for(&e, g, &member), Some(write));
+        e.update_channel(g, id, "news", Some(false)).unwrap();
+        assert!(matches!(
+            e.data.groups[g].outbox.last(),
+            Some(Body::GroupChannels { .. })
+        ));
+        assert!(e.data.groups[g].restricted(id, member));
+        let mut backup = e.data.clone();
+        backup.strip_conversations();
+        assert!(backup.groups[g].channels.as_ref().unwrap().channels[0].admins_only);
+        drop(e);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }

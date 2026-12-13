@@ -1481,6 +1481,9 @@ pub struct Contact {
 
 #[derive(Clone, Default, Serialize, Deserialize)]
 pub struct Msg {
+    /// ADR-074 I17: losing a thread root cannot promote a reply to a post.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub thread_only: bool,
     pub mine: bool,
     pub text: String,
     /// Unix seconds, local clock.

@@ -1024,7 +1024,9 @@ impl Engine {
         while n < self.data.contacts[i].device_outbox.len() {
             let (d, body) = self.data.contacts[i].device_outbox[n].clone();
             // Membership may have changed while the device lacked a session.
-            if let Body::GroupLabels { group, .. } | Body::GroupChannels { group, .. } = &body
+            if let Body::GroupLabels { group, .. }
+            | Body::GroupChannels { group, .. }
+            | Body::GroupChannelsV2 { group, .. } = &body
                 && !self.data.groups.iter().enumerate().any(|(g, state)| {
                     state.id == *group && state.owner(&d) == Some(key) && self.can_edit_register(g)
                 })
