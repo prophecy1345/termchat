@@ -36,6 +36,15 @@ impl Input {
         self.text[..self.cursor].chars().count()
     }
 
+    pub(crate) fn before_cursor(&self) -> &str {
+        &self.text[..self.cursor]
+    }
+
+    pub(crate) fn replace_before_cursor(&mut self, from: usize, s: &str) {
+        self.text.replace_range(from..self.cursor, s);
+        self.cursor = from + s.len();
+    }
+
     pub fn insert(&mut self, s: &str) {
         self.text.insert_str(self.cursor, s);
         self.cursor += s.len();

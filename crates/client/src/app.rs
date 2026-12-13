@@ -1,5 +1,7 @@
 //! TUI state and event handling, without any drawing.
 
+mod commands;
+
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -396,6 +398,7 @@ pub struct Main {
     /// History rows scrolled up from the bottom.
     pub scroll: usize,
     pub input: Input,
+    completion: Option<commands::Cycle>,
     pub popup: Option<Popup>,
     /// New messages (`false`) and requests (`true`) to tell the user about.
     pub alerts: Vec<(Ed25519Key, bool)>,
@@ -766,6 +769,7 @@ impl App {
             Screen::Setup(f) => f.paste(&plain),
             Screen::Unlock(u) => u.input.insert(&plain),
             Screen::Main(m) => {
+                m.completion = None;
                 match &mut m.popup {
                     Some(
                         Popup::Add(s)
@@ -882,6 +886,7 @@ impl Main {
             selected: 0,
             scroll: 0,
             input: Input::default(),
+            completion: None,
             popup: None,
             alerts: Vec::new(),
             rang: false,
@@ -923,6 +928,7 @@ impl Main {
     }
 
     fn close_thread(&mut self) {
+        self.completion = None;
         // An edit or answer started in the thread ends with it: the group's
         // text must never go out as that edit.
         if matches!(self.compose, Compose::Edit(_)) {
@@ -1070,6 +1076,7 @@ impl Main {
     }
 
     pub fn open_thread(&mut self, at: usize) {
+        self.completion = None;
         let msgs = self.messages();
         let root = self
             .threads
@@ -1415,6 +1422,9 @@ impl Main {
     }
 
     fn on_key_inner(&mut self, k: KeyEvent, ctrl: bool, settings: &mut Settings) {
+        if k.code != KeyCode::Tab {
+            self.completion = None;
+        }
         // Seen by now; a new problem sets it again.
         self.status.clear();
         if let Some(popup) = self.popup.take() {
@@ -1594,6 +1604,7 @@ impl Main {
                 Some(_) => self.popup = Some(Popup::Form(Form::new(Kind::SaveFile))),
                 None => self.status = "no unsaved file in this chat".into(),
             },
+            (false, KeyCode::Tab) => self.complete(),
             _ if self.input.on_key(k) => self.send(),
             _ => {}
         }
@@ -1758,7 +1769,12 @@ impl Main {
                     self.compose = Compose::Edit(id);
                     let text = self.messages().get(at).map(|m| m.text.clone());
                     self.input = Input::default();
-                    self.input.insert(&text.unwrap_or_default());
+                    let text = text.unwrap_or_default();
+                    // Reopening a literal slash message must never run it.
+                    if commands::reserved(&text) {
+                        self.input.insert("/");
+                    }
+                    self.input.insert(&text);
                     self.picked = None;
                 }
                 _ => self.status = engine::OLDER_APP.into(),
@@ -2667,6 +2683,10 @@ impl Main {
     }
 
     fn send(&mut self) {
+        if self.run_command() {
+            self.stash_draft();
+            return;
+        }
         self.scroll = 0;
         if let Some(end) = self
             .group_index()
@@ -2678,7 +2698,10 @@ impl Main {
             );
             return;
         }
-        let text = std::mem::take(&mut self.input);
+        let original = std::mem::take(&mut self.input);
+        let text = original
+            .strip_prefix("//")
+            .map_or(&*original, |_| &original[1..]);
         if text.trim().is_empty() && (self.current().is_some() || self.group_index().is_some()) {
             return;
         }
@@ -2687,22 +2710,22 @@ impl Main {
         let gone = "the message you answer is gone; Esc to write without it";
         let sent = match (self.compose, group) {
             (Compose::New, Some(g)) => match self.feed.channel() {
-                Some(channel) => self.engine.send_group_in_channel(g, channel, &text),
+                Some(channel) => self.engine.send_group_in_channel(g, channel, text),
                 None => Err(FORMER_READ_ONLY.into()),
             },
-            (Compose::New, None) => self.engine.send(i, &text),
+            (Compose::New, None) => self.engine.send(i, text),
             (Compose::Reply(r), g) => match (self.locate(r), g) {
-                (Some(at), Some(g)) => self.engine.reply_group(g, at, &text),
-                (Some(at), None) => self.engine.reply(i, at, &text),
+                (Some(at), Some(g)) => self.engine.reply_group(g, at, text),
+                (Some(at), None) => self.engine.reply(i, at, text),
                 (None, _) => Err(gone.into()),
             },
             (Compose::Thread(key), g) => match (key.row(self.messages()), g) {
-                (Some(at), Some(g)) => self.engine.reply_group_in_thread(g, at, &text),
+                (Some(at), Some(g)) => self.engine.reply_group_in_thread(g, at, text),
                 _ => Err(gone.into()),
             },
             (Compose::Edit(id), g) => match (self.locate(Ref { id, theirs: false }), g) {
-                (Some(at), Some(g)) => self.engine.edit_group_message(g, at, &text),
-                (Some(at), None) => self.engine.edit_message(i, at, &text),
+                (Some(at), Some(g)) => self.engine.edit_group_message(g, at, text),
+                (Some(at), None) => self.engine.edit_message(i, at, text),
                 (None, _) => Err("the message is gone; Esc to stop editing".into()),
             },
         };
@@ -2715,7 +2738,7 @@ impl Main {
                 }
             }
             Err(e) => {
-                self.input = text;
+                self.input = original;
                 self.status = e;
             }
         }
@@ -3333,13 +3356,15 @@ impl Main {
                         Some(Popup::Form(f))
                     }
                 },
-                Action::Submit if f.kind == Kind::SendFile => match self.submit_send_file(&f) {
-                    Ok(popup) => Some(popup),
-                    Err(e) => {
-                        f.error = e;
-                        Some(Popup::Form(f))
+                Action::Submit if f.kind == Kind::SendFile => {
+                    match self.submit_send_file(&f.fields[0]) {
+                        Ok(popup) => Some(popup),
+                        Err(e) => {
+                            f.error = e;
+                            Some(Popup::Form(f))
+                        }
                     }
-                },
+                }
                 Action::Submit => match self.submit(&f) {
                     Ok(done) => Some(Popup::Notice(done)),
                     Err(e) => {
@@ -4173,8 +4198,8 @@ impl Main {
         self.popup = keep;
     }
 
-    fn submit_send_file(&mut self, f: &Form) -> Result<Popup, String> {
-        let (name, bytes) = data::read_document(&form::expand(&f.fields[0]))?;
+    fn submit_send_file(&mut self, path: &str) -> Result<Popup, String> {
+        let (name, bytes) = data::read_document(&form::expand(path))?;
         if let Some(g) = self.group_index() {
             let channel = self.feed.channel().ok_or(FORMER_READ_ONLY)?;
             self.engine

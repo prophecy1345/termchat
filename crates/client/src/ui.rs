@@ -45,6 +45,8 @@ Ctrl+D       delete contact
 Ctrl+B       block / unblock contact
 Ctrl+X       report contact to the relay operator (and block)
 Ctrl+R       rename contact (only on this device)
+/help        input commands, // sends a literal /
+Tab          complete /command or group @nickname
 Ctrl+T       disappearing messages: off/5m/1h/1d/1w
 Ctrl+E       no history: keep this chat in memory only
 Ctrl+V       mute: off/1h/1d/always (no sound; unread still counts)
@@ -1626,6 +1628,14 @@ fn input_bar(
 }
 
 fn status_bar(f: &mut Frame, t: &Palette, h: &mut Hits, m: &Main, area: Rect) {
+    if let Some(hint) = m.command_hint() {
+        f.render_widget(
+            Paragraph::new(fit(&format!(" {hint}"), area.width.into()))
+                .style(Style::new().fg(t.accent).bg(t.panel_bg)),
+            area,
+        );
+        return;
+    }
     let link = match (m.engine.connected, m.engine.data.tor) {
         (true, true) => (" ● online via Tor", t.green),
         (false, true) => (" ○ connecting via Tor…", t.yellow),
@@ -1683,6 +1693,14 @@ fn status_bar(f: &mut Frame, t: &Palette, h: &mut Hits, m: &Main, area: Rect) {
     }
     let (left, right) = (Line::from(left), Line::from(right));
     f.render_widget(Block::new().style(Style::new().bg(t.panel_bg)), area);
+    // Keep feedback readable even when connection and backup notices fill the bar.
+    if !m.status.is_empty() && left.width() > usize::from(area.width) {
+        f.render_widget(
+            Paragraph::new(fit(&m.status, area.width.into())).style(Style::new().fg(t.yellow)),
+            area,
+        );
+        return;
+    }
     if left.width() + right.width() <= usize::from(area.width) {
         let mut x = area.right() - u16::try_from(right.width()).unwrap_or(0);
         for (k, w, ev) in hints {

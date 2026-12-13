@@ -47,6 +47,20 @@ description: "The termchat.app terminal client: what is on the screen, what the 
 | `…` `✓` `✗` | your message: sending, on the relay, failed |
 | `▲ ♥ ☺ ◎ ☹ ✧ ▼` | reactions: like, love, laugh, wow, sad, thanks, dislike |
 
+## Commands in the message box
+
+Start a line with `/` to see commands. Press **Tab** to complete a command or a group member’s `@nickname`. If several match, Tab fills in their common prefix. Press it again to cycle through them. **Enter** runs the command.
+
+| Command | Action |
+|---|---|
+| `/expire 1h` | Set disappearing messages for the chat or whole group (main admin only in groups). Choose `off`, `5m`, `1h`, `1d` or `1w`. |
+| `/file ~/My notes.txt` | Send a document as with Ctrl+L. Type the path without quotes, even if it contains spaces. |
+| `/search text` | Search this direct chat or Notes. From a group, search all chats. |
+| `/mute 1d` | Mute the chat, the whole group in #general, or the current channel elsewhere. Choose `1h`, `1d`, `always` or `off`. |
+| `/help` | Show the commands and their arguments. |
+
+A slash followed by a letter starts a command. Unknown commands stay local. To send a literal slash, double it. For example, `//usr/bin` sends `/usr/bin`. A line starting with `/1` or `/ ` is ordinary text.
+
 ## Keys
 
 | Key | Action |

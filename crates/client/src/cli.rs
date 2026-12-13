@@ -95,7 +95,7 @@ fn expires(seconds: u64) -> Result<u32, Fail> {
 
 /// `30s`, `5m`, `1h` or `1d` in seconds; a bare number counts as seconds.
 /// `None` for anything else, or too large.
-fn seconds(text: &str) -> Option<u64> {
+pub(crate) fn seconds(text: &str) -> Option<u64> {
     let (count, scale) = match text.char_indices().last() {
         Some((at, 's')) => (&text[..at], 1),
         Some((at, 'm')) => (&text[..at], 60),
