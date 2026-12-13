@@ -1,6 +1,6 @@
 # ADR-074: channels inside a private group
 
-Status: **accepted 2026-12-12**; section 3 amended by [ADR-075](075-group-fan-out-pace.md). Date: 2026-12-12. Русская версия: [074-group-channels.ru.md](074-group-channels.ru.md). PLAN.md W1. Builds on [ADR-027](027-small-private-groups.md), [ADR-042](042-group-admins.md), [ADR-069](069-group-emoji-pack.md) and [ADR-072](072-group-mentions.md). No relay change.
+Status: **accepted 2026-12-12**; section 3 amended by [ADR-075](075-group-fan-out-pace.md); announcement channels added by the [I17 amendment](#i17-announcement-channels) 2026-12-13. Date: 2026-12-12. Русская версия: [074-group-channels.ru.md](074-group-channels.ru.md). PLAN.md W1. Builds on [ADR-027](027-small-private-groups.md), [ADR-042](042-group-admins.md), [ADR-069](069-group-emoji-pack.md) and [ADR-072](072-group-mentions.md). No relay change.
 
 ## Context
 
@@ -168,3 +168,51 @@ First land decoding, register, catch-up, persistence and mixed-version tests. Th
 4. Treat channels as ordinary group conversation with a selector only from the second channel and launch creation on all three clients together?
 
 The owner answered yes to all four questions on 2026-12-12. The work is split into three slices: wire format and register, then engine and FFI, then the three interfaces and guides.
+
+## I17. Announcement channels
+
+**Amendment accepted by the owner 2026-12-13.** The owner answered yes to all three questions: `#general` stays open and helpers publish, thread replies are allowed, the mixed-version limits are accepted. Changes sections 2–8 only as specified below. The single-frame format from [ADR-075](075-group-fan-out-pace.md) applies.
+
+### I17.1. Channel setting
+
+Each explicit channel entry has an `admins_only` flag, off by default. Only the main admin (`Group::main_admin()`) can change it through the full register write in section 4, just like names and order. A helper cannot change even a single flag. Implicit `#general` always allows ordinary conversation subject to group moderation. It has no list entry and stays available to older clients and scripts.
+
+### I17.2. Who can publish
+
+The main admin and helpers can publish announcements, matching `@all` and `@here` in ADR-072. A moderator role alone grants no publishing rights (ADR-042, amendment 5). After membership and device checks, the engine maps the authenticated Megolm sender to an identity under section 4 and checks it against the current `admin_keys()` from the accepted signed admin list. Before the first list, use the signed roster admin. An unproven role grants no publishing rights.
+
+### I17.3. Engine checks
+
+Check the channel and permission for the action at enqueue and transmission, including retries and scheduled sends. On loss of permission stop the send and keep the draft or job for explicit recovery or cancellation under section 6. Never change the destination.
+
+The receiver resolves the channel using `InChannel` and the binding rules in section 5. Discard a forbidden action before history insertion, file assembly, script output, unread counts, mentions or alerts. No placeholder or diversion to `#general`. Keep normal replay protection and delivery acknowledgements. Decide on a file at chunk zero. Later chunks can only continue an accepted transfer under existing rules.
+
+### I17.4. Actions by non-admins
+
+| Action | Decision |
+|---|---|
+| New text, Markdown, forward, document or image, new poll or event | Deny. Each creates a standalone feed entry. |
+| Reaction, vote, RSVP | Allow under section 5. These update an existing entry. |
+| W2 text reply | Allow in a thread. Members can discuss an announcement while keeping the feed for new posts. |
+| Edit and delete | Authors may edit their own thread replies and delete their own messages within existing permissions. Editing an older top-level text requires publishing rights. Preserve moderator deletion rights. |
+| Close own poll, reschedule or cancel own event | Keep section 5 author permissions even after a role change. |
+
+The W2 exception requires a unique binding to an available root in the same channel under ADR-062 and W2. A `reply_to` alone is insufficient. Apply the new post rule to conflicting, cyclic, missing or ambiguous links. If the link later disappears, a reply admitted under this exception stays a reply and never enters the main feed, even after restart. Group restrictions including moderation timeouts apply in threads too.
+
+### I17.5. Delivery order
+
+Decide once at first processing of the decrypted action using this device's latest confirmed register and current roles. A tentative local form change has no effect on reception. Ignore sender timestamps. Posts accepted before enabling the flag or receiving a role revocation remain. After revocation discard the former admin's next post while the flag is on. Turning it off or promoting a member never restores discarded posts. Section 6 of the original decision covers unknown ids. A late list can reveal an already accepted row in the channel. Devices can disagree on history.
+
+### I17.6. Consequences and limits
+
+Keep `GroupChannels` (57) for unrestricted lists including resets. Decode every flag in such a write as `false`. Exact postcard encoding precludes extending the old vector in place. When any flag is on, send `GroupChannelsV2` instead (59, `Understands` 19 if free). Keep the same fields in order with a mandatory `admins_only: bool` after each entry's name. Keep section 2 bounds and checks. Reject V2 with all flags off. Both formats replace one register ordered by the same `(seq, device)`. Olm catch-up preserves the winning format and section 4 rules. For V2 skip known levels below 19 without marking sent and try unknown levels. Broadcasts never depend on member levels. A client that accepted an older list over Megolm before upgrading needs the next broadcast to learn missed flags under section 4.
+
+**Clients enforce this rule.** A modified client can still send a post. Neither Megolm nor the relay prevents it. A level-18 client skips V2 and displays a non-admin post normally under its last known list or in Earlier channels. It can miss a rename too. Older clients without W1 skip `InChannel` itself (58). A higher write under section 4 from an older main-admin device clears restrictions. Members still see each other and can read all channels. Keys, membership and relay-visible metadata stay the same. The flag is encrypted and there is no separate queue.
+
+### I17.7. Interface
+
+In the TUI, desktop and Android, only the main admin sees **Only admins can post** in the channel creation and edit form. In a restricted feed everyone without publishing rights sees one line in place of the composer, **Only admins can post. Reply in a thread.** Keep text input inside threads. Hide unavailable posting actions. Ordinary conversation without announcement channels gains no new UI.
+
+### I17.8. Backup
+
+Store the flag alongside the name in local state with `serde(default)`, including rollback and `channels_heard`. Under section 6 of the original decision the backup keeps the confirmed value. Restore preserves it and resets catch-up marks. Old state and backups default to off.
