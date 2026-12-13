@@ -1,0 +1,1 @@
+Announcement channels: the main admin can let only admins post in a channel; everyone else replies in threads, reacts and votes. Edits and deletes are undone and reported when saving fails, a message for later waits out a group mute, and the channel buttons wrap so Delete stays on screen.

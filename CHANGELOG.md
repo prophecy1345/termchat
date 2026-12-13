@@ -3,6 +3,32 @@
 Shown inside termchat.app: Ctrl+P, n in the terminal, Settings → What's new in
 the desktop app.
 
+## 0.79.0
+
+- **Announcement channels.** The main admin can turn on **Only admins can
+  post** when creating or renaming a channel (Tab in the terminal form). The
+  main admin and helpers post there; everyone else reads, replies in
+  threads, reacts and votes. Instead of the input field they see one line:
+  "Only admins can post. Reply in a thread." The moderation log records
+  every change of the setting. Update every member's app first: older apps
+  still show the posts but miss later changes to the channel list.
+- Edits and deletes are no longer lost when the disk fails to save them:
+  the change is undone and the error shown, instead of a silent success
+  that a restart would undo.
+- A message sent for later in a muted group waits until the mute ends
+  instead of being dropped.
+- A note deleted on one device stays deleted when another device edits or
+  stars it at the same time; a note that failed to reach a linked device is
+  sent again.
+- Changing an AI contact's address turns its pending messages for later into
+  unsent messages, so nothing goes to the new address unasked.
+- A vote no longer removes an edit waiting in the group queue before it.
+- Reminders keep the author of their message; Android cancels the right
+  message for later when two fall in the same second.
+- Android: the channel form keeps what you typed when a save is refused, and
+  the channel buttons wrap instead of hiding **Delete** off screen.
+- Search over all chats builds snippets only for the results it shows.
+
 ## 0.78.0
 
 - **Optional vim keys in the terminal.** The interface setting adds
