@@ -175,12 +175,34 @@ pub struct ChannelView {
     pub write_open: bool,
     pub admins_only: bool,
     pub replies_only: bool,
+    /// ADR-074 I16: the slow mode that holds us here in seconds, zero when
+    /// none does; then the seconds before our next post, if we must wait.
+    pub slow: u16,
+    pub slow_wait: Option<u64>,
     /// It was removed; rows remain under this id in the former view.
     pub former: bool,
 }
 
-fn channel_view(channel: engine::ChannelInfo, replies_only: bool) -> ChannelView {
+/// ADR-074 I16: one channel's rules as the main admin's form shows them.
+#[derive(uniffi::Record)]
+pub struct ChannelRulesView {
+    pub slow: u16,
+    /// Speakers' fingerprints, as `MemberView.fingerprint`.
+    pub speakers: Vec<String>,
+    /// Members who may be speakers; empty unless only admins post here.
+    pub choices: Vec<String>,
+    /// Members whose app shows no speakers' posts, and members whose
+    /// app we do not know.
+    pub older: u32,
+    pub unknown: u32,
+}
+
+fn channel_view(e: &Engine, g: usize, channel: engine::ChannelInfo) -> ChannelView {
+    let replies_only = e.group_replies_only(g, channel.id);
+    let (slow, slow_wait) = e.group_slow(g, channel.id).unwrap_or_default();
     ChannelView {
+        slow,
+        slow_wait,
         id: hex(&channel.id),
         name: channel.name,
         unread: u32::try_from(channel.unread).unwrap_or(u32::MAX),
@@ -946,6 +968,18 @@ pub fn short_span(seconds: u64) -> String {
 }
 
 /// How much later a message can go, or a reminder ring, in seconds (PLAN Q4).
+/// ADR-074 I16: the slow-mode intervals the form offers, `0` for Off.
+#[uniffi::export]
+pub fn slow_modes() -> Vec<u16> {
+    termchat_core::proto::SLOW_MODE_SECS.to_vec()
+}
+
+/// "30 s", "5 min", "1 h".
+#[uniffi::export]
+pub fn slow_label(secs: u16) -> String {
+    engine::slow_label(secs)
+}
+
 #[uniffi::export]
 pub fn later_choices() -> Vec<u64> {
     engine::LATER.to_vec()
@@ -2308,10 +2342,7 @@ impl Account {
                 .unwrap_or_default()
                 .into_iter()
                 .chain(e.former_channel_infos(g).unwrap_or_default())
-                .map(|c| {
-                    let restricted = e.group_replies_only(g, c.id);
-                    channel_view(c, restricted)
-                })
+                .map(|c| channel_view(e, g, c))
                 .collect()
         })
     }
@@ -2321,6 +2352,47 @@ impl Account {
     /// group administration, every device of the main admin may write it.
     pub fn can_edit_group_channels(&self, group: u32) -> Result<bool> {
         self.with_group(group, |e, g| e.can_edit_channels(g))
+    }
+
+    /// ADR-074 I16: `channel`'s rules for the main admin's form.
+    pub fn channel_rules(&self, group: u32, channel: String) -> Result<ChannelRulesView> {
+        let channel = channel_key(&channel)?;
+        self.with_group(group, |e, g| {
+            let rules = e.data.groups[g].shown_rules(&channel);
+            let (older, unknown) = e.rules_older_members(g);
+            ChannelRulesView {
+                slow: rules.map_or(0, |r| r.slow),
+                speakers: rules.map_or_else(Vec::new, |r| {
+                    r.speakers.iter().map(termchat_core::fingerprint).collect()
+                }),
+                choices: e
+                    .speaker_choices(g, channel)
+                    .iter()
+                    .map(termchat_core::fingerprint)
+                    .collect(),
+                older: u32::try_from(older).unwrap_or(u32::MAX),
+                unknown: u32::try_from(unknown).unwrap_or(u32::MAX),
+            }
+        })
+    }
+
+    /// ADR-074 I16: the main admin sets `channel`'s slow mode and speakers,
+    /// given by fingerprint.
+    pub fn set_channel_rules(
+        &self,
+        group: u32,
+        channel: String,
+        slow: u16,
+        speakers: Vec<String>,
+    ) -> Result<()> {
+        let channel = channel_key(&channel)?;
+        Ok(self.with_group(group, |e, g| {
+            let speakers = speakers
+                .iter()
+                .map(|f| member_key(e, g, f))
+                .collect::<std::result::Result<Vec<_>, _>>()?;
+            e.set_channel_rules(g, channel, slow, speakers)
+        })??)
     }
 
     /// ADR-074: creates a custom channel; its id in the hex form views use.

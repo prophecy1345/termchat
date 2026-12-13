@@ -29,6 +29,8 @@ import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import app.termchat.engine.GroupView
+import app.termchat.engine.slowLabel
+import app.termchat.engine.slowModes
 import app.termchat.engine.MessageKey
 import app.termchat.engine.Picked
 
@@ -342,6 +344,20 @@ fun Group(m: Model, index: UInt, target: JumpTarget? = null) {
         }
         if (picked == null && g.ownMutedUntil == null && repliesOnly) {
             Text("Only admins can post. Reply in a thread.", style = Tc.small, modifier = Modifier.padding(12.dp))
+        }
+        // ADR-074 I16: slow mode, with a once-a-second count after our own post.
+        val slow = channels.firstOrNull { it.id == channel && it.slow.toInt() > 0 }
+        if (!repliesOnly && picked == null && g.ownMutedUntil == null && slow != null) {
+            val wait = slow.slowWait
+            if (wait != null) LaunchedEffect(wait) {
+                kotlinx.coroutines.delay(1000)
+                m.changed()
+            }
+            Text(
+                if (wait != null) "Slow mode: next message in $wait s" else "Slow mode: one message every ${slowLabel(slow.slow)}",
+                style = Tc.small.copy(color = Tc.dim),
+                modifier = Modifier.padding(start = 12.dp, end = 12.dp, top = 6.dp),
+            )
         }
         if (!repliesOnly && picked == null && g.ownMutedUntil == null && channel != FORMER_CHANNELS) Row(Modifier.fillMaxWidth().padding(12.dp), verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             if (g.expiresIn != null) IconText("timer", span(g.expiresIn), Tc.small, Tc.lime)
@@ -850,6 +866,59 @@ private fun InviteToGroup(m: Model, g: GroupView, close: () -> Unit) {
     )
 }
 
+/** ADR-074 I16: the main admin's slow mode and speakers for one channel. */
+@Composable
+private fun ChannelRules(m: Model, g: GroupView, channel: String, close: () -> Unit) {
+    val a = m.account ?: return
+    val rules = runCatching { a.channelRules(g.index, channel) }.getOrNull() ?: run {
+        LaunchedEffect(Unit) { close() }
+        return
+    }
+    val names = runCatching { a.groupMembers(g.index) }.getOrDefault(emptyList()).associate { it.fingerprint to it.name }
+    var slow by remember { mutableStateOf(rules.slow) }
+    var speakers by remember { mutableStateOf(rules.speakers.toSet()) }
+    val label: (UShort) -> String = { if (it.toInt() == 0) "Off" else slowLabel(it) }
+    AlertDialog(
+        onDismissRequest = close,
+        containerColor = Tc.surface,
+        shape = corner,
+        title = { Text("Channel rules", style = Tc.name) },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("Slow mode", style = Tc.mono)
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    slowModes().forEach { s -> Flat(label(s), color = if (s == slow) Tc.lime else Tc.dim) { slow = s } }
+                }
+                Text("Members wait this long between posts. Admins and moderators do not.", style = Tc.small.copy(color = Tc.dim))
+                if (rules.choices.isNotEmpty()) {
+                    Text("Speakers post here like admins.", style = Tc.mono)
+                    rules.choices.forEach { f ->
+                        val on = f in speakers
+                        val flip = { speakers = if (on) speakers - f else speakers + f }
+                        Row(Modifier.fillMaxWidth().clickable(onClick = flip), verticalAlignment = Alignment.CenterVertically) {
+                            androidx.compose.material3.Checkbox(checked = on, onCheckedChange = { flip() })
+                            Text(names[f] ?: "someone", style = Tc.mono)
+                        }
+                    }
+                    if (rules.older + rules.unknown > 0u) {
+                        Text("Apps older than 0.80 do not show speakers' posts: ${rules.older} members run one, ${rules.unknown} unknown.", style = Tc.small.copy(color = Tc.warn))
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Flat("Save") {
+                // Speakers who left or became admins drop out here.
+                runCatching { a.setChannelRules(g.index, channel, slow, speakers.filter { it in rules.choices }) }
+                    .onSuccess { m.note = ""; close() }
+                    .onFailure { m.note = it.message ?: "$it" }
+                m.changed()
+            }
+        },
+        dismissButton = { Flat("Cancel", onClick = close) },
+    )
+}
+
 @Composable
 fun Confirm(m: Model, title: String, body: String, yes: String, close: () -> Unit, go: () -> Unit) {
     AlertDialog(
@@ -882,9 +951,14 @@ private fun Channels(m: Model, g: GroupView, current: String, open: (String) -> 
     var adminsOnly by remember { mutableStateOf(false) }
     var renaming by remember { mutableStateOf<String?>(null) }
     var deleting by remember { mutableStateOf<String?>(null) }
+    var ruling by remember { mutableStateOf<String?>(null) }
     val run: (() -> Unit) -> Unit = { go ->
         runCatching(go).onSuccess { m.note = "" }.onFailure { m.note = it.message ?: "$it" }
         m.changed()
+    }
+    ruling?.let { id ->
+        ChannelRules(m, g, id) { ruling = null }
+        return
     }
     deleting?.let { id ->
         Confirm(m, "Delete the channel?", "It goes for everyone. Its messages stay readable under Former channels on each device.", "Delete", { deleting = null }) {
@@ -915,6 +989,7 @@ private fun Channels(m: Model, g: GroupView, current: String, open: (String) -> 
                     if (c.adminsOnly) Text("Only admins post", style = Tc.small.copy(color = Tc.dim))
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Flat("Mute: $mute") { run { a.nextGroupChannelMute(g.index, c.id) } }
+                        if (admin) Flat("Rules") { ruling = c.id }
                         if (admin && n > 0) {
                             Flat("Rename") { renaming = c.id; name = c.name; adminsOnly = c.adminsOnly }
                             if (n > 1) Flat("Up") { run { a.moveGroupChannel(g.index, c.id, (n - 2).toUInt()) } }

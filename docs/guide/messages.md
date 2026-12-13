@@ -181,6 +181,10 @@ Your own **do not disturb** silences everything: no sound, notification or toast
 
 Update every device first, including the main admin’s other devices. Apps enforce this rule when they receive a post. A modified client can still send it. Older channel-aware apps show it and miss changes to the channel list while any restriction is on. Saving the list on an older main-admin device can clear all restrictions. Devices that receive a post before the setting or role change can keep different histories.
 
+**Slow mode and speakers.** The main admin opens **Channels**, then **Rules** next to a channel (in the terminal, highlight it and press **r**). This works for `#general` too. **Slow mode** makes members wait between posts: Off, 10 s, 30 s, 1 min, 5 min, 15 min or 1 h. Messages, thread replies, files, polls and events all count. Admins and moderators are not slowed. Members see **Slow mode: one message every 30 s** above the message box, and a countdown after they post. In a channel where only admins post, the main admin can also tick **Speakers**: members who may post there as admins do, for a talk or a guest. Admins are not listed, they post anyway. A speaker who leaves the group or becomes an admin drops off.
+
+Your own app holds slow mode when you post, so a modified client can post faster. Speakers are checked by each app that receives a post. Apps older than 0.80.0 ignore slow mode and do not show speakers' posts; the rules form says how many members may run one.
+
 In the chat list, channels appear under the group when it has a second channel or messages from deleted channels. Select a channel to open it, or **Earlier channels** to read the combined history of deleted channels. Select the group name to collapse or expand the list. The group total includes muted channels. Groups start expanded each time you start the app.
 
 In the terminal sidebar, use **Up/Down** to highlight a channel, **Enter** to open it and **Esc** to cancel. Use **Left/Right** to collapse or expand the group while browsing the list or when the message box is empty.

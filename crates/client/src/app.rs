@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use ratatui::layout::Position;
-use termchat_core::proto::{Ed25519Key, MAX_POLL_OPTIONS, REACTIONS, Ref};
+use termchat_core::proto::{Ed25519Key, MAX_POLL_OPTIONS, REACTIONS, Ref, SLOW_MODE_SECS};
 
 use crate::data::{self, Contact, Group, Msg, MsgKey};
 use crate::engine::{
@@ -226,6 +226,14 @@ pub enum Popup {
     ChannelName(Option<[u8; 16]>, Input, bool),
     /// ADR-074: remove this channel for everyone?
     RemoveChannel([u8; 16]),
+    /// ADR-074 I16: a channel's slow mode, an index into `SLOW_MODE_SECS`,
+    /// its speakers and the highlighted row of `speaker_choices`.
+    ChannelRules {
+        channel: [u8; 16],
+        slow: usize,
+        speakers: Vec<Ed25519Key>,
+        at: usize,
+    },
     /// ADR-067: our own nickname and icon in the open group. An empty
     /// nickname is the roster one; the letter is no icon.
     GroupProfile {
@@ -1436,6 +1444,26 @@ impl Main {
             .unwrap_or_default()
     }
 
+    /// ADR-074 I16: who may be a speaker in `channel` of the open group,
+    /// with their names: members who are not admins, when only admins post.
+    pub fn speaker_choices(&self, channel: [u8; 16]) -> Vec<(Ed25519Key, String)> {
+        let (Some(g), Some(group)) = (self.group_index(), self.current_group()) else {
+            return Vec::new();
+        };
+        self.engine
+            .speaker_choices(g, channel)
+            .into_iter()
+            .map(|k| {
+                (
+                    k,
+                    group
+                        .display_name_of(&k)
+                        .unwrap_or_else(|| "someone".into()),
+                )
+            })
+            .collect()
+    }
+
     /// ADR-074: whether row `n` of the open chat is in the open feed.
     pub fn in_feed(&self, n: usize) -> bool {
         self.current_group()
@@ -1485,6 +1513,13 @@ impl Main {
         self.group_index()
             .zip(self.feed.channel())
             .is_some_and(|(g, id)| self.engine.group_replies_only(g, id))
+    }
+
+    /// ADR-074 I16: the open channel's slow mode as it holds us.
+    pub fn slow(&self) -> Option<(u16, Option<u64>)> {
+        self.group_index()
+            .zip(self.feed.channel())
+            .and_then(|(g, id)| self.engine.group_slow(g, id))
     }
 
     pub fn composer_blocked(&self) -> bool {
@@ -4251,6 +4286,19 @@ impl Main {
                         Some(Popup::Channels(at + 1))
                     }
                     KeyCode::Char('x') if admin => custom.map(Popup::RemoveChannel),
+                    KeyCode::Char('r') if admin => match rows.get(at) {
+                        Some((engine::GroupFeed::Channel(id), c)) if !c.former => {
+                            let rules = self.current_group().and_then(|x| x.shown_rules(id));
+                            let slow = rules.map_or(0, |r| r.slow);
+                            Some(Popup::ChannelRules {
+                                channel: *id,
+                                slow: SLOW_MODE_SECS.iter().position(|&s| s == slow).unwrap_or(0),
+                                speakers: rules.map(|r| r.speakers.clone()).unwrap_or_default(),
+                                at: 0,
+                            })
+                        }
+                        _ => Some(Popup::Channels(at)),
+                    },
                     KeyCode::Esc => None,
                     _ => Some(Popup::Channels(at)),
                 }
@@ -4278,6 +4326,61 @@ impl Main {
                             self.status = e;
                             Some(Popup::ChannelName(id, input, admins_only))
                         }
+                    }
+                }
+            }
+            Popup::ChannelRules {
+                channel,
+                mut slow,
+                mut speakers,
+                mut at,
+            } => {
+                let Some(g) = self.group_index() else { return };
+                let choices = self.speaker_choices(channel);
+                match k.code {
+                    KeyCode::Esc => Some(Popup::Channels(0)),
+                    KeyCode::Enter => {
+                        // Speakers who left or became admins drop out here.
+                        speakers.retain(|s| choices.iter().any(|(k, _)| k == s));
+                        let secs = SLOW_MODE_SECS[slow];
+                        match self
+                            .engine
+                            .set_channel_rules(g, channel, secs, speakers.clone())
+                        {
+                            Ok(()) => Some(Popup::Channels(0)),
+                            Err(e) => {
+                                self.status = e;
+                                Some(Popup::ChannelRules {
+                                    channel,
+                                    slow,
+                                    speakers,
+                                    at,
+                                })
+                            }
+                        }
+                    }
+                    code => {
+                        match code {
+                            KeyCode::Left => slow = slow.saturating_sub(1),
+                            KeyCode::Right => slow = (slow + 1).min(SLOW_MODE_SECS.len() - 1),
+                            KeyCode::Up => at = at.saturating_sub(1),
+                            KeyCode::Down => at = (at + 1).min(choices.len().saturating_sub(1)),
+                            KeyCode::Char(' ') => {
+                                if let Some((key, _)) = choices.get(at) {
+                                    match speakers.iter().position(|s| s == key) {
+                                        Some(i) => _ = speakers.remove(i),
+                                        None => speakers.push(*key),
+                                    }
+                                }
+                            }
+                            _ => {}
+                        }
+                        Some(Popup::ChannelRules {
+                            channel,
+                            slow,
+                            speakers,
+                            at,
+                        })
                     }
                 }
             }
@@ -5523,6 +5626,33 @@ mod tests {
         main.on_key(vim_key(KeyCode::Char('a')), false, &mut settings);
         assert!(main.input.is_empty());
         assert!(!main.menu().iter().any(|(_, item)| item == "new poll"));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn rules_form_sets_slow_mode_on_general() {
+        let (dir, mut main) = vim_main("rules");
+        let mut settings = Settings::default();
+        main.engine.create_group("team").unwrap();
+        main.select(main.engine.data.people());
+        main.popup = Some(Popup::Channels(0));
+        for key in [
+            KeyCode::Char('r'),
+            KeyCode::Right,
+            KeyCode::Right,
+            KeyCode::Enter,
+        ] {
+            main.on_key(vim_key(key), false, &mut settings);
+        }
+        let group = &main.engine.data.groups[0];
+        let rules = group.shown_rules(&termchat_core::proto::GENERAL_CHANNEL);
+        assert_eq!(rules.map(|r| r.slow), Some(30));
+        assert!(matches!(main.popup, Some(Popup::Channels(0))));
+        // No speakers on a channel where everyone posts.
+        assert!(
+            main.speaker_choices(termchat_core::proto::GENERAL_CHANNEL)
+                .is_empty()
+        );
         let _ = std::fs::remove_dir_all(dir);
     }
 

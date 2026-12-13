@@ -2431,6 +2431,26 @@ impl Chat {
             ui.label("Only admins can post. Reply in a thread.");
             return;
         }
+        // ADR-074 I16: slow mode, with the wait after our own post.
+        if let Open::Group(g) = at
+            && let Some((slow, wait)) = self
+                .feed
+                .channel()
+                .and_then(|id| self.engine.group_slow(g, id))
+        {
+            let text = match wait {
+                Some(s) => {
+                    ui.ctx()
+                        .request_repaint_after(std::time::Duration::from_secs(1));
+                    format!("Slow mode: next message in {s} s")
+                }
+                None => format!(
+                    "Slow mode: one message every {}",
+                    termchat_engine::engine::slow_label(slow)
+                ),
+            };
+            ui.label(RichText::new(text).color(p.dim));
+        }
         let ai = matches!(at, Open::Chat(i) if self.engine.data.contacts[i].ai);
         let timer = match at {
             Open::Chat(i) => self.engine.data.contacts[i].expires_in,

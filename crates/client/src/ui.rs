@@ -1633,12 +1633,25 @@ fn input_bar(
         Compose::Thread(_) => Some("↳ replying in thread".into()),
         Compose::Edit(_) => Some("✎ editing your message".into()),
     };
-    if let Some(banner) = banner {
+    // ADR-074 I16: slow mode shows when no compose banner does.
+    let slow = m.slow().map(|(slow, wait)| match wait {
+        Some(s) => format!("Slow mode: next message in {s} s"),
+        None => format!(
+            "Slow mode: one message every {}",
+            termchat_engine::engine::slow_label(slow)
+        ),
+    });
+    let cancel = banner.is_some();
+    if let Some(banner) = banner.or(slow) {
         let w = usize::from(area.width.saturating_sub(16));
-        let line = Line::from(vec![
-            Span::styled(format!(" {}", fit(&banner, w)), Style::new().fg(t.accent)),
-            Span::styled("   esc cancel", Style::new().fg(t.overlay0)),
-        ]);
+        let mut line = vec![Span::styled(
+            format!(" {}", fit(&banner, w)),
+            Style::new().fg(t.accent),
+        )];
+        if cancel {
+            line.push(Span::styled("   esc cancel", Style::new().fg(t.overlay0)));
+        }
+        let line = Line::from(line);
         f.render_widget(
             Paragraph::new(line),
             Rect::new(area.x, area.y, area.width, 1),
@@ -3492,6 +3505,9 @@ fn popup_pane(
             ];
             if m.engine.can_edit_channels(gi) {
                 buttons.push(("n new", false, key(KeyCode::Char('n'))));
+                if channels.get(at).is_some_and(|(_, c)| !c.former) {
+                    buttons.push(("r rules", false, key(KeyCode::Char('r'))));
+                }
                 let custom = channels.get(at).is_some_and(|(_, c)| !c.former && at > 0);
                 if custom {
                     buttons.push(("e rename", false, key(KeyCode::Char('e'))));
@@ -3529,6 +3545,53 @@ fn popup_pane(
                 "Create channel"
             };
             window(f, t, h, title, lines, &buttons, 40, false);
+        }
+        Popup::ChannelRules {
+            channel,
+            slow,
+            speakers,
+            at,
+        } => {
+            let secs = termchat_core::proto::SLOW_MODE_SECS[*slow];
+            let label = match secs {
+                0 => "Off".to_string(),
+                s => termchat_engine::engine::slow_label(s),
+            };
+            let mut lines = vec![
+                Line::from(format!("Slow mode  ← {label} →")),
+                Line::styled(
+                    "Members wait this long between posts. Admins and moderators do not.",
+                    Style::new().fg(t.subtext0),
+                ),
+            ];
+            let choices = m.speaker_choices(*channel);
+            if !choices.is_empty() {
+                lines.push(Line::from(""));
+                lines.push(Line::from(
+                    "Speakers post here like admins. Space marks one.",
+                ));
+                let rows: Vec<(char, String)> = choices
+                    .iter()
+                    .map(|(k, name)| {
+                        let on = if speakers.contains(k) { "x" } else { " " };
+                        (' ', format!("[{on}] {}", clean(name)))
+                    })
+                    .collect();
+                lines.extend(menu_rows(t, &rows, *at, 46));
+                let (older, unknown) = m
+                    .group_index()
+                    .map_or((0, 0), |g| m.engine.rules_older_members(g));
+                if older + unknown > 0 {
+                    lines.push(Line::styled(
+                        format!(
+                            "Apps older than 0.80 do not show speakers' posts: {older} members run one, {unknown} unknown."
+                        ),
+                        Style::new().fg(t.yellow),
+                    ));
+                }
+            }
+            let buttons = [("↵ Save", true, key(KeyCode::Enter)), cancel];
+            window(f, t, h, "Channel rules", lines, &buttons, 50, false);
         }
         Popup::RemoveChannel(_) => {
             let lines = plain(

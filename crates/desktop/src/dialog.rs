@@ -182,6 +182,12 @@ pub enum Dialog {
     },
     /// ADR-074: remove this channel for everyone?
     DeleteChannel([u8; 16]),
+    /// ADR-074 I16: a channel's slow mode in seconds and its speakers.
+    ChannelRules {
+        channel: [u8; 16],
+        slow: u16,
+        speakers: Vec<termchat_core::proto::Ed25519Key>,
+    },
     /// ADR-067: our own nickname and icon in the open group.
     GroupProfile {
         nickname: String,
@@ -2319,7 +2325,18 @@ impl Chat {
                         if ui.button(format!("Mute: {mute}")).clicked() {
                             result = Some(self.engine.cycle_channel_mute(g, id).map(|_| ()));
                         }
-                        if !admin || n == 0 {
+                        if !admin {
+                            return;
+                        }
+                        if ui.button("Rules").clicked() {
+                            let rules = self.engine.data.groups[g].shown_rules(&id);
+                            next = Some(Dialog::ChannelRules {
+                                channel: id,
+                                slow: rules.map_or(0, |r| r.slow),
+                                speakers: rules.map(|r| r.speakers.clone()).unwrap_or_default(),
+                            });
+                        }
+                        if n == 0 {
                             return;
                         }
                         if ui.button("Rename").clicked() {
@@ -2390,6 +2407,81 @@ impl Chat {
                 }
                 ui.add_space(6.0);
                 !ui.button("Close").clicked()
+            }
+            Dialog::ChannelRules {
+                channel,
+                slow,
+                speakers,
+            } => {
+                let Some(g) = self.open_group() else {
+                    return false;
+                };
+                ui.set_width(460.0);
+                ui.heading("Channel rules");
+                let label = |s: u16| match s {
+                    0 => "Off".to_string(),
+                    s => termchat_engine::engine::slow_label(s),
+                };
+                ui.horizontal(|ui| {
+                    ui.label("Slow mode");
+                    egui::ComboBox::from_id_salt("slow-mode")
+                        .selected_text(label(*slow))
+                        .show_ui(ui, |ui| {
+                            for s in termchat_core::proto::SLOW_MODE_SECS {
+                                ui.selectable_value(slow, s, label(s));
+                            }
+                        });
+                });
+                ui.label(
+                    RichText::new(
+                        "Members wait this long between posts. Admins and moderators do not.",
+                    )
+                    .color(p.dim),
+                );
+                let choices = self.engine.speaker_choices(g, *channel);
+                if !choices.is_empty() {
+                    ui.add_space(8.0);
+                    ui.label("Speakers post here like admins.");
+                    let group = &self.engine.data.groups[g];
+                    for k in &choices {
+                        let name = group.display_name_of(k).unwrap_or_else(|| "someone".into());
+                        let mut on = speakers.contains(k);
+                        if ui
+                            .checkbox(&mut on, termchat_engine::clean(&name))
+                            .changed()
+                        {
+                            match on {
+                                true => speakers.push(*k),
+                                false => speakers.retain(|s| s != k),
+                            }
+                        }
+                    }
+                    let (older, unknown) = self.engine.rules_older_members(g);
+                    if older + unknown > 0 {
+                        ui.label(RichText::new(format!(
+                            "Apps older than 0.80 do not show speakers' posts: {older} members run one, {unknown} unknown."
+                        )).color(p.warn));
+                    }
+                }
+                let (go, stay) = buttons(ui, p, "Save");
+                if go {
+                    // Speakers who left or became admins drop out here.
+                    speakers.retain(|s| choices.contains(s));
+                    match self
+                        .engine
+                        .set_channel_rules(g, *channel, *slow, speakers.clone())
+                    {
+                        Ok(()) => {
+                            self.dialog = Some(Dialog::channels());
+                            return false;
+                        }
+                        Err(e) => self.status = e,
+                    }
+                }
+                if !stay {
+                    self.dialog = Some(Dialog::channels());
+                }
+                stay
             }
             Dialog::DeleteChannel(id) => {
                 let Some(g) = self.open_group() else {

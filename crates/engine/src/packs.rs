@@ -232,7 +232,7 @@ impl Engine {
             return Err("this pack is already attached".into());
         }
         self.queue_group_pack(g, Some((pack, bytes)))?;
-        Ok(self.older_members(g))
+        Ok(self.older_members(g, proto::GROUP_PACK_LEVEL))
     }
 
     /// ADR-069: the main admin takes the group's pack off.
@@ -248,9 +248,9 @@ impl Engine {
         self.queue_group_pack(g, None)
     }
 
-    /// Members who are contacts and report a level below the pack's, and
+    /// Members who are contacts and report a level below `level`, and
     /// members whose level we do not know (ADR-069, section 9).
-    fn older_members(&self, g: usize) -> (usize, usize) {
+    pub(super) fn older_members(&self, g: usize, level: u16) -> (usize, usize) {
         let me = self.identity_key();
         let (mut older, mut unknown) = (0, 0);
         for m in self.data.groups[g]
@@ -262,8 +262,8 @@ impl Engine {
                 .index(&m.ed25519)
                 .map(|i| self.data.contacts[i].understands)
             {
-                Some(level) if level >= proto::GROUP_PACK_LEVEL => {}
-                Some(level) if level > 0 => older += 1,
+                Some(l) if l >= level => {}
+                Some(l) if l > 0 => older += 1,
                 _ => unknown += 1,
             }
         }

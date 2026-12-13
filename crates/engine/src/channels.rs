@@ -3157,6 +3157,11 @@ mod tests {
                 channels: vec![news_stage.clone(), channel(3, "open")],
             },
         );
+        // The form offers members on the stage only, never admins.
+        let choices = e.speaker_choices(g, news);
+        assert!(choices.contains(&member) && choices.contains(&moderator));
+        assert!(!choices.contains(&main) && !choices.contains(&helper));
+        assert!(e.speaker_choices(g, open).is_empty());
         e.group_body(g, main, rules_body(gid, open, 3, main, 0, vec![member]));
         assert!(e.data.groups[g].speaker(open, member));
         assert!(!e.data.groups[g].restricted(open, member));

@@ -50,11 +50,24 @@ impl Group {
             && !self.admin_keys().contains(&who)
     }
 
+    /// `channel`'s slow-mode interval as it holds `own`: zero when off,
+    /// and for admins and moderators, who are not slowed.
+    pub(crate) fn slowed(&self, channel: &[u8; 16], own: Ed25519Key) -> u16 {
+        match self.rules(channel) {
+            Some(r)
+                if !self.admin_keys().contains(&own) && !self.moderator_keys().contains(&own) =>
+            {
+                r.slow
+            }
+            _ => 0,
+        }
+    }
+
     /// Seconds until `own` may add new content to `channel` under its slow
     /// mode; none when it may now. Admins and moderators are not slowed.
     pub(crate) fn slow_wait(&self, channel: [u8; 16], own: Ed25519Key, t: u64) -> Option<u64> {
-        let slow = u64::from(self.rules(&channel)?.slow);
-        if slow == 0 || self.admin_keys().contains(&own) || self.moderator_keys().contains(&own) {
+        let slow = u64::from(self.slowed(&channel, own));
+        if slow == 0 {
             return None;
         }
         // Our posts from every device of ours come back as our own rows.
@@ -200,21 +213,11 @@ impl Engine {
         if !group.channel_known(&channel) {
             return Err("no such channel".into());
         }
-        let stage = group
-            .channels
-            .iter()
-            .flat_map(|w| &w.channels)
-            .any(|c| c.id == channel && c.admins_only);
-        if !speakers.is_empty() && !stage {
-            return Err("speakers need Only admins can post".into());
-        }
-        let admins = group.admin_keys();
-        let members = group.members();
-        if speakers
-            .iter()
-            .any(|k| admins.contains(k) || !members.iter().any(|m| m.ed25519 == *k))
-        {
-            return Err("a speaker must be a member who is not an admin".into());
+        let choices = self.speaker_choices(g, channel);
+        if speakers.iter().any(|k| !choices.contains(k)) {
+            return Err(
+                "a speaker must be a member who is not an admin, where only admins post".into(),
+            );
         }
         let seq = group
             .shown_rules(&channel)
@@ -389,6 +392,44 @@ pub fn slow_label(secs: u16) -> String {
 }
 
 impl Engine {
+    /// ADR-074 I16: `channel`'s slow mode as it holds us: the interval and
+    /// the seconds left before our next post. None when it does not hold us.
+    pub fn group_slow(&self, g: usize, channel: [u8; 16]) -> Option<(u16, Option<u64>)> {
+        let group = self.data.groups.get(g)?;
+        let own = self.identity_key();
+        let slow = group.slowed(&channel, own);
+        (slow > 0).then(|| (slow, group.slow_wait(channel, own, now())))
+    }
+
+    /// ADR-074 I16: who may be a speaker in `channel` of group `g`:
+    /// members who are not admins, when only admins post there.
+    pub fn speaker_choices(&self, g: usize, channel: [u8; 16]) -> Vec<Ed25519Key> {
+        let Some(group) = self.data.groups.get(g) else {
+            return Vec::new();
+        };
+        let stage = group
+            .channels
+            .iter()
+            .flat_map(|w| &w.channels)
+            .any(|c| c.id == channel && c.admins_only);
+        if !stage {
+            return Vec::new();
+        }
+        let admins = group.admin_keys();
+        group
+            .members()
+            .iter()
+            .map(|m| m.ed25519)
+            .filter(|k| !admins.contains(k))
+            .collect()
+    }
+
+    /// ADR-074 I16.5: members whose app shows no speakers' posts: below
+    /// level 20, and members whose level we do not know.
+    pub fn rules_older_members(&self, g: usize) -> (usize, usize) {
+        self.older_members(g, proto::CHANNEL_RULES_LEVEL)
+    }
+
     /// ADR-074 I16: new content in `channel` now, or why it must wait.
     pub(super) fn check_slow(&self, g: usize, channel: [u8; 16]) -> Result<(), String> {
         let group = self.data.groups.get(g).ok_or("no such group")?;
