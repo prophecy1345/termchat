@@ -116,7 +116,7 @@ The status line shows **NORMAL list**, **NORMAL history** or **INSERT**. The cli
 
 In **INSERT** every printable key is text, including `j`, `k`, `g`, `G`, `h`, `l`, `:`, `/`, `?` and `P`. **Enter** sends or runs a command, **Tab** completes commands and names, and **F2**–**F10** insert formatting. Pasted text enters **INSERT** instead of being lost.
 
-When a message is picked in **NORMAL**, **j** and **k** move the pick, and the other message keys stay as they are. In **INSERT** printable keys remain text. **Enter** in **NORMAL** enters the input instead of answering; use **r** to answer. **Ctrl+D** in the list still deletes a contact or leaves a group after confirmation. A `:` command starts only in an empty input; otherwise nothing changes and the status says `input not empty`.
+Picking a message (**Shift+Up**, **Ctrl+N**) switches to **NORMAL**: **j** and **k** move the pick, and the other message keys stay as they are. **r** and **e** start the answer or edit in **INSERT**. **Enter**, **i** or **a** drop the pick and enter the input; use **r** to answer. **Ctrl+D** in the list still deletes a contact or leaves a group after confirmation. A `:` command starts only in an empty input; otherwise nothing changes and the status says `input not empty`.
 
 ## Groups
 

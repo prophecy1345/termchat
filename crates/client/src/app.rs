@@ -1464,7 +1464,15 @@ impl Main {
             self.remember_pick();
             return;
         }
+        let compose = std::mem::discriminant(&self.compose);
         self.on_key_inner(k, ctrl, settings);
+        // `r` or `e` on a picked message starts an answer or an edit: type it.
+        if settings.vim_keys
+            && compose != std::mem::discriminant(&self.compose)
+            && !matches!(self.compose, Compose::New)
+        {
+            self.vim_insert();
+        }
         self.remember_pick();
     }
 
@@ -1475,6 +1483,10 @@ impl Main {
     }
 
     fn remember_pick(&mut self) {
+        // A picked message takes the letter keys, so vim mode leaves INSERT.
+        if self.picked.is_some() {
+            self.vim.mode = VimMode::Normal;
+        }
         self.picked_key = self
             .picked
             .and_then(|row| Some((row, MsgKey::of(self.messages().get(row)?))));
@@ -1537,6 +1549,8 @@ impl Main {
     fn vim_insert(&mut self) {
         self.vim.mode = VimMode::Insert;
         self.tree_cursor = None;
+        // Typing drops the pick: its action hints would not work in INSERT.
+        self.picked = None;
     }
 
     fn vim_normal(&mut self) {
@@ -5555,8 +5569,14 @@ mod tests {
         };
         let ctrl_n = KeyEvent::new(KeyCode::Char('n'), KeyModifiers::CONTROL);
         assert!(!main.on_vim_key(ctrl_n, true, &hits, true));
+        main.vim.mode = VimMode::Insert;
         main.on_key(ctrl_n, true, &mut enabled);
         assert_eq!(main.picked, Some(last), "Ctrl+N still picks in vim mode");
+        assert_eq!(
+            main.vim.mode,
+            VimMode::Normal,
+            "a pick takes the letter keys"
+        );
         main.scroll = 10;
         assert!(main.on_vim_key(ctrl_d, true, &hits, true));
         assert_eq!(main.scroll, 5, "a pick is already in the history");
@@ -5598,21 +5618,21 @@ mod tests {
         assert_eq!(main.marked.len(), 1);
         assert!(main.on_vim_key(vim_key(KeyCode::Enter), false, &hits, true));
         assert_eq!(main.vim.mode, VimMode::Insert);
-        assert_eq!(
-            main.picked,
-            Some(last),
-            "entering input loses no transient pick"
-        );
+        assert_eq!(main.picked, None, "typing drops the pick");
         assert_eq!(main.marked.len(), 1);
         main.on_key(vim_key(KeyCode::Char('x')), false, &mut enabled);
-        assert_eq!(
-            &*main.input, "x",
-            "a pick does not swallow letters in Insert"
-        );
+        assert_eq!(&*main.input, "x");
         assert!(main.popup.is_none());
         assert!(matches!(main.compose, Compose::New));
         main.on_key(vim_key(KeyCode::Esc), false, &mut enabled);
         assert_eq!(main.vim.mode, VimMode::Normal);
+        main.on_key(ctrl_n, true, &mut enabled);
+        main.on_key(vim_key(KeyCode::Char('r')), false, &mut enabled);
+        assert!(!matches!(main.compose, Compose::New));
+        assert_eq!(main.vim.mode, VimMode::Insert, "an answer is typed next");
+        main.on_key(vim_key(KeyCode::Esc), false, &mut enabled);
+        main.on_key(vim_key(KeyCode::Esc), false, &mut enabled);
+        main.on_key(ctrl_n, true, &mut enabled);
         main.on_key(vim_key(KeyCode::Char('x')), false, &mut enabled);
         assert!(
             matches!(main.popup, Some(Popup::DeleteHere)),
