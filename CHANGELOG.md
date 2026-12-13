@@ -3,6 +3,25 @@
 Shown inside termchat.app: Ctrl+P, n in the terminal, Settings → What's new in
 the desktop app.
 
+## 0.77.0
+
+- **Diffs in colour.** A code block marked `diff` or `patch`, or one that
+  starts with `diff --git`, shows added lines in green, removed lines in red,
+  and hunks and file headers in their own colours, in all three apps.
+- **Save block.** A message or note with a code block can save it to a file:
+  **Save block** in the menu on the desktop and Android, `b` on a selected
+  message in the terminal. The file holds the text you see, tabs kept;
+  hidden control characters are left out and counted. Nothing is replaced
+  or opened.
+- **Commands in the terminal input.** `/expire 1h`, `/file PATH`,
+  `/search TEXT`, `/mute 1d` and `/help` do what the menu does. Tab completes
+  a command or an `@name`. A mistyped command is not sent; to send text that
+  starts with `/`, type `//`.
+- **A clearer `termchat --help`.** Commands come in groups with one line
+  each, in colour at a terminal. `termchat help COMMAND` shows its options
+  and examples, an argument error takes two lines, and a mistyped command
+  suggests the nearest one instead of opening the app.
+
 ## 0.76.0
 
 - **Unread count in your status bar.** `termchat unread` prints how many

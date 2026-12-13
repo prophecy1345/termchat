@@ -1,0 +1,1 @@
+Code blocks with a diff show added and removed lines in colour. Save block puts a code block from a message or note into a file.
