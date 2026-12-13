@@ -396,6 +396,8 @@ pub struct Engine {
     /// ADR-068: statuses, ours and the contacts'; off by default. Changed
     /// through `set_status_enabled`, which clears what it must.
     status_on: bool,
+    /// Rule 18: the "AI contacts" setting; see `ai_shown`.
+    pub ai_setting: bool,
     pub happened: Vec<Happened>,
     path: PathBuf,
     spooling: Weak<PathBuf>,
@@ -1200,6 +1202,7 @@ impl Engine {
             receipts: settings.receipts,
             read_receipts: settings.read_receipts,
             status_on: settings.status,
+            ai_setting: settings.ai_contacts,
             happened,
             path,
             leaving: None,

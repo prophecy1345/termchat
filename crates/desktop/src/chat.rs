@@ -950,7 +950,7 @@ impl Chat {
                         self.dialog = Some(Dialog::add());
                         ui.close();
                     }
-                    if ui.button("AI contact").clicked() {
+                    if self.engine.ai_shown() && ui.button("AI contact").clicked() {
                         self.dialog = Some(Dialog::new_ai());
                         ui.close();
                     }

@@ -9,7 +9,7 @@ English version: [settings.md](settings.md).
 
 ## Как открыть настройки
 
-- **Терминал:** **Ctrl+P**, затем **s** для общих настроек или **q** для AI. **Tab** или щелчок переключают вкладки (theme, notifications, interface, security, ai), **↑/↓** перемещают, **Enter** или щелчок меняют значение.
+- **Терминал:** **Ctrl+P**, затем **s** для общих настроек или **q** для AI (когда во вкладке interface включён пункт **AI contacts**). **Tab** или щелчок переключают вкладки (theme, notifications, interface, security, ai), **↑/↓** перемещают, **Enter** или щелчок меняют значение.
 - **Компьютер:** **Settings** под списком контактов, по вкладкам: **Appearance**, **Notifications**, **Contacts and devices**, **Security**, **AI**.
 - **Android:** ⋮ → **Settings**, по вкладкам: **Appearance**, **Notifications**, **Security**, **About**, **AI**.
 

@@ -41,6 +41,9 @@ pub struct Settings {
     pub read_receipts: bool,
     /// ADR-068: set a status and see the contacts'; off by default.
     pub status: bool,
+    /// Rule 18: AI contacts leave no trace in the interface until this is on
+    /// or one already exists; off by default.
+    pub ai_contacts: bool,
 }
 
 /// The lock times a user can pick, in minutes; no "never" (ADR-021).
@@ -63,6 +66,7 @@ impl Default for Settings {
             receipts: true,
             read_receipts: false,
             status: false,
+            ai_contacts: false,
         }
     }
 }
@@ -157,6 +161,7 @@ mod tests {
         let old = Settings::load(&path);
         assert!(old.show_formatting);
         assert!(!old.vim_keys);
+        assert!(!old.ai_contacts);
         assert!(!old.keep_in_tray);
         assert_eq!(old.sound_file, None);
         std::fs::write(&path, b"{oops").unwrap();

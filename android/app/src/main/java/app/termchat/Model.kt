@@ -122,6 +122,19 @@ class Model(private val context: Context) : Listener {
     var statusEnabled by mutableStateOf(prefs.getBoolean("status", false))
         private set
 
+    /** Rule 18: AI contacts leave no trace until this is on or one exists. */
+    var aiContactsOn by mutableStateOf(prefs.getBoolean("ai_contacts", false))
+        private set
+
+    fun aiContactsOn(on: Boolean) {
+        aiContactsOn = on
+        prefs.edit().putBoolean("ai_contacts", on).apply()
+        changed()
+    }
+
+    /** AI menus and buttons: the setting is on, or an AI contact already exists. */
+    fun aiShown() = aiContactsOn || account?.aiContacts()?.isNotEmpty() == true
+
     fun statusOn(on: Boolean) {
         statusEnabled = on
         prefs.edit().putBoolean("status", on).apply()

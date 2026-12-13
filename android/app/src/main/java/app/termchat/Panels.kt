@@ -171,10 +171,12 @@ fun Add(m: Model) = Panel(m, "Add contact") {
         Flat("Add incognito", color = Tc.dim, enabled = invite.isNotBlank()) { add(invite, true) }
     }
     Text("Incognito: they get a new identity of yours, used only with them.", style = Tc.small)
-    Line()
-    Text("AI CONTACT", style = Tc.caps)
-    Text("AI is not a person and never uses end-to-end encryption.", style = Tc.small.copy(color = Tc.warn))
-    Flat("Add AI contact") { m.aiForm = true; m.screen = Screen.Settings(4) }
+    if (m.aiShown()) {
+        Line()
+        Text("AI CONTACT", style = Tc.caps)
+        Text("AI is not a person and never uses end-to-end encryption.", style = Tc.small.copy(color = Tc.warn))
+        Flat("Add AI contact") { m.aiForm = true; m.screen = Screen.Settings(4) }
+    }
     if (error.isNotEmpty()) Text(error, style = Tc.small.copy(color = Tc.warn))
 }
 
@@ -329,7 +331,10 @@ fun Settings(m: Model, firstTab: Int = 0) = Panel(m, "Settings") {
     // Tabs: the page grew too long to scroll (owner, 2026-11-28).
     var tab by rememberSaveable(firstTab) { mutableIntStateOf(firstTab) }
     // Two rows of two: four tabs in a row do not fit a phone in monospace.
-    listOf("Appearance", "Notifications", "Security", "About", "AI", "Emoji").withIndex().chunked(2).forEach { pair ->
+    // Rule 18: no AI tab until the setting is on or an AI contact exists.
+    val ai = m.aiShown()
+    listOf("Appearance", "Notifications", "Security", "About", "AI", "Emoji").withIndex()
+        .filter { (i, _) -> ai || i != 4 }.chunked(2).forEach { pair ->
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             pair.forEach { (i, name) ->
                 val on = i == tab
@@ -370,6 +375,10 @@ fun Settings(m: Model, firstTab: Int = 0) = Panel(m, "Settings") {
     MenuRow("Show formatting: ${if (m.showFormatting) "on" else "off"}", "Display Markdown in messages") {
         m.toggleFormatting()
     }
+    MenuRow(
+        "AI contacts: ${if (m.aiContactsOn) "on" else "off"}",
+        "Chat with an AI model of your choice. AI contacts are not end-to-end encrypted.",
+    ) { m.aiContactsOn(!m.aiContactsOn) }
     }
     if (tab == 1) {
     MenuRow(

@@ -9,7 +9,7 @@ description: "termchat.app settings in the terminal, desktop and Android apps: c
 
 ## Opening settings
 
-- **Terminal:** **Ctrl+P**, then **s** for general settings or **q** for AI. **Tab** or a click switches tabs (theme, notifications, interface, security, ai), **↑/↓** move, **Enter** or a click changes the value.
+- **Terminal:** **Ctrl+P**, then **s** for general settings or **q** for AI (once **AI contacts** is on in the interface tab). **Tab** or a click switches tabs (theme, notifications, interface, security, ai), **↑/↓** move, **Enter** or a click changes the value.
 - **Desktop:** **Settings** under the contact list, in tabs: **Appearance**, **Notifications**, **Contacts and devices**, **Security**, **AI**.
 - **Android:** ⋮ → **Settings**, in tabs: **Appearance**, **Notifications**, **Security**, **About**, **AI**.
 

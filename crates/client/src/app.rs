@@ -383,6 +383,9 @@ pub enum Doc {
     News,
 }
 
+/// The AI tab of the settings window.
+pub const AI_TAB: usize = 4;
+
 /// Tabs of the settings window.
 pub const TABS: [&str; 6] = [
     "theme",
@@ -2370,6 +2373,7 @@ impl Main {
         } else {
             "  ●"
         };
+        let ai = self.engine.ai_shown();
         let mut rows = vec![
             ('s', "settings".into()),
             ('f', "search all chats".into()),
@@ -2386,6 +2390,8 @@ impl Main {
             ('b', format!("back up your identity{nag}")),
             ('g', "new group".into()),
         ];
+        // Rule 18: no AI entry point until the setting is on or one exists.
+        rows.retain(|(c, _)| ai || !matches!(c, 'q' | 'd'));
         if self.engine.status_enabled() {
             rows.push(('h', "set status".into()));
         }
@@ -2628,6 +2634,12 @@ impl Main {
     }
 
     /// Rows of a settings tab: label and whether it is ticked.
+    /// The settings tabs on screen: the AI one only when AI is shown (rule 18).
+    pub fn settings_tabs(&self, s: &Settings) -> Vec<usize> {
+        let ai = s.ai_contacts || self.engine.ai_shown();
+        (0..TABS.len()).filter(|&i| ai || i != AI_TAB).collect()
+    }
+
     pub fn settings_rows(&self, s: &Settings, tab: usize) -> Vec<(String, bool)> {
         let row = |label: &str, on: bool| (label.to_string(), on);
         if tab == 5 {
@@ -2671,6 +2683,7 @@ impl Main {
                 row("mouse (off: the terminal selects text)", s.mouse),
                 row("show formatting", s.show_formatting),
                 row("Vim keys", s.vim_keys),
+                row("AI contacts (not end-to-end encrypted)", s.ai_contacts),
             ],
             3 => vec![
                 row(
@@ -2726,15 +2739,29 @@ impl Main {
     ) -> Option<Popup> {
         let n = self.settings_rows(s, tab).len().max(1);
         let theme_at = theme::index(&s.theme);
+        let shown = self.settings_tabs(s);
         let goto = |tab: usize| {
             let tab = tab % TABS.len();
             (tab, if tab == 0 { theme_at } else { 0 })
         };
+        // Steps over a hidden tab: the AI one, by rule 18.
+        let step = |by: usize| {
+            let mut next = tab;
+            loop {
+                next = (next + by) % TABS.len();
+                if shown.contains(&next) {
+                    return goto(next);
+                }
+            }
+        };
         let (tab, at) = match k.code {
             KeyCode::Esc => return None,
-            KeyCode::Tab | KeyCode::Right => goto(tab + 1),
-            KeyCode::BackTab | KeyCode::Left => goto(tab + TABS.len() - 1),
-            KeyCode::F(f) if f >= TAB_KEY => goto(usize::from(f - TAB_KEY)),
+            KeyCode::Tab | KeyCode::Right => step(1),
+            KeyCode::BackTab | KeyCode::Left => step(TABS.len() - 1),
+            KeyCode::F(f) if f >= TAB_KEY && shown.contains(&usize::from(f - TAB_KEY)) => {
+                goto(usize::from(f - TAB_KEY))
+            }
+            KeyCode::F(f) if f >= TAB_KEY => (tab, at),
             KeyCode::F(f) if f >= ROW_KEY => {
                 return self.settings_act(tab, usize::from(f - ROW_KEY), s);
             }
@@ -2759,7 +2786,7 @@ impl Main {
                 }),
             };
         }
-        if tab == 4 {
+        if tab == AI_TAB {
             let rows = self.ai_rows();
             let Some((_, _, action)) = rows.get(at) else {
                 return Some(Popup::Settings { tab, at });
@@ -2821,10 +2848,12 @@ impl Main {
             (2, 0) => s.mouse = !s.mouse,
             (2, 1) => s.show_formatting = !s.show_formatting,
             (2, 2) => s.vim_keys = !s.vim_keys,
+            (2, 3) => s.ai_contacts = !s.ai_contacts,
             _ => {}
         }
         (self.engine.receipts, self.engine.read_receipts) = (s.receipts, s.read_receipts);
         self.engine.set_status_enabled(s.status);
+        self.engine.ai_setting = s.ai_contacts;
         if let Err(e) = s.save(&settings::path(&self.path)) {
             self.status = format!("cannot save settings: {e}");
         }
@@ -3568,7 +3597,7 @@ impl Main {
                     Some(Popup::Settings { tab: 0, at })
                 }
                 Ok(Some('f')) => Some(Popup::SearchAll(SearchAllState::default())),
-                Ok(Some('q')) => Some(Popup::Settings { tab: 4, at: 0 }),
+                Ok(Some('q')) => Some(Popup::Settings { tab: AI_TAB, at: 0 }),
                 Ok(Some('k')) => Some(pager(Doc::Keys)),
                 Ok(Some('y')) => match self.group_index() {
                     None => None,
@@ -5202,6 +5231,55 @@ mod tests {
         assert_eq!(main.note_filter, NoteFilter::All);
         assert_eq!(main.selected, notes);
         assert_eq!(main.picked, Some(row));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Rule 18: no AI menu item or settings tab until the setting is on or an
+    /// AI contact exists.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn ai_leaves_no_trace_until_turned_on_or_used() {
+        let dir = std::env::temp_dir().join(format!("termchat-ai-trace-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap_or_default();
+        let setup = termchat_engine::Setup {
+            relay_url: "ws://127.0.0.1:9/",
+            onion_url: None,
+            tor: false,
+            nickname: "alice",
+            password: "correct horse battery staple violin",
+        };
+        let Ok(engine) = Engine::setup(&dir.join("state"), &setup) else {
+            panic!("setup");
+        };
+        let mut main = Main::new(engine, &dir);
+        let ai_items = |main: &Main| {
+            main.menu()
+                .iter()
+                .filter(|(c, _)| matches!(c, 'q' | 'd'))
+                .count()
+        };
+        let off = Settings::default();
+        assert_eq!(ai_items(&main), 0, "off: no AI item");
+        assert!(!main.settings_tabs(&off).contains(&AI_TAB));
+
+        let on = Settings {
+            ai_contacts: true,
+            ..Settings::default()
+        };
+        assert!(
+            main.settings_tabs(&on).contains(&AI_TAB),
+            "the switch shows the tab at once"
+        );
+        main.engine.ai_setting = true;
+        assert_eq!(ai_items(&main), 2);
+
+        // An existing AI contact keeps everything visible with the setting off.
+        main.engine.ai_setting = false;
+        main.engine
+            .add_ai("http://127.0.0.1:9/v1", "m")
+            .expect("add");
+        assert_eq!(ai_items(&main), 2);
+        assert!(main.settings_tabs(&off).contains(&AI_TAB));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

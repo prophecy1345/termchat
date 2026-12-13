@@ -97,6 +97,12 @@ impl Engine {
             .position(|c| c.ai && c.key == *key)
     }
 
+    /// Rule 18: AI menus and buttons show when the setting is on or an AI
+    /// contact already exists, so an update hides nothing someone uses.
+    pub fn ai_shown(&self) -> bool {
+        self.ai_setting || self.data.contacts.iter().any(|c| c.ai)
+    }
+
     pub fn ai_contacts(&self) -> Vec<(usize, AiSettings)> {
         self.data
             .contacts

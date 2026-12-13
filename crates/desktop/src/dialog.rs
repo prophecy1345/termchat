@@ -2501,8 +2501,13 @@ impl Chat {
                 ui.heading("Settings");
                 ui.add_space(8.0);
                 // Tabs: the page grew too long to scroll (owner, 2026-11-28).
+                // Rule 18: no AI tab until the setting is on or one exists.
+                let ai = self.engine.ai_shown();
                 ui.horizontal(|ui| {
                     for (i, name) in (0u8..).zip(SETTINGS_TABS) {
+                        if i == 4 && !ai {
+                            continue;
+                        }
                         let name = match i == 3 && self.engine.needs_backup() {
                             true => format!("{name} ●"),
                             false => name.to_string(),
@@ -2540,6 +2545,10 @@ impl Chat {
                                 ui.end_row();
                                 ui.label("");
                                 ui.checkbox(&mut s.show_formatting, "Show formatting");
+                                ui.end_row();
+                                ui.label("");
+                                ui.checkbox(&mut s.ai_contacts, "AI contacts")
+                                    .on_hover_text("AI contacts are not end-to-end encrypted.");
                                 ui.end_row();
                                 ui.label("");
                                 ui.checkbox(

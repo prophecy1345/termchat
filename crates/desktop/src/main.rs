@@ -204,6 +204,7 @@ impl eframe::App for App {
         chat.engine.receipts = self.settings.receipts;
         chat.engine.read_receipts = self.settings.read_receipts;
         chat.engine.set_status_enabled(self.settings.status);
+        chat.engine.ai_setting = self.settings.ai_contacts;
         if chat.notify {
             badge::allow();
         }

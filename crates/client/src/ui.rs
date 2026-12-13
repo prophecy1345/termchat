@@ -16,8 +16,9 @@ use termchat_core::proto::Invite;
 use termchat_core::{fingerprint, safety_number};
 
 use crate::app::{
-    AdminChange, App, Compose, Doc, Main, NEW_EVENT_KEY, NEW_POLL_KEY, PollTarget, Popup, ROW_KEY,
-    SEARCH_ALL_LIMIT, Screen, Share, TAB_KEY, TABS, TOAST_KEY, Toast, Unlock, VimMode, VimTarget,
+    AI_TAB, AdminChange, App, Compose, Doc, Main, NEW_EVENT_KEY, NEW_POLL_KEY, PollTarget, Popup,
+    ROW_KEY, SEARCH_ALL_LIMIT, Screen, Share, TAB_KEY, TABS, TOAST_KEY, Toast, Unlock, VimMode,
+    VimTarget,
 };
 use crate::data::{Contact, Status, reaction_buckets};
 use crate::engine;
@@ -61,7 +62,7 @@ Shift+Up     pick a message (or Ctrl+N): Enter answer, e edit, d delete,
              x delete marked here;
              Esc back to typing
 Ctrl+P       menu: backup, password, duress, Tor, theme, mouse, wipe,
-             q AI settings, d add AI contact, g new group
+             g new group
 In a group   Ctrl+R members (l log; admin: a invite, x remove, m admin,
              o moderator; moderator/admin: t timeout), Ctrl+T timer
              (admin), Ctrl+V mute, Ctrl+D leave; join from the admin's
@@ -2049,8 +2050,9 @@ fn settings_pane(
     at: usize,
 ) {
     const W: usize = 72;
+    let shown = m.settings_tabs(s);
     let mut tabs = Vec::new();
-    for (i, name) in TABS.iter().enumerate() {
+    for (i, name) in TABS.iter().enumerate().filter(|(i, _)| shown.contains(i)) {
         let style = match i == tab {
             true => Style::new()
                 .bg(t.accent)
@@ -2062,7 +2064,7 @@ fn settings_pane(
         tabs.push(Span::raw(" "));
     }
     let mut lines = vec![Line::from(tabs), Line::from("")];
-    if tab == 4 {
+    if tab == AI_TAB {
         let count = m.engine.ai_contacts().len();
         lines.push(Line::styled(
             "AI is not a person and never uses end-to-end encryption.",
@@ -2100,7 +2102,10 @@ fn settings_pane(
     ];
     let body = window(f, t, h, "settings", lines, &buttons, 78, false);
     let mut x = body.x;
-    for (i, name) in (0u8..).zip(TABS) {
+    for (i, name) in (0u8..)
+        .zip(TABS)
+        .filter(|(i, _)| shown.contains(&usize::from(*i)))
+    {
         let w = u16::try_from(name.len() + 2).unwrap_or(0);
         let spot = Rect::new(x, body.y, w, 1).intersection(body);
         h.keys.push((spot, key(KeyCode::F(TAB_KEY + i))));
