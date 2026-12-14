@@ -3,6 +3,37 @@
 Shown inside termchat.app: Ctrl+P, n in the terminal, Settings → What's new in
 the desktop app.
 
+## 0.80.0
+
+- **Slow mode and speakers in group channels.** The main admin opens
+  **Channels**, then **Rules** next to a channel (`r` in the terminal),
+  `#general` included. **Slow mode** makes members wait 10 s to 1 h between
+  posts; admins and moderators are not slowed. Members see "Slow mode: one
+  message every 30 s" above the message box and a countdown after they post.
+  In a channel where only admins post, the main admin can pick **Speakers**:
+  members who post there like admins, for a talk or a guest. Apps older than
+  0.80.0 ignore slow mode and do not show speakers' posts; the form says how
+  many members may still run one.
+- **AI features stay out of sight until you want them.** AI menus, the AI
+  settings tab and **Add AI contact** appear only after **AI contacts** is
+  turned on in the settings, or once an AI contact exists.
+- Every app's channel list marks channels where only admins
+  post.
+- Security fixes from the audit of 2026-12-14:
+  - The command line checks that the daemon socket belongs to you before it
+    sends any message, file or request through it.
+  - A huge `--timeout` or `--wait` is refused instead of stopping the
+    daemon.
+  - Android: wiping the account, including with the duress password, also
+    clears its notifications, alarms and settings held in memory.
+  - An incognito identity made for an introduction that nobody used goes
+    away after 7 days, and at most 5 wait at once.
+  - The relay refuses oversized group messages that no app sends.
+  - The AI bot script follows no redirects, takes only `https://` (or
+    `http://` on the same machine) and checks who owns its key file.
+  - Passwords and secrets passed from the Android app are wiped from memory
+    after use.
+
 ## 0.79.0
 
 - **Announcement channels.** The main admin can turn on **Only admins can

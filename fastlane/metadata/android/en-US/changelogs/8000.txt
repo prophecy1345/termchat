@@ -1,0 +1,1 @@
+Slow mode and speakers: the main admin can make members wait between posts in a channel, and let chosen members post where only admins post. AI menus stay hidden until AI contacts is turned on. Security fixes: a wipe also clears notifications and alarms, unused incognito introductions expire, and secrets are wiped from memory after use.

@@ -145,6 +145,10 @@ that shows when someone was active, for as long as Prometheus keeps it.
   them: every member reads every channel. The channel id travels inside
   the encryption, in the same group message as the post (ADR-075), so the
   relay sees one write per post whatever its channel.
+  Slow mode and stage speakers (ADR-074, I16) are rules the apps keep,
+  inside the encryption: the relay sees neither, and a modified client can
+  post faster than slow mode allows. The relay refuses a group write over
+  20 KiB, a size no app sends (ADR-075 amendment 1).
   A nickname and icon a member chooses inside a group (ADR-067) are visible
   to every member of that group; roles come only from the signed admin and
   moderator lists, never from display names. The main admin can attach one
