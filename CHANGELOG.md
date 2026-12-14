@@ -3,17 +3,18 @@
 Shown inside termchat.app: Ctrl+P, n in the terminal, Settings → What's new in
 the desktop app.
 
-## Unreleased
+## 0.82.0
 
-- Desktop: **Settings → Appearance → Look** picks how the window looks:
-  **synth** (as before), **plain** without effects, or **2000s** with grey
-  window chrome, white fields and raised buttons. Nothing moves.
-- Android: **Settings → Look** has the same three looks: synth (as before),
-  plain with a sans-serif font and soft corners, and 2000s with its own
-  colours and square corners.
-- Terminal: run `termchat --plain` for screen readers. Each new message
-  appears on its own line. Use `/chats` to choose a chat and `/help` for
-  keyboard commands.
+- **Three looks to pick from.** In the desktop app **Settings → Appearance →
+  Look**, on Android **Settings → Look**: **synth** (as before), **plain**
+  without effects and with softer corners, or **2000s** with grey window
+  chrome, white fields and raised buttons, in the spirit of the instant
+  messengers of that time. The look changes no layout, and nothing changes
+  until you pick one.
+- **Screen readers in the terminal.** Run `termchat --plain`: each new
+  message appears on its own line with its time before the text, nothing is
+  redrawn. `/chats` picks a chat, `/help` lists the commands, and a secret
+  sent once opens in its own window that leaves nothing in the scrollback.
 
 ## 0.81.1
 
