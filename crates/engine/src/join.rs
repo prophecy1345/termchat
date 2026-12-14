@@ -11,7 +11,8 @@ use std::time::{Duration, Instant};
 
 use subtle::ConstantTimeEq;
 use termchat_proto::{
-    self as proto, Body, ClientFrame, Ed25519Key, GroupCode, GroupId, GroupJoinInvite, QueueId,
+    self as proto, Body, ClientFrame, DeviceList, Ed25519Key, GroupCode, GroupId, GroupJoinInvite,
+    QueueId,
 };
 
 use termchat_proto::ServerFrame;
@@ -29,10 +30,6 @@ pub const MAX_LIVE_CODES: usize = 5;
 pub const MAX_ISSUES_PER_DAY: usize = 10;
 /// An admission or an outgoing join waits this long, then lapses.
 const JOIN_TTL: u64 = 24 * 3600;
-
-/// The exact slice-A line in the joined group (ADR-078, owner amendment 2).
-pub const ONLY_THIS_DEVICE: &str =
-    "Only this device joined. Your other devices will follow in a later version.";
 
 /// The synthetic owner of a join link, the way groups key theirs: distinct
 /// from every identity and contact, so no frame of either is ever mixed up.
@@ -857,8 +854,6 @@ impl Engine {
                 if let Some(list) = invite.moderators {
                     self.hear_moderators(g, j.issuer, list);
                 }
-                // Slice A: the line is exact, and only we ever write it.
-                self.group_system(g, ONLY_THIS_DEVICE.into());
                 self.persist();
                 true
             }
@@ -996,6 +991,302 @@ impl Engine {
     }
 }
 
+/// A joiner resends its device list at most this often while the main
+/// admin has not published all of it (ADR-078, amendment 1).
+const DEVICES_RESEND: u64 = 24 * 3600;
+
+impl Engine {
+    // ===== Slice B: the joiner's linked devices (ADR-078, amendment 1) =====
+
+    /// Main admin: the newest signed list code joiner `who` sent us.
+    pub(super) fn code_list(&self, who: &Ed25519Key) -> Option<&DeviceList> {
+        self.data
+            .groups
+            .iter()
+            .filter(|g| !g.left)
+            .flat_map(|g| g.code_lists.iter())
+            .filter(|l| l.identity == *who)
+            .max_by_key(|l| l.no)
+    }
+
+    /// Main admin: the code joiner whose newest list names linked `device`.
+    pub(super) fn code_owner(&self, device: &Ed25519Key) -> Option<Ed25519Key> {
+        self.data
+            .groups
+            .iter()
+            .filter(|g| !g.left)
+            .flat_map(|g| g.code_lists.iter())
+            .map(|l| l.identity)
+            .find(|owner| {
+                owner != device
+                    && self
+                        .code_list(owner)
+                        .is_some_and(|l| l.devices.iter().any(|d| d.ed25519 == *device))
+            })
+    }
+
+    /// Main admin: a code joiner's own device list, through their reader.
+    /// Taken only whole and only if it checks out; anything else is
+    /// dropped without an answer.
+    pub(super) fn hear_member_devices(
+        &mut self,
+        g: usize,
+        from: Ed25519Key,
+        group: GroupId,
+        list: DeviceList,
+    ) {
+        let me = self.identity_key();
+        let gr = &self.data.groups[g];
+        if gr.id != group
+            || gr.left
+            || gr.main_admin() != Some(me)
+            || !self.is_primary()
+            || self.index(&from).is_some()
+            || !gr.members().iter().any(|m| m.ed25519 == from)
+            || list.identity != from
+            || termchat_core::verify_devices(&list).is_err()
+            || self.code_list(&from).is_some_and(|l| l.no >= list.no)
+        {
+            return;
+        }
+        // ADR-030, section 3: a list naming a key someone else holds, or
+        // another member's key, is refused whole.
+        let clash = list.devices.iter().any(|d| {
+            d.ed25519 != from
+                && (self.index(&d.ed25519).is_some()
+                    || self.owner_of_device(&d.ed25519).is_some()
+                    || self.lists(&d.ed25519)
+                    || self.code_owner(&d.ed25519).is_some_and(|o| o != from)
+                    || gr.members().iter().any(|m| m.ed25519 == d.ed25519)
+                    || self
+                        .core()
+                        .curve_of(&d.ed25519)
+                        .is_some_and(|c| c != d.curve25519))
+        });
+        if clash {
+            return;
+        }
+        {
+            let mut core = self.core();
+            for d in list.devices.iter().filter(|d| d.ed25519 != from) {
+                let _ = core.add_member(d.ed25519, d.curve25519);
+            }
+        }
+        let gr = &mut self.data.groups[g];
+        // Sending this at all says they understand it.
+        if !gr
+            .member_levels
+            .iter()
+            .any(|(k, l)| *k == from && *l >= proto::GROUP_DEVICES_LEVEL)
+        {
+            gr.member_levels.retain(|(k, _)| *k != from);
+            gr.member_levels.push((from, proto::GROUP_DEVICES_LEVEL));
+        }
+        gr.code_lists.retain(|l| l.identity != from);
+        gr.code_lists.push(list);
+        self.persist();
+        self.group_devices_changed(from, &[]);
+    }
+
+    /// Main admin: `device`'s invite, as made in `send_invite`, goes to the
+    /// joiner's primary, which forwards it.
+    pub(super) fn send_device_grant(
+        &mut self,
+        g: usize,
+        owner: Ed25519Key,
+        device: Ed25519Key,
+        invite: Body,
+    ) {
+        let Body::GroupInvite {
+            roster,
+            relay_url,
+            onion_url,
+            send_id,
+            reader,
+        } = invite
+        else {
+            return;
+        };
+        let group = &self.data.groups[g];
+        let body = Body::GroupDeviceGrant {
+            group: group.id,
+            device,
+            invite: Box::new(GroupJoinInvite {
+                admins: group.admins.clone(),
+                moderators: group.moderator_list().cloned(),
+                roster,
+                relay_url,
+                onion_url,
+                send_id,
+                reader,
+            }),
+        };
+        self.group_tell_in(g, &owner, body, None);
+    }
+
+    /// Joiner's primary: a grant from the main admin for one of our linked
+    /// devices; checked like a join answer, then forwarded unchanged.
+    pub(super) fn forward_device_grant(
+        &mut self,
+        g: usize,
+        from: Ed25519Key,
+        group: GroupId,
+        device: Ed25519Key,
+        invite: GroupJoinInvite,
+    ) {
+        let me = self.identity_key();
+        let gr = &self.data.groups[g];
+        if gr.id != group
+            || gr.left
+            || !gr.joined_by_code
+            || !self.is_primary()
+            || gr.main_admin() != Some(from)
+            || device == me
+            || invite.roster.group != group
+            || !self
+                .data
+                .devices
+                .as_ref()
+                .is_some_and(|l| l.devices.iter().any(|d| d.ed25519 == device))
+            || !grant_checks_out(&invite, &from, &me)
+        {
+            return;
+        }
+        let Some(i) = self.index(&device).filter(|&i| self.data.contacts[i].own) else {
+            return;
+        };
+        self.data.contacts[i].outbox.push(Body::GroupDeviceGrant {
+            group,
+            device,
+            invite: Box::new(invite),
+        });
+        self.deliver(i);
+        self.persist();
+    }
+
+    /// Linked device: our primary forwards the grant the main admin made
+    /// for us. We join as its own device would, with no contact anywhere.
+    pub(super) fn take_device_grant(
+        &mut self,
+        from: Ed25519Key,
+        group: GroupId,
+        device: Ed25519Key,
+        invite: GroupJoinInvite,
+    ) {
+        let primary = self.identity_key();
+        if self.is_primary() || from != primary || device != self.me() {
+            return;
+        }
+        if self.data.groups.iter().any(|g| g.id == group && !g.left) {
+            return;
+        }
+        let Some(main) = main_signer(&invite) else {
+            return;
+        };
+        if invite.roster.group != group || !grant_checks_out(&invite, &main, &primary) {
+            return;
+        }
+        let moderators = invite.moderators;
+        self.data.group_invites.push(data::GroupInvite {
+            from: main,
+            admins: invite.admins,
+            roster: invite.roster,
+            relay_url: invite.relay_url,
+            onion_url: invite.onion_url,
+            send_id: invite.send_id,
+            reader: invite.reader,
+        });
+        let n = self.data.group_invites.len() - 1;
+        match self.take_group_invite(n, false) {
+            Ok(g) => {
+                self.data.groups[g].joined_by_code = true;
+                if let Some(list) = moderators {
+                    self.hear_moderators(g, main, list);
+                }
+                self.persist();
+            }
+            Err(e) => {
+                // Refused before it was taken: no invite row is left behind.
+                if self
+                    .data
+                    .group_invites
+                    .get(n)
+                    .is_some_and(|x| x.roster.group == group && x.from == main)
+                {
+                    self.data.group_invites.remove(n);
+                }
+                self.note(format!("group: {e}"));
+            }
+        }
+    }
+
+    /// Joiner's primary: our device list to the main admin of every group
+    /// we joined with a code, when it changed, and again daily while the
+    /// admin has not published all of it.
+    pub(super) fn send_code_devices(&mut self) {
+        if !self.is_primary() {
+            return;
+        }
+        let Some(list) = self.data.devices.clone() else {
+            return;
+        };
+        let me = self.identity_key();
+        let t = now();
+        for g in 0..self.data.groups.len() {
+            let gr = &self.data.groups[g];
+            let Some(admin) = gr.main_admin() else {
+                continue;
+            };
+            if !gr.joined_by_code || gr.left || admin == me || self.group_moving(g) {
+                continue;
+            }
+            if list.devices.len() <= 1 && gr.devices_sent.is_none() {
+                continue;
+            }
+            let published = list.devices.len() <= 1
+                || gr
+                    .member_devices
+                    .iter()
+                    .any(|(m, l, _)| *m == me && l.no >= list.no);
+            let due = match gr.devices_sent {
+                None => true,
+                Some((no, at)) => no != list.no || (!published && t >= at + DEVICES_RESEND),
+            };
+            if !due {
+                continue;
+            }
+            let group = gr.id;
+            self.data.groups[g].devices_sent = Some((list.no, t));
+            self.group_tell_in(
+                g,
+                &admin,
+                Body::GroupMemberDevices {
+                    group,
+                    list: list.clone(),
+                },
+                None,
+            );
+        }
+    }
+}
+
+/// The key that signs a join invite's roster as main admin: the first on
+/// the last admin list, or the roster's own signer without lists.
+fn main_signer(invite: &GroupJoinInvite) -> Option<Ed25519Key> {
+    match invite.admins.last() {
+        None => Some(invite.roster.admin),
+        Some(l) => l.admins.first().copied(),
+    }
+}
+
+/// A grant names `issuer` as main signer, is signed, and its roster lists
+/// `member` (the joiner) already.
+fn grant_checks_out(invite: &GroupJoinInvite, issuer: &Ed25519Key, member: &Ed25519Key) -> bool {
+    main_signer(invite) == Some(*issuer)
+        && crate::engine::group::verify_roster(&invite.roster).is_ok()
+        && invite.roster.members.iter().any(|m| m.ed25519 == *member)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1042,6 +1333,86 @@ mod tests {
             signature: [0; 64],
         });
         g
+    }
+
+    /// A device list for `owner` naming `others`, signed by `signer`.
+    fn signed_list(owner: &Engine, others: &[&Engine], no: u64, signer: &Engine) -> DeviceList {
+        let id = owner.me();
+        let entry = |e: &Engine| {
+            let i = e.core().identity();
+            proto::Device {
+                ed25519: i.ed25519,
+                curve25519: i.curve25519,
+                proof: e.core().device_proof(&id),
+            }
+        };
+        let mut list = DeviceList {
+            identity: id,
+            no,
+            devices: std::iter::once(entry(owner))
+                .chain(others.iter().map(|e| entry(e)))
+                .collect(),
+            signature: [0; 64],
+        };
+        // Signed by the identity key only when the signer is the owner.
+        let mut real = list.clone();
+        real.identity = signer.me();
+        let sig = signer.core().sign_devices(&real);
+        list.signature = match sig {
+            Ok(sig) if signer.me() == id => sig,
+            _ => [7; 64],
+        };
+        list
+    }
+
+    /// ADR-078, amendment 1: the main admin takes a code joiner's list only
+    /// whole, signed, newer, from that member, for that group.
+    #[tokio::test]
+    async fn member_device_lists_are_taken_only_when_they_check_out() {
+        let mut a = engine("devsadmin");
+        let bob = engine("devsbob");
+        let laptop = engine("devslaptop");
+        let stranger = engine("devsstranger");
+        let mut g = our_group(&a, 1);
+        let member = |e: &Engine| {
+            let i = e.core().identity();
+            proto::RosterMember {
+                ed25519: i.ed25519,
+                curve25519: i.curve25519,
+                nickname: "x".into(),
+                reader: [9; 16],
+            }
+        };
+        g.roster.as_mut().unwrap().members = vec![member(&a), member(&bob)];
+        a.data.groups.push(g);
+        let gid = [1; 16];
+        let taken = |a: &Engine| a.data.groups[0].code_lists.first().map(|l| l.no);
+
+        // Signed by someone else, from a non-member, for another group, or
+        // listing a member's own key: all dropped.
+        let forged = signed_list(&bob, &[&laptop], 1, &stranger);
+        a.hear_member_devices(0, bob.me(), gid, forged);
+        let good = signed_list(&bob, &[&laptop], 1, &bob);
+        a.hear_member_devices(0, stranger.me(), gid, good.clone());
+        a.hear_member_devices(0, bob.me(), [2; 16], good.clone());
+        let clash = signed_list(&bob, &[&a], 1, &bob);
+        a.hear_member_devices(0, bob.me(), gid, clash);
+        assert_eq!(taken(&a), None);
+
+        // The real one is taken, and Bob counts as understanding devices.
+        a.hear_member_devices(0, bob.me(), gid, good.clone());
+        assert_eq!(taken(&a), Some(1));
+        assert!(
+            a.data.groups[0]
+                .member_levels
+                .iter()
+                .any(|(k, l)| *k == bob.me() && *l >= proto::GROUP_DEVICES_LEVEL)
+        );
+        assert_eq!(a.code_owner(&laptop.me()), Some(bob.me()));
+        // The same number again, or an older one, changes nothing.
+        let same = signed_list(&bob, &[], 1, &bob);
+        a.hear_member_devices(0, bob.me(), gid, same);
+        assert_eq!(a.code_list(&bob.me()).map(|l| l.devices.len()), Some(2));
     }
 
     /// ADR-078: one live code per group, five per device, ten issues a day.

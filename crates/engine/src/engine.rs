@@ -3301,7 +3301,21 @@ impl Engine {
             Body::InChannel { .. } => return self.persist(),
             // ADR-078: join traffic is handled before the dispatch (a join
             // request) and on the join link (a result); anywhere else, drop.
-            Body::GroupJoinRequest { .. } | Body::GroupJoinResult { .. } => {
+            Body::GroupJoinRequest { .. }
+            | Body::GroupJoinResult { .. }
+            | Body::GroupMemberDevices { .. } => {
+                return self.persist();
+            }
+            // ADR-078, amendment 1: our primary forwards a grant for us.
+            Body::GroupDeviceGrant {
+                group,
+                device,
+                invite,
+            } => {
+                if self.data.contacts[i].own {
+                    let from = self.data.contacts[i].key;
+                    self.take_device_grant(from, group, device, *invite);
+                }
                 return self.persist();
             }
             Body::Status {
@@ -3552,6 +3566,7 @@ impl Engine {
         self.sweep_group_codes();
         self.sweep_joining();
         self.sweep_evictions();
+        self.send_code_devices();
         self.advance_admissions();
         self.retire_old_queues();
         self.hurry_open_links();
