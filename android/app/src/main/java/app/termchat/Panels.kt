@@ -154,8 +154,36 @@ fun Add(m: Model) = Panel(m, "Add contact") {
     val a = m.account ?: return@Panel
     var invite by remember { mutableStateOf("") }
     var error by remember { mutableStateOf("") }
+    // ADR-078: a pasted group code turns this into the join consent.
+    var join by remember { mutableStateOf<String?>(null) }
+    join?.let { code ->
+        var nickname by remember(code) { mutableStateOf("") }
+        Text("You do not know the group's name yet; it shows once you are in. Members will see your keys and the nickname below. Joining is consent.", style = Tc.small)
+        val issuer = runCatching { a.groupCodeIssuer(code) }.getOrNull()
+        if (issuer != null) {
+            Text("ISSUER'S FINGERPRINT", style = Tc.caps)
+            Text(issuer, style = Tc.mono)
+        }
+        Field(nickname, { nickname = it }, "Your nickname in the group", Modifier.fillMaxWidth())
+        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            Flat("Join group", enabled = nickname.isNotBlank()) {
+                runCatching { a.joinGroupWithCode(code, nickname.trim()) }
+                    .onSuccess { m.screen = Screen.Chats }
+                    .onFailure { error = it.message ?: "$it" }
+            }
+            Flat("Cancel", color = Tc.dim) { join = null }
+        }
+        if (error.isNotEmpty()) Text(error, style = Tc.small.copy(color = Tc.warn))
+        return@Panel
+    }
     val add = { text: String, incognito: Boolean ->
-        runCatching { a.add(text, incognito) }
+        // ADR-078: a group code is not a contact invite; it joins a group.
+        if (text.trim().startsWith("termchat-group:")) {
+            if (a.groupCodeIssuer(text.trim()) != null) {
+                join = text.trim()
+                error = ""
+            } else error = "that group code does not parse"
+        } else runCatching { a.add(text, incognito) }
             .onSuccess { if (incognito) m.syncPush(); m.screen = Screen.Chat(it) }
             .onFailure { error = it.message ?: "$it" }
     }
