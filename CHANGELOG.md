@@ -3,6 +3,13 @@
 Shown inside termchat.app: Ctrl+P, n in the terminal, Settings → What's new in
 the desktop app.
 
+## 0.85.1
+
+- **Typing on the desktop unlock screen no longer lags on Wayland.** The
+  password field asked for focus on every frame, and each time the input
+  method was switched off and on again. Now it asks only when it has lost
+  focus.
+
 ## 0.85.0
 
 - **Linked devices follow a code join.** After joining a group with a code,

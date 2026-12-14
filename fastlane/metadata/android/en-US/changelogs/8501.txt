@@ -1,0 +1,1 @@
+Fix in the desktop app: typing on the unlock screen no longer lags on Wayland. The Android app is unchanged.
