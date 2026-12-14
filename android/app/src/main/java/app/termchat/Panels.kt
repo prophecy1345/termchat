@@ -353,7 +353,7 @@ fun Settings(m: Model, firstTab: Int = 0) = Panel(m, "Settings") {
     if (tab == 0) {
     var showThemes by remember { mutableStateOf(false) }
     var showLooks by remember { mutableStateOf(false) }
-    val looks = remember { app.termchat.engine.looks() }
+    val looks = Tc.looks
     MenuRow("Look: ${Tc.look}", "Fonts and corners; 2000s also brings its own colours") { showLooks = !showLooks }
     if (showLooks) {
         for (l in looks) {

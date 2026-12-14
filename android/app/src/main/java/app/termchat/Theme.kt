@@ -23,7 +23,6 @@ import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.unit.dp
 import app.termchat.engine.classicColors
-import app.termchat.engine.looks
 import app.termchat.engine.themes
 
 /** The theme the app starts with; the terminal client has the same list. */
@@ -31,13 +30,15 @@ const val DEFAULT_THEME = "termchat"
 
 /** The current colours (ADR-011, section 5). A theme change redraws at once. */
 object Tc {
+    /** H11: read once; styles and corners ask on every frame. */
+    val looks = app.termchat.engine.looks()
     var theme by mutableStateOf(DEFAULT_THEME)
         private set
     /** H11: "synth" (as before), "plain" or "2000s"; only fonts, corners and, for 2000s, colours. */
-    var look by mutableStateOf(looks().first())
+    var look by mutableStateOf(looks.first())
         private set
-    private val classic get() = look == looks()[2]
-    private val family get() = if (look == looks().first()) FontFamily.Monospace else FontFamily.SansSerif
+    private val classic get() = look == looks[2]
+    private val family get() = if (look == looks.first()) FontFamily.Monospace else FontFamily.SansSerif
     var bg by mutableStateOf(Color(0xFF161616)); private set
     var surface by mutableStateOf(Color(0xFF1E1F21)); private set
     var line by mutableStateOf(Color(0xFF2C2D30)); private set
@@ -60,14 +61,14 @@ object Tc {
 
     /** A corner made for the synth look, in this look. */
     fun round(synth: Int): Shape = when (look) {
-        looks()[1] -> RoundedCornerShape((maxOf(synth, 4) * 2).dp)
-        looks()[2] -> RectangleShape
+        looks[1] -> RoundedCornerShape((maxOf(synth, 4) * 2).dp)
+        looks[2] -> RectangleShape
         else -> RoundedCornerShape(synth.dp)
     }
 
     /** Applies a look by name; the theme is applied again, as 2000s has its own colours. */
     fun useLook(wanted: String) {
-        look = looks().firstOrNull { it == wanted } ?: looks().first()
+        look = looks.firstOrNull { it == wanted } ?: looks.first()
         use(theme)
     }
     val name get() = TextStyle(fontFamily = FontFamily.SansSerif, fontWeight = FontWeight.Bold, fontSize = 19.sp, color = text)
