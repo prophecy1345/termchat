@@ -106,6 +106,20 @@ pub enum Dialog {
     /// ADR-042, amendment 5: mute this member, or lift their timeout.
     MuteMember([u8; 32]),
     MentionLabels([u8; 32], String),
+    /// ADR-078: the group's live join code, with copy and revoke.
+    GroupCode,
+    /// ADR-078: a pasted group code awaiting the nickname and consent.
+    JoinGroup {
+        code: String,
+        nickname: String,
+        error: String,
+    },
+    /// ADR-078: the user's own words about a group member, before sending.
+    ReportMember {
+        who: [u8; 32],
+        text: String,
+        error: String,
+    },
     Forward {
         key: data::MsgKey,
         confirm_ai: Option<usize>,
@@ -792,13 +806,30 @@ impl Chat {
                 error_line(ui, p, error);
                 let (go, stay) = buttons(ui, p, "Add");
                 if go {
-                    match self.engine.add(invite.trim(), *incognito) {
-                        Ok(i) => {
-                            let key = self.engine.data.contacts[i].key;
-                            self.select(key);
-                            return false;
+                    // ADR-078: a group code is not a contact invite; it joins a group.
+                    if invite.trim().starts_with("termchat-group:") {
+                        match termchat_core::proto::GroupCode::decode(invite) {
+                            Ok(_) => {
+                                self.dialog = Some(Dialog::JoinGroup {
+                                    code: invite.trim().to_string(),
+                                    nickname: String::new(),
+                                    error: String::new(),
+                                });
+                                return false;
+                            }
+                            Err(_) => {
+                                *error = "that group code does not parse".into();
+                            }
                         }
-                        Err(e) => *error = e,
+                    } else {
+                        match self.engine.add(invite.trim(), *incognito) {
+                            Ok(i) => {
+                                let key = self.engine.data.contacts[i].key;
+                                self.select(key);
+                                return false;
+                            }
+                            Err(e) => *error = e,
+                        }
                     }
                 }
                 stay
@@ -1594,6 +1625,137 @@ impl Chat {
                 }
                 stay
             }
+            Dialog::GroupCode => {
+                let Some(g) = self.open_group() else {
+                    return false;
+                };
+                ui.heading("Group join code");
+                ui.label(
+                    "One join per code. Whoever pastes it enters without a contact; you do not confirm. \
+                     It dies in a day, on a move and when you leave or lose the main admin role.",
+                );
+                ui.add_space(8.0);
+                match self.engine.group_join_code(g) {
+                    Some((code, until)) => {
+                        let left = until.saturating_sub(termchat_engine::engine::now()) / 3600;
+                        let width = ui.available_width();
+                        egui::Frame::new()
+                            .fill(p.bg)
+                            .stroke(egui::Stroke::new(1.0, p.mauve.gamma_multiply(0.6)))
+                            .corner_radius(p.round(4))
+                            .inner_margin(12)
+                            .show(ui, |ui| {
+                                ui.set_width(width - 26.0);
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new(&code).monospace().size(11.5).color(p.accent),
+                                    )
+                                    .wrap(),
+                                );
+                            });
+                        ui.add_space(6.0);
+                        ui.label(
+                            RichText::new(format!("dies in about {left} h"))
+                                .small()
+                                .color(p.dim),
+                        );
+                        ui.add_space(8.0);
+                        let mut revoked = false;
+                        let closed = actions(ui, |ui| {
+                            if ui.button("Copy").raised().clicked() {
+                                ui.ctx().copy_text(code.clone());
+                                self.status = "group code copied".into();
+                            }
+                            if ui.button("Revoke").raised().clicked() {
+                                self.engine.revoke_group_code(g);
+                                self.status = "group code revoked".into();
+                                revoked = true;
+                            }
+                            close_clicked(ui)
+                        });
+                        !revoked && !closed
+                    }
+                    None => {
+                        ui.label("No live code.");
+                        !close_button(ui)
+                    }
+                }
+            }
+            Dialog::JoinGroup {
+                code,
+                nickname,
+                error,
+            } => {
+                ui.heading("Join with a code");
+                ui.label(
+                    "You do not know the group's name yet; it shows once you are in. \
+                     Members will see your keys and the nickname below. Joining is consent.",
+                );
+                if let Ok(parsed) = termchat_core::proto::GroupCode::decode(code) {
+                    ui.add_space(6.0);
+                    ui.label(RichText::new("ISSUER'S FINGERPRINT").small().color(p.dim));
+                    ui.label(
+                        RichText::new(fingerprint(&parsed.identity.ed25519))
+                            .monospace()
+                            .color(p.text),
+                    );
+                }
+                ui.add_space(8.0);
+                ui.label("Your nickname in the group:");
+                ui.text_edit_singleline(nickname);
+                error_line(ui, p, error);
+                let (go, stay) = buttons(ui, p, "Join group");
+                if go {
+                    if nickname.trim().is_empty() {
+                        *error = "the group needs a nickname for you".into();
+                    } else {
+                        match self.engine.join_group_with_code(code, nickname.trim()) {
+                            Ok(()) => {
+                                self.status =
+                                    "asking to join; the group appears when the answer arrives"
+                                        .into();
+                                return false;
+                            }
+                            Err(e) => *error = e,
+                        }
+                    }
+                }
+                stay
+            }
+            Dialog::ReportMember { who, text, error } => {
+                let Some(g) = self.open_group() else {
+                    return false;
+                };
+                let name = self.engine.data.groups[g]
+                    .display_name_of(who)
+                    .unwrap_or_else(|| "this member".into());
+                ui.heading("Report to the relay operator");
+                ui.label(
+                    RichText::new(format!(
+                        "In your own words: what did {name} do? The text goes to the operator of \
+                         the relay hosting this group, who reads it. Nothing else is attached: no \
+                         history, no keys, no names. They get blocked in your groups either way."
+                    ))
+                    .color(p.warn),
+                );
+                ui.add(
+                    egui::TextEdit::multiline(text)
+                        .desired_rows(4)
+                        .desired_width(f32::INFINITY),
+                );
+                error_line(ui, p, error);
+                let (go, stay) = buttons(ui, p, "Report and block");
+                if go {
+                    if text.trim().is_empty() {
+                        *error = "type what happened first".into();
+                    } else {
+                        self.engine.report_in_group(g, *who, std::mem::take(text));
+                        self.status = "reported to the relay; blocked in your groups".into();
+                        return false;
+                    }
+                }
+                stay
+            }
             Dialog::Members => {
                 let Some(g) = self.open_group() else {
                     return false;
@@ -1615,6 +1777,9 @@ impl Chat {
                 let mut change = None;
                 let mut mute = None;
                 let mut labels = None;
+                let mut block = None;
+                let mut report = None;
+                let mut code = false;
                 for m in group.members() {
                     row(ui, p, |ui| {
                         // ADR-067: in a group the member's own profile icon is
@@ -1650,6 +1815,9 @@ impl Chat {
                                 .is_some_and(|end| end > termchat_engine::engine::now())
                             {
                                 under.push_str(" · MUTED");
+                            }
+                            if self.engine.blocked_in_group(&m.ed25519) {
+                                under.push_str(" · BLOCKED");
                             }
                             ui.label(RichText::new(under).monospace().small().color(p.dim));
                             let names = group.labels_of(&m.ed25519).collect::<Vec<_>>();
@@ -1697,6 +1865,16 @@ impl Chat {
                             {
                                 mute = Some(m.ed25519);
                             }
+                            if m.ed25519 != me {
+                                let blocked = self.engine.blocked_in_group(&m.ed25519);
+                                let label = if blocked { "Unblock" } else { "Block" };
+                                if ui.button(label).raised().clicked() {
+                                    block = Some(m.ed25519);
+                                }
+                                if ui.button("Report").raised().clicked() {
+                                    report = Some(m.ed25519);
+                                }
+                            }
                             if helper
                                 && m.ed25519 == me
                                 && ui.button("Step down").raised().clicked()
@@ -1719,6 +1897,9 @@ impl Chat {
                         )
                         .clicked();
                     }
+                    if main && ui.button("Group code").raised().clicked() {
+                        code = true;
+                    }
                     close
                 });
                 if let Some(k) = remove {
@@ -1740,6 +1921,33 @@ impl Chat {
                 if invite {
                     self.dialog = Some(Dialog::InviteToGroup(String::new()));
                     return false;
+                }
+                if let Some(k) = block {
+                    let lifted = self.engine.blocked_in_group(&k);
+                    self.engine.block_in_group(k, !lifted);
+                }
+                if let Some(who) = report {
+                    self.dialog = Some(Dialog::ReportMember {
+                        who,
+                        text: String::new(),
+                        error: String::new(),
+                    });
+                    return false;
+                }
+                if code {
+                    let mut failed = None;
+                    if self.engine.group_join_code(g).is_none()
+                        && let Err(e) = self.engine.issue_group_code(g)
+                    {
+                        failed = Some(e);
+                    }
+                    match failed {
+                        Some(e) => self.status = e,
+                        None => {
+                            self.dialog = Some(Dialog::GroupCode);
+                            return false;
+                        }
+                    }
                 }
                 !close
             }
