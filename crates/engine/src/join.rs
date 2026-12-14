@@ -371,6 +371,11 @@ impl Engine {
     /// first, then the encrypted answer, then the relay's acceptance. Safe
     /// to call at any time; each step is taken once.
     pub(super) fn advance_admissions(&mut self) {
+        // One clock for every unaccepted answer, read once: each of them is
+        // resent in the same pass, none waits behind another.
+        let due = self
+            .admissions_resent
+            .is_none_or(|at| at.elapsed() > Duration::from_secs(30));
         for a in 0..self.data.join_admissions.len() {
             let Some(ad) = self.data.join_admissions.get(a).cloned() else {
                 continue;
@@ -382,9 +387,6 @@ impl Engine {
             // crash after persisting. Send it again, at most every 30 s; a
             // duplicate of it reads once, the seq deduplicates the rest.
             if let Some((client_id, envelope)) = ad.answer.clone() {
-                let due = self
-                    .admissions_resent
-                    .is_none_or(|at| at.elapsed() > Duration::from_secs(30));
                 if due {
                     let me = self.me();
                     let home = self.home();
