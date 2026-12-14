@@ -900,6 +900,13 @@ pub struct DeviceView {
     pub me: bool,
 }
 
+/// ADR-078: a live group join code and when it lapses, for display.
+#[derive(uniffi::Record)]
+pub struct GroupCodeView {
+    pub text: String,
+    pub expires_at: u64,
+}
+
 #[derive(uniffi::Record)]
 pub struct MemberView {
     pub labels: Vec<String>,
@@ -2961,6 +2968,65 @@ impl Account {
         Ok(self.with_group(group, |e, g| {
             let who = member_key(e, g, &fingerprint)?;
             e.remove_from_group(g, &who)
+        })??)
+    }
+
+    /// ADR-078: a one-time code into the group, or why not (the main
+    /// admin's primary device alone).
+    pub fn issue_group_code(&self, group: u32) -> Result<String> {
+        Ok(self.with_group(group, |e, g| e.issue_group_code(g))??)
+    }
+
+    /// ADR-078: the group's live code, for the menu that shows it.
+    pub fn group_join_code(&self, group: u32) -> Result<Option<GroupCodeView>> {
+        self.with_group(group, |e, g| {
+            e.group_join_code(g)
+                .map(|(text, expires_at)| GroupCodeView { text, expires_at })
+        })
+    }
+
+    /// ADR-078: revokes the group's live code; `false` if there was none.
+    pub fn revoke_group_code(&self, group: u32) -> Result<bool> {
+        self.with_group(group, |e, g| e.revoke_group_code(g))
+    }
+
+    /// ADR-078: asks to join with the pasted code; the nickname is what the
+    /// group will know us by. One join at a time, the primary device alone.
+    pub fn join_group_with_code(&self, text: String, nickname: String) -> Result<()> {
+        let _rt = runtime().enter();
+        Ok(self.lock().join_group_with_code(&text, &nickname)?)
+    }
+
+    /// ADR-078: a join is in flight, for the status line.
+    pub fn joining_group(&self) -> bool {
+        self.lock().joining_group().is_some()
+    }
+
+    /// ADR-078: drops the join in flight.
+    pub fn cancel_group_join(&self) {
+        let _rt = runtime().enter();
+        self.lock().cancel_group_join();
+    }
+
+    /// ADR-078: blocks member `fingerprint` in every group here, or lifts it.
+    pub fn block_in_group(&self, group: u32, fingerprint: String, on: bool) -> Result<()> {
+        Ok(self.with_group(group, |e, g| {
+            member_key(e, g, &fingerprint).map(|who| e.block_in_group(who, on))
+        })??)
+    }
+
+    /// ADR-078: whether member `fingerprint` is blocked here.
+    pub fn blocked_in_group(&self, group: u32, fingerprint: String) -> Result<bool> {
+        Ok(self.with_group(group, |e, g| {
+            member_key(e, g, &fingerprint).map(|who| e.blocked_in_group(&who))
+        })??)
+    }
+
+    /// ADR-078: sends `text` (shown first, with where it goes) to the group's
+    /// relay and blocks the author here either way.
+    pub fn report_in_group(&self, group: u32, fingerprint: String, text: String) -> Result<()> {
+        Ok(self.with_group(group, |e, g| {
+            member_key(e, g, &fingerprint).map(|who| e.report_in_group(g, who, text))
         })??)
     }
 
