@@ -23,6 +23,10 @@ fuzz_target!(|data: &[u8]| {
         {
             assert!(termchat_proto::check_channel_rules(*seq, *slow, speakers).is_ok());
         }
+        // ADR-077: a secret that decodes is within its bounds.
+        if let Body::Once { text, .. } = &inner.body {
+            assert!(!text.is_empty() && text.len() <= termchat_proto::MAX_ONCE_BYTES);
+        }
         match inner.body {
             // A kind from a newer version (ADR-025): read, never sent.
             Body::Unknown => assert!(inner.to_padded().is_err()),

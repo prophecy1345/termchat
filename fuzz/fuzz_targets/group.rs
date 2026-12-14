@@ -25,6 +25,8 @@ fuzz_target!(|data: &[u8]| {
         {
             assert!(termchat_proto::check_channel_rules(*seq, *slow, speakers).is_ok());
         }
+        // ADR-077: a secret goes one to one, never in a group.
+        assert!(!matches!(inner.body, Body::Once { .. }));
         if let Body::InChannel { channel, body } = &inner.body {
             // ADR-075: the inner post decoded on its own, never a wrapper.
             let post = termchat_proto::channel_post(channel, body);

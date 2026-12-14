@@ -866,6 +866,14 @@ pub enum Body {
         #[serde(deserialize_with = "speakers_bounded")]
         speakers: Vec<Ed25519Key>,
     },
+    /// ADR-077: a secret the contact opens once. Direct only, never copied
+    /// to our own devices, never in a group or a note.
+    Once {
+        id: u64,
+        sent_at: u64,
+        expires_in: Option<u32>,
+        text: String,
+    },
     /// A kind this version does not know, from a newer client (ADR-025): its
     /// `seq` counts, nothing is shown. Never on the wire; keep it last, and
     /// put new kinds above it.
@@ -882,7 +890,7 @@ pub const MAX_GROUP_MEMBERS: usize = 32;
 pub const GROUP_ICON_COUNT: u8 = 15;
 
 /// Kinds of `Body` on the wire: every variant but `Unknown`.
-const KNOWN_KINDS: u32 = 61;
+const KNOWN_KINDS: u32 = 62;
 
 pub const GROUP_LABELS_LEVEL: u16 = 17;
 pub const MAX_GROUP_LABELS: usize = 16;
@@ -897,6 +905,10 @@ pub const ANNOUNCEMENTS_LEVEL: u16 = 19;
 pub const CHANNEL_RULES_LEVEL: u16 = 20;
 /// The slow-mode intervals a channel may have, in seconds; 0 is off.
 pub const SLOW_MODE_SECS: [u16; 7] = [0, 10, 30, 60, 300, 900, 3600];
+/// ADR-077: the level from which a contact takes a secret shown once.
+pub const ONCE_LEVEL: u16 = 21;
+/// ADR-077: the longest secret shown once, in bytes.
+pub const MAX_ONCE_BYTES: usize = 1024;
 /// The implicit `#general` channel's reserved id.
 pub const GENERAL_CHANNEL: [u8; 16] = [0; 16];
 /// Channels in one group, the implicit `#general` included.
@@ -1051,8 +1063,8 @@ pub fn check_group_labels(seq: u64, labels: &[GroupLabel]) -> Result<(), Error> 
 /// 15 = own status (ADR-068), 16 = a group's emoji pack (ADR-069),
 /// 17 = group mention labels (ADR-072), 18 = group channels,
 /// 19 = announcement channels (ADR-074 I17), 20 = slow mode and stage
-/// speakers (ADR-074 I16).
-pub const UNDERSTANDS: u16 = CHANNEL_RULES_LEVEL;
+/// speakers (ADR-074 I16), 21 = secrets shown once (ADR-077).
+pub const UNDERSTANDS: u16 = ONCE_LEVEL;
 
 /// The level from which a contact and our own devices take a status (ADR-068).
 pub const STATUS_LEVEL: u16 = 15;
@@ -1702,6 +1714,8 @@ fn direct_only(body: &Body) -> bool {
             | Body::IntroOffer { .. }
             | Body::Note { .. }
             | Body::Status { .. }
+            // ADR-077: a secret goes to the contact alone.
+            | Body::Once { .. }
     )
 }
 
@@ -1856,6 +1870,9 @@ fn check_body(body: &Body) -> Result<(), Error> {
             Err(Error::TooLarge)
         }
         Body::Unknown => Err(Error::Malformed),
+        Body::Once { text, .. } if text.is_empty() || text.len() > MAX_ONCE_BYTES => {
+            Err(Error::TooLarge)
+        }
         Body::Poll {
             question, options, ..
         } => check_poll(question, options),
@@ -2367,6 +2384,8 @@ mod tests {
         assert_eq!(raw[head.len()], 59);
         let raw = postcard::to_allocvec(&with(rules(30, vec![[3; 32]]))).unwrap();
         assert_eq!(raw[head.len()], 60);
+        let raw = postcard::to_allocvec(&with(once("x"))).unwrap();
+        assert_eq!(raw[head.len()], 61);
         assert_eq!(u32::from(raw[head.len()]), KNOWN_KINDS - 1);
     }
 
@@ -3014,6 +3033,38 @@ mod tests {
             sender: [1; 32],
             group: [2; 16],
             body,
+        }
+    }
+
+    fn once(text: &str) -> Body {
+        Body::Once {
+            id: 9,
+            sent_at: 1,
+            expires_in: None,
+            text: text.into(),
+        }
+    }
+
+    /// ADR-077: a secret is 1 to 1024 bytes and goes only one to one: never
+    /// in a group, a copy or a note.
+    #[test]
+    fn a_secret_shown_once_is_direct_and_bounded() {
+        let inner = with(once(&"é".repeat(MAX_ONCE_BYTES / 2)));
+        assert_eq!(Inner::from_padded(&inner.to_padded().unwrap()), Ok(inner));
+        for bad in [once(""), once(&"x".repeat(MAX_ONCE_BYTES + 1))] {
+            assert!(with(bad).to_padded().is_err());
+        }
+        assert!(group_with(once("x")).to_padded().is_err());
+        for wrapped in [
+            Body::Copy {
+                contact: [4; 32],
+                body: Box::new(once("x")),
+            },
+            Body::Note {
+                body: Box::new(once("x")),
+            },
+        ] {
+            assert!(with(wrapped).to_padded().is_err());
         }
     }
 
