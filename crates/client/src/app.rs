@@ -475,6 +475,14 @@ pub use crate::engine::now;
 /// Shown after "y the same" until the other screen agrees too.
 const LINK_CONFIRMED: &str = "confirmed: linking finishes when the other screen agrees";
 
+/// Text pasted into the message box: safe like a message, but tabs stay,
+/// so pasted code keeps its indentation.
+fn pasted(text: &str) -> String {
+    let text = text.replace("\r\n", "\n").replace('\r', "\n");
+    let kept: Vec<_> = text.split('\t').map(engine::clean_text).collect();
+    kept.join("\t")
+}
+
 impl App {
     pub fn new(path: PathBuf) -> Self {
         let screen = match path.exists() {
@@ -858,9 +866,7 @@ impl App {
                         if vim_keys {
                             m.vim_insert();
                         }
-                        m.input.insert(&engine::clean_text(
-                            &text.replace("\r\n", "\n").replace('\r', "\n"),
-                        ));
+                        m.input.insert(&pasted(text));
                     }
                 }
             }
@@ -5629,7 +5635,15 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
-    #[tokio::test(flavor = "multi_thread")]
+    #[test]
+    fn pasted_code_keeps_tabs_and_loses_unsafe_characters() {
+        assert_eq!(
+            pasted("if x {\r\n\treturn;\u{202e}\r}"),
+            "if x {\n\treturn;\n}"
+        );
+    }
+
+    #[tokio::test]
     async fn rules_form_sets_slow_mode_on_general() {
         let (dir, mut main) = vim_main("rules");
         let mut settings = Settings::default();

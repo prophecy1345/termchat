@@ -790,6 +790,9 @@ pub(crate) fn sidebar(f: &mut Frame, t: &Palette, h: &mut Hits, m: &Main, area: 
     );
 }
 
+/// Columns a tab takes in the message box.
+const TAB: usize = 4;
+
 /// Breaks `s` into rows of at most `w` columns, by character, and finds the
 /// row and column of the cursor (a char index).
 fn wrap(s: &str, w: usize, cursor: usize) -> (Vec<String>, (usize, usize)) {
@@ -806,7 +809,11 @@ fn wrap(s: &str, w: usize, cursor: usize) -> (Vec<String>, (usize, usize)) {
             col = 0;
             continue;
         }
-        let cw = Span::raw(c.to_string()).width();
+        let cw = if c == '\t' {
+            TAB
+        } else {
+            Span::raw(c.to_string()).width()
+        };
         if col + cw > w {
             rows.push(String::new());
             col = 0;
@@ -815,7 +822,10 @@ fn wrap(s: &str, w: usize, cursor: usize) -> (Vec<String>, (usize, usize)) {
             at = Some((rows.len() - 1, col));
         }
         if let Some(r) = rows.last_mut() {
-            r.push(c);
+            match c {
+                '\t' => r.push_str(&" ".repeat(TAB)),
+                c => r.push(c),
+            }
         }
         col += cw;
     }
@@ -3708,6 +3718,8 @@ mod tests {
             wrap("аб\n\nв", 4, 4),
             (vec!["аб".into(), String::new(), "в".into()], (2, 0))
         );
+        // A tab shows as four columns; the cursor after it sits past them.
+        assert_eq!(wrap("\tx", 8, 1), (vec!["    x".into()], (0, 4)));
     }
 
     #[test]
