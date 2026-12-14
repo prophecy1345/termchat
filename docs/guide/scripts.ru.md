@@ -352,6 +352,71 @@ DB_PASSWORD=$(termchat ask-secret alice "staging DB password for the 02:00 migra
 
 Начиная с 0.48.2, при разблокировке ответы с секретами, которые старая версия сохранила в истории личного чата, заменяются на «secret received».
 
+## SSH-сертификат на час после «да»
+
+Вместо ключей, которые навсегда остаются на серверах, выдавайте SSH-сертификаты на час и только после вашего «да» в termchat. Подписывает OpenSSH; termchat только несёт вопрос и ответ. Ключ CA, которым подписывают, лежит на одном выбранном вами хосте и никогда не попадает в termchat.
+
+Делайте это на хосте с демоном из раздела «Служба для бота, который отвечает», где вы отмечены проверенным, как для `ask`. От root:
+
+```sh
+# пользователь бота выполняет запрос через sshd, поэтому ему нужна оболочка
+usermod --shell /bin/sh termchat-bot
+# CA: у кого этот ключ, тот войдёт на любой сервер, который ему доверяет
+install -d -o termchat-bot -g termchat-bot -m 700 /etc/ssh-ca
+sudo -u termchat-bot ssh-keygen -t ed25519 -N '' -C 'user CA' -f /etc/ssh-ca/user_ca
+# сюда лягут ключи тех, кто просит
+install -d -o termchat-bot -g termchat-bot -m 700 /var/lib/termchat-bot/.ssh
+```
+
+Скрипт запроса, `/usr/local/bin/ssh-cert-ask` (права 755). Замените `alice` на имя, под которым сервер знает вас:
+
+```sh
+#!/bin/sh
+# ssh-cert-ask PRINCIPAL: takes one public key on stdin, asks in termchat,
+# and prints a certificate for PRINCIPAL that is valid for one hour.
+set -eu
+export TERMCHAT_HOME=/var/lib/termchat-bot
+principal=$1
+dir=$(mktemp -d)
+trap 'rm -rf "$dir"' EXIT
+head -c 8192 > "$dir/key.pub"
+# One key, and only its fingerprint goes into the question: the comment is the requester's text.
+[ "$(grep -c . "$dir/key.pub")" = 1 ] || { echo "send one public key" >&2; exit 2; }
+fp=$(ssh-keygen -lf "$dir/key.pub" 2>/dev/null) || { echo "not a public key" >&2; exit 2; }
+fp=$(echo "$fp" | cut -d' ' -f2)
+termchat ask alice "SSH certificate for $principal, valid 1 hour, key $fp?" --timeout 5m || {
+    echo "not approved" >&2
+    exit 1
+}
+ssh-keygen -q -s /etc/ssh-ca/user_ca -I "$principal $(date -u +%Y-%m-%dT%H:%MZ)" -n "$principal" -V -5m:+1h "$dir/key.pub"
+cat "$dir/key-cert.pub"
+```
+
+Для каждого человека одна строка в `/var/lib/termchat-bot/.ssh/authorized_keys` (владелец `termchat-bot`, права 600). Имя для входа зашито в строку, так что Анна может попросить только `anna`:
+
+```
+restrict,command="/usr/local/bin/ssh-cert-ask anna" ssh-ed25519 AAAA... anna-laptop
+```
+
+На каждом сервере, куда входит Анна, доверьте CA и перезагрузите sshd:
+
+```sh
+# скопируйте /etc/ssh-ca/user_ca.pub с хоста CA в /etc/ssh/user_ca.pub, затем:
+echo 'TrustedUserCAKeys /etc/ssh/user_ca.pub' >> /etc/ssh/sshd_config
+sshd -t && systemctl reload ssh
+```
+
+Анна просит сертификат, а вам приходит вопрос с отпечатком её ключа:
+
+```sh
+ssh termchat-bot@ca-host < ~/.ssh/id_ed25519.pub > ~/.ssh/id_ed25519-cert.pub
+ssh anna@server
+```
+
+Вы отвечаете `yes CODE` с основного устройства, и её `ssh` сам подхватывает сертификат рядом с ключом. Через час он перестаёт работать, и она просит снова. Перед «да» сверьте отпечаток с тем, что она пришлёт другим путём: кто владеет её SSH-ключом, тот может попросить от её имени.
+
+Хост CA теперь ключ ко всем серверам, которые ему доверяют: держите его маленьким, обновлённым и только с этим. Одобрить может любой, у кого ваш разблокированный телефон, как и для `ask`. Чтобы остановить всё сразу, уберите `TrustedUserCAKeys` с серверов.
+
 ## Сообщить, чем закончилась команда
 
 `termchat run` оборачивает команду. Когда она завершается, приходит одно сообщение: результат, длительность, хост и последние строки вывода (ADR-035).

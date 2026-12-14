@@ -352,6 +352,71 @@ Treat the value as untrusted input from whoever holds Alice's phone: quote it, n
 
 From 0.48.2, unlocking also replaces secret answers retained in direct chat history by an older version with “secret received”.
 
+## A one-hour SSH certificate after a yes
+
+Instead of keys that stay on servers forever, give out SSH certificates that expire in an hour, and only after you said yes in termchat. OpenSSH does the signing; termchat only carries the question and the answer. The CA key that signs stays on one host you choose, never in termchat.
+
+Do it on the host with the daemon from “A daemon, for a bot that answers”, with yourself verified as for `ask`. Run as root:
+
+```sh
+# the bot user runs the request through sshd, so it needs a shell
+usermod --shell /bin/sh termchat-bot
+# the CA: whoever has this key can log in to every server that trusts it
+install -d -o termchat-bot -g termchat-bot -m 700 /etc/ssh-ca
+sudo -u termchat-bot ssh-keygen -t ed25519 -N '' -C 'user CA' -f /etc/ssh-ca/user_ca
+# where the requests' keys go
+install -d -o termchat-bot -g termchat-bot -m 700 /var/lib/termchat-bot/.ssh
+```
+
+The request script, `/usr/local/bin/ssh-cert-ask` (mode 755). Change `alice` to the name under which the server knows you:
+
+```sh
+#!/bin/sh
+# ssh-cert-ask PRINCIPAL: takes one public key on stdin, asks in termchat,
+# and prints a certificate for PRINCIPAL that is valid for one hour.
+set -eu
+export TERMCHAT_HOME=/var/lib/termchat-bot
+principal=$1
+dir=$(mktemp -d)
+trap 'rm -rf "$dir"' EXIT
+head -c 8192 > "$dir/key.pub"
+# One key, and only its fingerprint goes into the question: the comment is the requester's text.
+[ "$(grep -c . "$dir/key.pub")" = 1 ] || { echo "send one public key" >&2; exit 2; }
+fp=$(ssh-keygen -lf "$dir/key.pub" 2>/dev/null) || { echo "not a public key" >&2; exit 2; }
+fp=$(echo "$fp" | cut -d' ' -f2)
+termchat ask alice "SSH certificate for $principal, valid 1 hour, key $fp?" --timeout 5m || {
+    echo "not approved" >&2
+    exit 1
+}
+ssh-keygen -q -s /etc/ssh-ca/user_ca -I "$principal $(date -u +%Y-%m-%dT%H:%MZ)" -n "$principal" -V -5m:+1h "$dir/key.pub"
+cat "$dir/key-cert.pub"
+```
+
+For each person, one line in `/var/lib/termchat-bot/.ssh/authorized_keys` (owned by `termchat-bot`, mode 600). The login name is fixed in the line, so Anna can only ask for `anna`:
+
+```
+restrict,command="/usr/local/bin/ssh-cert-ask anna" ssh-ed25519 AAAA... anna-laptop
+```
+
+On every server Anna logs in to, trust the CA and reload sshd:
+
+```sh
+# copy /etc/ssh-ca/user_ca.pub from the CA host to /etc/ssh/user_ca.pub, then:
+echo 'TrustedUserCAKeys /etc/ssh/user_ca.pub' >> /etc/ssh/sshd_config
+sshd -t && systemctl reload ssh
+```
+
+Anna asks for a certificate, and you get a question with her key's fingerprint:
+
+```sh
+ssh termchat-bot@ca-host < ~/.ssh/id_ed25519.pub > ~/.ssh/id_ed25519-cert.pub
+ssh anna@server
+```
+
+You answer `yes CODE` from your primary device, and her `ssh` picks the certificate up next to her key by itself. An hour later it no longer works, and she asks again. Check the fingerprint against the one she sends you some other way before you say yes: whoever holds her SSH key can ask in her name.
+
+The CA host is now the key to every server that trusts it: keep it small, patched and with only this on it. Anyone with your unlocked phone can approve, as for `ask`. To stop everything at once, remove `TrustedUserCAKeys` from the servers.
+
 ## Report how a command ended
 
 `termchat run` wraps a command. When the command ends, it sends one message with the result, how long it took, the host and the last lines of output (ADR-035).
