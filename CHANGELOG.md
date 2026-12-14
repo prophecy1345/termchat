@@ -3,7 +3,7 @@
 Shown inside termchat.app: Ctrl+P, n in the terminal, Settings → What's new in
 the desktop app.
 
-## Unreleased
+## 0.84.0
 
 - **Joining a group with a one-time code.** The group's main admin presses
   **g** in the terminal's members list, **Group code** in the desktop or
@@ -21,6 +21,10 @@ the desktop app.
   you type to the operator of the relay hosting the group — nothing else is
   attached, no history, no keys, no names — and blocks them even if the
   report cannot be sent. As with contact blocks, this is the one device's.
+- **Android: an Update button.** When a newer version is out, **What's new**
+  opens Google Play, F-Droid or the releases page, wherever the app came
+  from. Installs from Google Play no longer show the note on the chat list:
+  Play updates by itself, often hours after the release.
 
 ## 0.83.1
 
