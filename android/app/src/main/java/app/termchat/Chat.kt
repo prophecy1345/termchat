@@ -197,6 +197,8 @@ fun Chat(m: Model, index: UInt, ask: String? = null, target: JumpTarget? = null)
     val focus = remember(index) { FocusRequester() }
     // Asked from the list's long press on Notes: a dialog, or search.
     var dialog by remember { mutableStateOf(ask?.takeIf { it != "search" }) }
+    // ADR-077: an opened secret, until its window closes.
+    var openSecret by remember { mutableStateOf<String?>(null) }
     // ponytail: by index, so a message that expires meanwhile shifts it; ids if that bites.
     var compose by remember(index) { mutableStateOf<Compose?>(null) }
     val updateText: (TextFieldValue) -> Unit = {
@@ -415,7 +417,7 @@ fun Chat(m: Model, index: UInt, ask: String? = null, target: JumpTarget? = null)
                 }
                 val jumping = jumpMark?.let { sameMessageKey(key, it) } == true
                 val marked = jumping || (msg.id?.let { Picked(it, msg.mine) in picked.orEmpty() } ?: false)
-                Bubble(msg, c.rich, act, canPin = canPin, pinned = pin?.key?.let { sameMessageKey(it, key) } == true, openMenu = pinMenu && pin?.key?.let { sameMessageKey(it, key) } == true, menuShown = { pinMenu = false }, download = download, view = { viewing = msg.fileId }, star = if (c.notes) ({ runCatching { a.toggleStar(key) }.onFailure { m.note = it.message ?: "$it" }; m.changed() }) else null, picking = picked != null, marked = marked, formatted = m.showFormatting && query == null, parse = { a.parseMarkdown(it) }, askPack = !msg.mine && msg.fileName == null && a.missingEmojiPack(msg.text) != null, answer = { line -> runCatching { a.send(index, line) }.onFailure { m.note = it.message ?: "$it" }; m.changed() }, secret = { code, value -> runCatching { a.sendSecret(index, code, value) }.onFailure { m.note = it.message ?: "$it" }; m.changed() }) { keep ->
+                Bubble(msg, c.rich, act, showOnce = { runCatching { a.openOnce(index, key) }.onSuccess { openSecret = it }.onFailure { m.note = it.message ?: "$it" }; m.changed() }, canPin = canPin, pinned = pin?.key?.let { sameMessageKey(it, key) } == true, openMenu = pinMenu && pin?.key?.let { sameMessageKey(it, key) } == true, menuShown = { pinMenu = false }, download = download, view = { viewing = msg.fileId }, star = if (c.notes) ({ runCatching { a.toggleStar(key) }.onFailure { m.note = it.message ?: "$it" }; m.changed() }) else null, picking = picked != null, marked = marked, formatted = m.showFormatting && query == null, parse = { a.parseMarkdown(it) }, askPack = !msg.mine && msg.fileName == null && a.missingEmojiPack(msg.text) != null, answer = { line -> runCatching { a.send(index, line) }.onFailure { m.note = it.message ?: "$it" }; m.changed() }, secret = { code, value -> runCatching { a.sendSecret(index, code, value) }.onFailure { m.note = it.message ?: "$it" }; m.changed() }) { keep ->
                     val id = msg.fileId
                     if (id != null) if (keep) {
                         saving = id
@@ -599,12 +601,14 @@ fun Chat(m: Model, index: UInt, ask: String? = null, target: JumpTarget? = null)
             runCatching { a.clearChat(index) }.onFailure { m.note = it.message ?: "$it" }
         }
         "introduce" -> Introduce(m, index) { dialog = null }
+        "once" -> SendOnce(m, index) { dialog = null }
         "delete-here" -> Confirm(m, "Delete the selected?", DELETE_HERE, "Delete", { dialog = null }) {
             runCatching { a.deleteHere(index, picked.orEmpty().toList()) }.onFailure { m.note = it.message ?: "$it" }
             picked = null
         }
         else -> ContactDialog(m, c, d) { dialog = null }
     }
+    openSecret?.let { ShowOnce(it) { openSecret = null } }
     aiFile?.let { ask ->
         AiFileConfirm(
             m,
@@ -786,6 +790,7 @@ private fun Header(m: Model, c: ContactView, ask: (String) -> Unit) {
                 }
                 if (c.notes) NotesMenu(m, c, item, ask) else if (c.ai) AiMenu(m, c, item, ask) else {
                     item("Search") { ask("search") }
+                    if (!c.request && !c.left && !c.blocked) item("Send once") { ask("once") }
                     item("Export") { ask("export") }
                     item("Clear history") { ask("clear") }
                     if (!c.request) item("Introduce") { ask("introduce") }
@@ -803,7 +808,7 @@ private fun Header(m: Model, c: ContactView, ask: (String) -> Unit) {
 }
 
 @Composable
-internal fun Bubble(msg: MessageView, rich: Boolean, act: (String) -> Unit, group: Boolean = false, canPin: Boolean = false, pinned: Boolean = false, openMenu: Boolean = false, menuShown: () -> Unit = {}, download: () -> Unit = {}, view: () -> Unit = {}, star: (() -> Unit)? = null, picking: Boolean = false, marked: Boolean = false, formatted: Boolean, parse: (String) -> List<MarkdownBlock>? = { parseMarkdown(it) }, askPack: Boolean = false, answer: (String) -> Unit = {}, secret: (code: String, value: String) -> Unit = { _, _ -> }, openThread: (() -> Unit)? = null, inThread: Boolean = false, canEdit: Boolean = true, file: (save: Boolean) -> Unit) {
+internal fun Bubble(msg: MessageView, rich: Boolean, act: (String) -> Unit, group: Boolean = false, canPin: Boolean = false, pinned: Boolean = false, openMenu: Boolean = false, menuShown: () -> Unit = {}, download: () -> Unit = {}, view: () -> Unit = {}, star: (() -> Unit)? = null, picking: Boolean = false, marked: Boolean = false, formatted: Boolean, parse: (String) -> List<MarkdownBlock>? = { parseMarkdown(it) }, askPack: Boolean = false, answer: (String) -> Unit = {}, secret: (code: String, value: String) -> Unit = { _, _ -> }, openThread: (() -> Unit)? = null, inThread: Boolean = false, canEdit: Boolean = true, showOnce: (() -> Unit)? = null, file: (save: Boolean) -> Unit) {
     if (msg.system) {
         Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
             val box = Modifier.border(1.dp, Tc.line, corner).padding(horizontal = 12.dp, vertical = 6.dp)
@@ -932,6 +937,10 @@ internal fun Bubble(msg: MessageView, rich: Boolean, act: (String) -> Unit, grou
                 Flat("Yes", enabled = !sent, color = Tc.lime) { sent = true; answer(msg.answers[0]) }
                 Flat("No", enabled = !sent, color = Tc.dim) { sent = true; answer(msg.answers[1]) }
             }
+        }
+        // ADR-077: their secret, opened once in its own window.
+        if (msg.once && showOnce != null) {
+            Row(Modifier.padding(top = 6.dp)) { Flat("Show", color = Tc.lime) { showOnce() } }
         }
         // ADR-051: a question from ask-secret: typed hidden, sent to disappear.
         if (msg.secretCode.isNotEmpty()) {
@@ -1306,4 +1315,77 @@ private fun rememberBlockSaver(): (app.termchat.engine.SavedBlock) -> Unit {
         pending = block.text
         save.launch(block.name)
     }
+}
+
+/** ADR-077: a secret for the contact to open once, typed out of sight. */
+@Composable
+private fun SendOnce(m: Model, index: UInt, close: () -> Unit) {
+    val a = m.account ?: return
+    var value by remember { mutableStateOf(TextFieldValue("")) }
+    var error by remember { mutableStateOf("") }
+    AlertDialog(
+        onDismissRequest = close,
+        containerColor = Tc.surface,
+        shape = corner,
+        title = { Text("Send once", style = Tc.name) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("They can open it once. Up to 1024 bytes.", style = Tc.mono)
+                Field(value, { value = it }, "the secret", Modifier.fillMaxWidth(), secret = true)
+                Text("Your chat keeps only \"Secret sent\" once the relay has it.", style = Tc.small.copy(color = Tc.dim))
+                if (error.isNotEmpty()) Text(error, style = Tc.small.copy(color = Tc.danger))
+            }
+        },
+        confirmButton = {
+            Flat("Send", enabled = value.text.isNotEmpty(), color = Tc.lime) {
+                runCatching { a.sendOnce(index, value.text) }
+                    .onSuccess { value = TextFieldValue(""); close() }
+                    .onFailure { error = it.message ?: "$it" }
+                m.changed()
+            }
+        },
+        dismissButton = { Flat("Cancel", color = Tc.dim, onClick = close) },
+    )
+}
+
+/** ADR-077: their secret, once. It goes when the window closes or the app leaves the screen. */
+@Composable
+private fun ShowOnce(text: String, close: () -> Unit) {
+    val context = LocalContext.current
+    val owner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+    DisposableEffect(owner) {
+        val watch = androidx.lifecycle.LifecycleEventObserver { _, e ->
+            if (e == androidx.lifecycle.Lifecycle.Event.ON_STOP) close()
+        }
+        owner.lifecycle.addObserver(watch)
+        onDispose { owner.lifecycle.removeObserver(watch) }
+    }
+    AlertDialog(
+        onDismissRequest = close,
+        containerColor = Tc.surface,
+        shape = corner,
+        title = { Text("Secret", style = Tc.name) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(text, style = Tc.mono)
+                Text("It cannot be opened again.", style = Tc.small.copy(color = Tc.dim))
+            }
+        },
+        confirmButton = { Flat("Close", color = Tc.lime, onClick = close) },
+        dismissButton = { Flat("Copy", color = Tc.dim) { copyForAWhile(context, text) } },
+    )
+}
+
+/** ADR-077: copied marked sensitive, and taken off the clipboard after 30 seconds. */
+private fun copyForAWhile(context: android.content.Context, text: String) {
+    copySensitive(context, text)
+    val clipboard = context.getSystemService(ClipboardManager::class.java) ?: return
+    android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({
+        // Unreadable from the background on newer Android: then it is cleared anyway.
+        val now = runCatching { clipboard.primaryClip?.getItemAt(0)?.text?.toString() }.getOrNull()
+        if (now == null || now == text) {
+            if (android.os.Build.VERSION.SDK_INT >= 28) clipboard.clearPrimaryClip()
+            else clipboard.setPrimaryClip(ClipData.newPlainText("", ""))
+        }
+    }, 30_000)
 }

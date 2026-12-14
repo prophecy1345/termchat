@@ -169,6 +169,10 @@ pub enum Popup {
     },
     /// The nickname for a new incognito identity.
     Incognito(Input),
+    /// ADR-077: a secret for the contact to open once, typed out of sight.
+    SendOnce(Input),
+    /// ADR-077: their secret, opened; gone when this closes.
+    ShowOnce(zeroize::Zeroizing<String>),
     /// Searching the open chat's history, on this device only.
     Search(Input),
     /// ADR-071: searching every visible chat, newest first.
@@ -840,6 +844,7 @@ impl App {
                         | Popup::ChannelName(_, s, _)
                         | Popup::Rename(s)
                         | Popup::Incognito(s)
+                        | Popup::SendOnce(s)
                         | Popup::Search(s)
                         | Popup::NewGroup(s),
                     ) => s.insert(&plain),
@@ -2048,7 +2053,19 @@ impl Main {
         let not_ours = "only your own messages can be changed";
         // ADR-046: a note answers no one and takes a star, not a reaction.
         let note = group.is_none() && self.current().is_some_and(|c| c.notes);
+        let once = !mine && msg.once.is_some();
         match k.code {
+            // ADR-077: their secret opens once; nothing else applies to it.
+            KeyCode::Enter if once => match self.engine.open_once(i, at) {
+                Ok(text) => {
+                    self.picked = None;
+                    self.popup = Some(Popup::ShowOnce(text));
+                }
+                Err(e) => self.status = e,
+            },
+            KeyCode::Char('r' | 'e' | 'f' | 'c' | 'l' | 'm' | '1'..='9') if msg.once.is_some() => {
+                self.status = "a secret cannot be answered, changed or copied".into();
+            }
             KeyCode::Char('v') if msg.poll.is_some() || msg.event.is_some() => {
                 if let (Some(g), Some(id)) = (self.current_group(), id) {
                     let target = PollTarget {
@@ -3284,7 +3301,17 @@ impl Main {
                     }
                 }
             }
-            Popup::Notice(_) | Popup::Commands => None,
+            Popup::Notice(_) | Popup::Commands | Popup::ShowOnce(_) => None,
+            Popup::SendOnce(mut s) if k.code != KeyCode::Esc => match s.on_key(k) {
+                true => {
+                    self.status = match self.engine.send_once(i, &s) {
+                        Ok(()) => "secret sent".into(),
+                        Err(e) => e,
+                    };
+                    None
+                }
+                false => Some(Popup::SendOnce(s)),
+            },
             Popup::Leaving => Some(Popup::Leaving),
             Popup::WipeAnyway(_) => {
                 if k.code == KeyCode::Char('y') {
@@ -4655,6 +4682,7 @@ impl Main {
             | Popup::Event { .. }
             | Popup::Rename(_)
             | Popup::Incognito(_)
+            | Popup::SendOnce(_)
             | Popup::Search(_)
             | Popup::SearchAll(_)
             | Popup::GroupProfile { .. }
@@ -5601,6 +5629,46 @@ mod tests {
         let mut main = Main::new(engine, &state);
         main.popup = None;
         (dir, main)
+    }
+
+    /// ADR-077: Enter on their secret opens it once in a window; the row
+    /// keeps only "Secret opened", and a second Enter opens nothing.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_picked_secret_opens_once() {
+        let (dir, mut main) = vim_main("once");
+        let mut settings = Settings::default();
+        let mut msg = Msg {
+            text: data::ONCE_WAITING.into(),
+            at: now(),
+            id: Some(5),
+            status: crate::data::Status::Received,
+            file: None,
+            poll: None,
+            event: None,
+            once: Some(data::Once::Held("door 4711".into())),
+            ..Default::default()
+        };
+        msg.unfetched = false;
+        main.engine.data.contacts.push(Contact {
+            key: [7; 32],
+            petname: Some("bob".into()),
+            messages: vec![msg],
+            ..Contact::default()
+        });
+        let i = main.engine.data.contacts.len() - 1;
+        main.select(i);
+        main.picked = Some(0);
+        main.on_key(vim_key(KeyCode::Enter), false, &mut settings);
+        assert!(matches!(&main.popup, Some(Popup::ShowOnce(t)) if t.as_str() == "door 4711"));
+        assert_eq!(
+            main.engine.data.contacts[i].messages[0].text,
+            data::ONCE_OPENED
+        );
+        main.popup = None;
+        main.picked = Some(0);
+        main.on_key(vim_key(KeyCode::Enter), false, &mut settings);
+        assert!(main.popup.is_none());
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[tokio::test(flavor = "multi_thread")]

@@ -1113,6 +1113,10 @@ fn chat_pane(
             Some(f) if !msg.mine && f.offered() => Some(clean(&format!("▤ {}, Ctrl+G", f.label()))),
             // A text mark for a document: the terminal draws no sprites.
             Some(f) => Some(clean(&format!("▤ {}", f.label()))),
+            // ADR-077: how to open their secret, until it is opened.
+            None if !msg.mine && matches!(msg.once, Some(crate::data::Once::Held(_))) => {
+                Some("Secret · pick it, Enter to open once".into())
+            }
             None => None,
         };
         if msg.status == Status::System {
@@ -1416,6 +1420,13 @@ fn chat_pane(
         let mine = msgs.get(at).is_some_and(|p| p.mine);
         let can_remove = group_index.is_some_and(|g| m.engine.can_mod_delete(g, at));
         let hint = match mine {
+            // ADR-077: a secret takes no action but opening and deleting here.
+            false if msgs.get(at).is_some_and(|p| matches!(p.once, Some(crate::data::Once::Held(_)))) => {
+                " ↵ open once · x delete here · esc ".to_string()
+            }
+            _ if msgs.get(at).is_some_and(|p| p.once.is_some()) => {
+                " x delete here · esc ".to_string()
+            }
             _ if msgs.get(at).is_some_and(|p| p.poll.is_some()) => {
                 " v poll · ↵ answer · 1–7 react · d delete own · esc ".to_string()
             }
@@ -2157,6 +2168,31 @@ fn popup_pane(
         Popup::Notice(text) => {
             let ok = [("↵ ok", true, key(KeyCode::Enter))];
             window(f, t, h, "note", plain(text), &ok, 70, false);
+        }
+        Popup::SendOnce(s) => {
+            let lines = vec![
+                Line::from("They can open it once. Up to 1024 bytes."),
+                Line::from(""),
+                secret_field(t, s, Some(s.cursor_chars()), 66),
+                Line::from(""),
+                Line::styled(
+                    "Your chat keeps only \"Secret sent\" once the relay has it.",
+                    Style::new().fg(t.subtext0),
+                ),
+            ];
+            let buttons = [("↵ send", true, key(KeyCode::Enter)), cancel];
+            window(f, t, h, "send once", lines, &buttons, 70, false);
+        }
+        Popup::ShowOnce(text) => {
+            // From the contact: no control characters reach the terminal.
+            let mut lines = plain(&zeroize::Zeroizing::new(engine::clean_text(text)));
+            lines.push(Line::from(""));
+            lines.push(Line::styled(
+                "It cannot be opened again.",
+                Style::new().fg(t.subtext0),
+            ));
+            let ok = [("↵ close", true, key(KeyCode::Enter))];
+            window(f, t, h, "secret", lines, &ok, 70, false);
         }
         Popup::Commands => {
             let ok = [("↵ ok", true, key(KeyCode::Enter))];

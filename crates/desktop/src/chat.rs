@@ -290,6 +290,8 @@ enum Act {
     AskPack(usize),
     /// Pick or unpick a message to delete on this device; starts picking.
     Pick(usize),
+    /// ADR-077: open their secret, once.
+    OpenOnce(usize),
 }
 
 impl Chat {
@@ -679,6 +681,10 @@ impl Chat {
     /// Draws the window. True: the user asked to lock.
     pub fn ui(&mut self, ui: &mut egui::Ui, p: &Pal, s: &mut Settings) -> bool {
         let mut lock = false;
+        // ADR-077: an opened secret goes when the window loses focus.
+        if matches!(self.dialog, Some(Dialog::ShowOnce(_))) && !ui.input(|i| i.focused) {
+            self.dialog = None;
+        }
         // A file dropped on the window: the send dialog, for a look first.
         let dropped = ui.input(|i| i.raw.dropped_files.first().map(|f| f.path().to_path_buf()));
         if let Some(path) = dropped
@@ -1606,6 +1612,13 @@ impl Chat {
                 }
             }
             Act::Copied(what) => self.status = what.into(),
+            Act::OpenOnce(n) => match at {
+                Open::Chat(i) => match self.engine.open_once(i, n) {
+                    Ok(text) => self.dialog = Some(Dialog::ShowOnce(text)),
+                    Err(e) => self.status = e,
+                },
+                Open::Group(_) => {}
+            },
             Act::AddPack(n) => {
                 let got = match at {
                     Open::Chat(i) => self.engine.file_bytes(i, n),
@@ -2487,6 +2500,15 @@ impl Chat {
         let field_height = rows + 2.0 * (f32::from(margin) + stroke_width);
         let mut send = false;
         let mut later = None;
+        let mut once = false;
+        let contact_chat = self.open_group().is_none()
+            && self
+                .open
+                .and_then(|k| self.engine.index(&k))
+                .is_some_and(|i| {
+                    let c = &self.engine.data.contacts[i];
+                    !c.notes && !c.ai && !c.own
+                });
         self.later_strip(ui, p, at);
         let banner = match self.compose {
             Compose::New => None,
@@ -2559,6 +2581,14 @@ impl Chat {
                             for s in LATER {
                                 if ui.button(format!("Send in {}", span(s))).clicked() {
                                     later = Some(now() + s);
+                                    ui.close();
+                                }
+                            }
+                            // ADR-077: a secret, to a contact only.
+                            if contact_chat {
+                                ui.separator();
+                                if ui.button("Send once").clicked() {
+                                    once = true;
                                     ui.close();
                                 }
                             }
@@ -2659,6 +2689,12 @@ impl Chat {
                     });
             });
         });
+        if once {
+            self.dialog = Some(Dialog::SendOnce {
+                text: Default::default(),
+                error: String::new(),
+            });
+        }
         if let Some(at_time) = later
             && !self.input.trim().is_empty()
         {
@@ -3239,6 +3275,21 @@ fn messages(ui: &mut egui::Ui, p: &Pal, v: View) -> Option<Act> {
                         });
                     }
                     match () {
+                        // ADR-077: a line, and for their unopened secret a Show button.
+                        _ if m.once.is_some() => {
+                            ui.horizontal(|ui| {
+                                ui.label(RichText::new(text).monospace().italics());
+                                let held =
+                                    matches!(m.once, Some(termchat_engine::data::Once::Held(_)));
+                                if !m.mine
+                                    && held
+                                    && v.picked.is_none()
+                                    && ui.button("Show").clicked()
+                                {
+                                    act = Some(Act::OpenOnce(n));
+                                }
+                            });
+                        }
                         _ if m.deleted => {
                             let removed = m.removed_by.map(|key| {
                                 let who = v
@@ -3310,7 +3361,7 @@ fn messages(ui: &mut egui::Ui, p: &Pal, v: View) -> Option<Act> {
                 bubble.scroll_to_me(Some(Align::Center));
             }
             ui.ctx().data_mut(|d| d.insert_temp(under_id, bubble.rect));
-            let pointable = v.rich && m.id.is_some() && !m.deleted;
+            let pointable = v.rich && m.id.is_some() && !m.deleted && m.once.is_none();
             // ADR-046: a note answers no one and takes no reactions.
             let note = v.filter.is_some();
             if v.picked.is_some() {
@@ -3352,7 +3403,7 @@ fn messages(ui: &mut egui::Ui, p: &Pal, v: View) -> Option<Act> {
                                 });
                         }
                     }
-                    if m.file.is_none() && ui.button("Copy text").clicked() {
+                    if m.file.is_none() && m.once.is_none() && ui.button("Copy text").clicked() {
                         ui.ctx().copy_text(clean_text(&m.text));
                         act = Some(Act::Copied("message copied"));
                         ui.close();

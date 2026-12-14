@@ -7,6 +7,7 @@ enum Action {
     File,
     Search,
     Mute,
+    Once,
     Help,
 }
 
@@ -30,6 +31,12 @@ const COMMANDS: &[(&str, &str, &str, Action)] = &[
         "off|1h|1d|always",
         "mute this chat, group or channel",
         Action::Mute,
+    ),
+    (
+        "/once",
+        "",
+        "send a secret they can open once",
+        Action::Once,
     ),
     ("/help", "", "this list", Action::Help),
 ];
@@ -127,6 +134,14 @@ impl Main {
             Action::Search => {
                 self.open_search(arg);
                 Ok("search".into())
+            }
+            // ADR-077: a contact's chat only; the engine says why not.
+            Action::Once if group.is_some() => {
+                Err("a secret goes to a contact, not a group".into())
+            }
+            Action::Once => {
+                self.popup = Some(Popup::SendOnce(Input::default()));
+                Ok("send once".into())
             }
             Action::File => match self.submit_send_file(arg)? {
                 Popup::Notice(note) => Ok(note),

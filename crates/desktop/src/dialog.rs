@@ -33,6 +33,13 @@ pub(crate) const LINK_CONFIRMED: &str = "confirmed: linking finishes when the ot
 
 pub enum Dialog {
     Notice(String),
+    /// ADR-077: a secret for the open contact to open once, typed masked.
+    SendOnce {
+        text: zeroize::Zeroizing<String>,
+        error: String,
+    },
+    /// ADR-077: their secret, opened; gone when this closes.
+    ShowOnce(zeroize::Zeroizing<String>),
     NewPoll {
         group: [u8; 16],
         question: String,
@@ -571,6 +578,44 @@ impl Chat {
             Dialog::Notice(text) => {
                 ui.label(text.as_str());
                 !actions(ui, |ui| ui.button("OK").clicked())
+            }
+            Dialog::SendOnce { text, error } => {
+                let Some(i) = open else {
+                    return false;
+                };
+                ui.heading("Send once");
+                ui.label("They can open it once. Up to 1024 bytes.");
+                let field = ui.add(
+                    egui::TextEdit::singleline(&mut **text)
+                        .password(true)
+                        .desired_width(f32::INFINITY),
+                );
+                if !field.has_focus() && text.is_empty() {
+                    field.request_focus();
+                }
+                ui.label(
+                    RichText::new("Your chat keeps only \"Secret sent\" once the relay has it.")
+                        .color(p.dim),
+                );
+                error_line(ui, p, error);
+                let (go, stay) = buttons(ui, p, "Send");
+                if go {
+                    match self.engine.send_once(i, text) {
+                        Ok(()) => return false,
+                        Err(e) => *error = e,
+                    }
+                }
+                stay
+            }
+            Dialog::ShowOnce(text) => {
+                ui.heading("Secret");
+                // From the contact: shown as plain text, selectable.
+                let shown = zeroize::Zeroizing::new(clean_text(text));
+                ui.add(
+                    egui::Label::new(RichText::new(shown.as_str()).monospace()).selectable(true),
+                );
+                ui.label(RichText::new("It cannot be opened again.").color(p.dim));
+                !actions(ui, |ui| ui.button("Close").clicked())
             }
             Dialog::Jump { query, focus } => {
                 ui.heading("Go to a chat");

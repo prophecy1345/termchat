@@ -711,6 +711,8 @@ pub struct MessageView {
     /// ADR-051: a question from `ask-secret` not answered yet: its code, for
     /// Send secret and a No that sends "no CODE". Empty otherwise.
     pub secret_code: String,
+    /// ADR-077: a secret from the contact that can be opened once now.
+    pub once: bool,
     pub poll: Option<PollView>,
     pub event: Option<EventView>,
     /// ADR-074: the group channel id as 32 lowercase hex characters; zero
@@ -1588,7 +1590,7 @@ fn msg_view(
         file_id: m.file.as_ref().map(|f| f.id),
         file_offered: !m.mine && m.file.as_ref().is_some_and(|f| f.offered()),
         file_picture: !m.mine && m.file.as_ref().is_some_and(|f| f.viewable()),
-        pointable: m.id.is_some() && !m.deleted && m.status != Status::System,
+        pointable: m.id.is_some() && !m.deleted && m.status != Status::System && m.once.is_none(),
         delivered: m.delivered,
         read: m.read,
         forwardable: m.forwardable().is_some(),
@@ -1623,6 +1625,7 @@ fn msg_view(
         },
         answers: Vec::new(),
         secret_code: String::new(),
+        once: !m.mine && matches!(m.once, Some(termchat_engine::data::Once::Held(_))),
         author_slot: match (group, m.author) {
             (Some(_), Some(k)) if !m.mine => Some(termchat_engine::themes::name_slot(&k) as u32),
             _ => None,
@@ -3242,6 +3245,20 @@ impl Account {
     pub fn send_secret(&self, index: u32, code: String, value: String) -> Result<()> {
         let value = Zeroizing::new(value);
         Ok(self.with(index, |e, i| e.send_secret(i, &code, &value))??)
+    }
+
+    /// ADR-077: `secret` for the contact in chat `index` to open once.
+    pub fn send_once(&self, index: u32, secret: String) -> Result<()> {
+        let secret = Zeroizing::new(secret);
+        Ok(self.with(index, |e, i| e.send_once(i, &secret))??)
+    }
+
+    /// ADR-077: opens the contact's secret `msg`, once.
+    pub fn open_once(&self, index: u32, msg: MessageKey) -> Result<String> {
+        Ok(self.with(index, |e, i| {
+            let m = row(&e.data.contacts[i].messages, msg)?;
+            e.open_once(i, m).map(|t| t.to_string())
+        })??)
     }
 
     /// `text` as an answer to message `msg` (ADR-025).
