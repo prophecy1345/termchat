@@ -1,0 +1,1 @@
+After you join a group with a code, your other linked devices get the group too, through the group's main admin and without a contact between you. A device you remove leaves the group when it next moves.
