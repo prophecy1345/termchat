@@ -170,6 +170,21 @@ that shows when someone was active, for as long as Prometheus keeps it.
   that every member got it. Answers, votes and event changes from two
   devices of one member with the same number keep one of the two: the
   other is lost without a word until the next change.
+- **Joining a group with a one-time code** (ADR-078). A stranger may not only
+  ask for a contact but request entry into a group. The relay sees queue
+  addresses, IPs without Tor, prekey requests, padded sizes, timing, the
+  answer queue, reader counts and the key-handout bursts; it can correlate
+  join events, delay, reorder, drop or replay traffic, but ordinarily sees
+  neither the code nor the group's name, roster or nickname. The relay, or
+  anyone else who intercepts the string outside the channel it was sent in,
+  can enter first under their own name but cannot impersonate the intended
+  joiner: hand the code over privately and compare fingerprints separately.
+  Replacing the whole string can lead to a different admin. A malicious
+  admin can add accomplices, sign key names wrongly, split or abandon the
+  group and disclose its content: the roster's signature is no substitute
+  for independent verification. Blocking a member and reporting one are
+  local to the device, as with contacts; the relay receives exactly the
+  written text, without names or history.
 - **Group events** (ADR-066). Titles, places, times, answers and the
   author's time changes are end-to-end encrypted group content, visible to
   every member and to anyone who later reads these devices. Only the author
