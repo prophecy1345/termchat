@@ -9,6 +9,30 @@ description: "The termchat.app terminal client: what is on the screen, what the 
 
 `termchat` runs in any terminal window. Use the keyboard or the mouse. **?** or **F1** lists the keys at any time; **Ctrl+P** opens the menu, which also holds a manual.
 
+## Screen readers
+
+Run `termchat --plain` in a terminal with an existing profile. For a new profile, run `termchat init --nickname alice` first, using your own nickname. Enter your password when asked. The flag applies to this session only. Running `termchat` opens the usual screen.
+
+The client announces the open chat, the date and up to ten recent messages. New events appear at the bottom. Each message starts with its number, sender and local time. For example, `Message 1 from alice at 09:01: Hi`. A date line marks a change of day. If local time is unavailable, the date line says so and times use UTC. “Accepted by relay” means the relay took the message. “Delivered” means the other device acknowledged it.
+
+Type a message and press **Enter**. If a message comes in while you type, continue from where you were. **Backspace** removes a character, **Ctrl+U** clears the line and **Esc** cancels. Use the numbers announced in this session for the commands below. They reset on lock.
+
+| Command | Action |
+|---|---|
+| `/help` | List commands. |
+| `/chats`, `/chat 2` | List chats, including Notes and groups, then open chat 2. |
+| `/channels`, `/channel 3` | List channels in the open group, then open channel 3. |
+| `/older`, `/latest` | Read the previous ten messages or return to the latest ten. |
+| `/reply 1 Hello`, `/thread 1` | Reply to message 1 or read its group thread. |
+| `/search text` | Search the current direct chat or Notes. In a group, search all chats. |
+| `/requests`, `/accept 4` | List contact requests or accept request 4. |
+| `/once`, `/open 5` | In a direct chat, enter a secret at the hidden prompt or open secret 5 once. |
+| `/lock`, `/quit` | Lock or exit. **Ctrl+C** also exits. |
+
+The message box commands below also work, including `/mute`, `/expire` and `/file`. Type `//help` to send the literal text `/help`. Files and offers are described in a line. Exit and run `termchat` to save them, vote or manage events.
+
+**Privacy.** Ordinary messages and input stay in terminal scrollback even after locking or expiry. Wait for the hidden prompt after `/once` before typing a secret. Only `/open` uses a temporary screen. **Enter** or **Esc** closes it. Locking or a focus loss reported by the terminal also closes it. Terminal software and screen readers may keep their own records.
+
 ## The screen
 
 ```

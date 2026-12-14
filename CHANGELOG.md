@@ -3,6 +3,12 @@
 Shown inside termchat.app: Ctrl+P, n in the terminal, Settings → What's new in
 the desktop app.
 
+## Unreleased
+
+- Terminal: run `termchat --plain` for screen readers. Each new message
+  appears on its own line. Use `/chats` to choose a chat and `/help` for
+  keyboard commands.
+
 ## 0.81.1
 
 - Desktop: a secret's line ("Secret sent", "Secret" with **Show**) showed
