@@ -78,3 +78,15 @@ About 300–500 lines changed, most of them removed: proto 80–120, engine send
 
 1. One frame per channel post now, with apps up to 0.73.0 seeing only `#general`?
 2. Remove the per-reader rate check from group fan-out only, keeping quotas and the group's own rate?
+
+## Amendment 1 (2026-12-14, proposed): a size cap on group writes
+
+Audit 2026-12-14, finding 5 ([report](../security/review-2026-12-14.md)). A group write is paced once, by the group: one token from `g.sends` (burst 30, then 1 per second), whatever its size. The relay then stores it once per reader, up to 32. The relay accepts any envelope up to `MAX_BODY_BYTES` (68 KiB), although no valid group write is that large. A member with a modified client, or anyone holding a group's `send_id`, can send a burst of 30 frames of 68 KiB: 2 MiB in, about 65 MiB written to SQLite. Each reader's quota (10 MiB) and the relay-wide limit still bound the disk, but the amplification costs I/O and pushes honest queues against the relay-wide limit sooner.
+
+**Decision.** `proto` gets `MAX_GROUP_BODY_BYTES = 20 * 1024`. A group write is a Megolm message of a `GroupInner` padded to at most 16 KiB (`SMALL_BUCKET`), plus the session id, the Megolm header, the MAC and the signature: about 16.5 KiB. The relay refuses a group-branch `Send` whose body is larger with `ErrorCode::TooLarge`, before taking a token or touching a reader. Direct writes to a queue keep `MAX_BODY_BYTES`. The cap applies to bytes, not to readers, so the group's rate stays as ADR-075 section 2 sets it.
+
+**Why it is safe.** No valid client sends a larger group write: `GroupInner::to_padded` and `from_padded` already refuse anything over 16 KiB. No format, key or dependency changes. A relay without the cap behaves as before.
+
+**Tests.** The largest valid group write (the biggest `GroupInner` padded to 16 KiB, encrypted and encoded) fits under the cap, so the constant cannot drift below the format. The relay refuses a group write of `MAX_GROUP_BODY_BYTES + 1` with `TooLarge`, stores nothing for any reader and takes no token. A direct write of the same size is still accepted.
+
+**Question for the owner.** Cap group writes at 20 KiB on the relay?
