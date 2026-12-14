@@ -3,6 +3,12 @@
 Shown inside termchat.app: Ctrl+P, n in the terminal, Settings → What's new in
 the desktop app.
 
+## 0.83.1
+
+- **Channels reach members after an update.** A channel created while a
+  member's app was too old to show it now reaches that member once the app
+  updates, without waiting for the next channel change.
+
 ## 0.83.0
 
 - **Android: app icon and panic wipe.** In **Settings → Security**, **App

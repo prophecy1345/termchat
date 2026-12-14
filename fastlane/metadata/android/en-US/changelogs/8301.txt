@@ -1,0 +1,1 @@
+A channel created while your app was too old to show it now arrives once the app updates, without waiting for the next channel change.
