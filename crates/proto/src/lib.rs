@@ -440,6 +440,63 @@ impl Invite {
     }
 }
 
+/// ADR-078: what a group's main admin hands out for one join into the group
+/// alone: `termchat-group:<base64url(postcard)>`. A prefix of its own, so it
+/// is never taken for a contact invite or a link code.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GroupCode {
+    pub version: u16,
+    pub relay_url: String,
+    pub onion_url: Option<String>,
+    pub identity: Identity,
+    /// `send_id` of the issuer's invite queue, where join requests go.
+    pub queue: QueueId,
+    /// Echoed in `GroupJoinRequest`, inside Olm; the relay never sees it.
+    pub code: InviteCode,
+}
+
+pub const GROUP_CODE_VERSION: u16 = 1;
+const GROUP_PREFIX: &str = "termchat-group:";
+
+impl GroupCode {
+    pub fn encode(&self) -> String {
+        format!(
+            "{GROUP_PREFIX}{}",
+            URL_SAFE_NO_PAD.encode(postcard::to_allocvec(self).unwrap_or_default())
+        )
+    }
+
+    /// Tolerates surrounding whitespace from copy-paste.
+    pub fn decode(s: &str) -> Result<Self, Error> {
+        let b64 = s
+            .trim()
+            .strip_prefix(GROUP_PREFIX)
+            .ok_or(Error::Malformed)?;
+        if b64.len() > 8 * MAX_RELAY_URL {
+            return Err(Error::TooLarge);
+        }
+        let bytes = URL_SAFE_NO_PAD.decode(b64).map_err(|_| Error::Malformed)?;
+        let (version, _): (u16, _) =
+            postcard::take_from_bytes(&bytes).map_err(|_| Error::Malformed)?;
+        if version != GROUP_CODE_VERSION {
+            return Err(Error::UnsupportedVersion);
+        }
+        let code: Self = decode_exact(&bytes)?;
+        code.check()?;
+        Ok(code)
+    }
+
+    pub fn check(&self) -> Result<(), Error> {
+        if self.version != GROUP_CODE_VERSION {
+            return Err(Error::UnsupportedVersion);
+        }
+        if self.queue == [0; 16] {
+            return Err(Error::Malformed);
+        }
+        check_urls(&self.relay_url, self.onion_url.as_deref())
+    }
+}
+
 /// One-time or fallback key, signed over `"termchat-otk-v1" || key`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SignedKey {
@@ -874,11 +931,45 @@ pub enum Body {
         expires_in: Option<u32>,
         text: String,
     },
+    /// ADR-078: a stranger asks to join one group with a one-time code, as a
+    /// pre-key message on the issuer's invite queue only. `reply_send_id` is
+    /// a fresh queue of theirs on the same relay, for the answer. Never in a
+    /// group message, a copy or a note.
+    GroupJoinRequest {
+        identity: Identity,
+        code: InviteCode,
+        nickname: String,
+        level: u16,
+        reply_send_id: QueueId,
+    },
+    /// ADR-078: the issuer's answer on the reply queue, over the session the
+    /// request opened. `full` spends the code without a roster; otherwise the
+    /// roster already names the applicant. Boxed: a roster is large.
+    GroupJoinResult {
+        full: bool,
+        invite: Option<Box<GroupJoinInvite>>,
+    },
     /// A kind this version does not know, from a newer client (ADR-025): its
     /// `seq` counts, nothing is shown. Never on the wire; keep it last, and
     /// put new kinds above it.
     #[serde(skip)]
     Unknown,
+}
+
+/// ADR-078: what a successful `GroupJoinResult` carries: the same as a
+/// `GroupInvite`, plus the admin chain and the moderator list that travel
+/// with an invite (ADR-042, amendment 5). The roster already names the
+/// applicant.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GroupJoinInvite {
+    #[serde(deserialize_with = "admin_chain_bounded")]
+    pub admins: Vec<AdminList>,
+    pub moderators: Option<ModeratorList>,
+    pub roster: Roster,
+    pub relay_url: String,
+    pub onion_url: Option<String>,
+    pub send_id: QueueId,
+    pub reader: ReaderGrant,
 }
 
 /// Readers of a group queue, the admin included (ADR-027).
@@ -890,7 +981,7 @@ pub const MAX_GROUP_MEMBERS: usize = 32;
 pub const GROUP_ICON_COUNT: u8 = 15;
 
 /// Kinds of `Body` on the wire: every variant but `Unknown`.
-const KNOWN_KINDS: u32 = 62;
+const KNOWN_KINDS: u32 = 64;
 
 pub const GROUP_LABELS_LEVEL: u16 = 17;
 pub const MAX_GROUP_LABELS: usize = 16;
@@ -907,6 +998,8 @@ pub const CHANNEL_RULES_LEVEL: u16 = 20;
 pub const SLOW_MODE_SECS: [u16; 7] = [0, 10, 30, 60, 300, 900, 3600];
 /// ADR-077: the level from which a contact takes a secret shown once.
 pub const ONCE_LEVEL: u16 = 21;
+/// ADR-078: the level from which group join codes are issued and taken.
+pub const GROUP_JOIN_LEVEL: u16 = 22;
 /// ADR-077: the longest secret shown once, in bytes.
 pub const MAX_ONCE_BYTES: usize = 1024;
 /// The implicit `#general` channel's reserved id.
@@ -1063,8 +1156,9 @@ pub fn check_group_labels(seq: u64, labels: &[GroupLabel]) -> Result<(), Error> 
 /// 15 = own status (ADR-068), 16 = a group's emoji pack (ADR-069),
 /// 17 = group mention labels (ADR-072), 18 = group channels,
 /// 19 = announcement channels (ADR-074 I17), 20 = slow mode and stage
-/// speakers (ADR-074 I16), 21 = secrets shown once (ADR-077).
-pub const UNDERSTANDS: u16 = ONCE_LEVEL;
+/// speakers (ADR-074 I16), 21 = secrets shown once (ADR-077),
+/// 22 = joining a group with a one-time code (ADR-078).
+pub const UNDERSTANDS: u16 = GROUP_JOIN_LEVEL;
 
 /// The level from which a contact and our own devices take a status (ADR-068).
 pub const STATUS_LEVEL: u16 = 15;
@@ -1716,6 +1810,9 @@ fn direct_only(body: &Body) -> bool {
             | Body::Status { .. }
             // ADR-077: a secret goes to the contact alone.
             | Body::Once { .. }
+            // ADR-078: join traffic is one to one over Olm alone.
+            | Body::GroupJoinRequest { .. }
+            | Body::GroupJoinResult { .. }
     )
 }
 
@@ -1752,6 +1849,11 @@ fn channels_bounded<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(
 /// ADR-074 I16: as `channels_bounded`, for a channel's speakers.
 fn speakers_bounded<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<Ed25519Key>, D::Error> {
     bounded::<D, Ed25519Key, MAX_GROUP_MEMBERS>(d)
+}
+
+/// ADR-078: as `channels_bounded`, for the admin chain in a join result.
+fn admin_chain_bounded<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<AdminList>, D::Error> {
+    bounded::<D, AdminList, MAX_ADMIN_CHAIN>(d)
 }
 
 fn bounded<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>, const MAX: usize>(
@@ -2071,6 +2173,37 @@ fn check_body(body: &Body) -> Result<(), Error> {
             author: Some(_),
             ..
         } => Err(Error::Malformed),
+        Body::GroupJoinRequest {
+            nickname,
+            reply_send_id,
+            ..
+        } => {
+            check_nickname(nickname)?;
+            if *reply_send_id == [0; 16] {
+                return Err(Error::Malformed);
+            }
+            Ok(())
+        }
+        Body::GroupJoinResult { full, invite } => match (full, invite) {
+            (true, None) => Ok(()),
+            (false, Some(invite)) => {
+                if invite.send_id == [0; 16] {
+                    return Err(Error::Malformed);
+                }
+                invite.roster.check()?;
+                // Empty like an invite's: a single-admin group has no lists yet.
+                if !invite.admins.is_empty() {
+                    check_admin_chain(&invite.roster.group, &invite.admins)?;
+                }
+                match &invite.moderators {
+                    Some(list) if list.group == invite.roster.group => list.check(),
+                    Some(_) => Err(Error::Malformed),
+                    None => Ok(()),
+                }?;
+                check_urls(&invite.relay_url, invite.onion_url.as_deref())
+            }
+            _ => Err(Error::Malformed),
+        },
         _ => Ok(()),
     }
 }
@@ -2386,6 +2519,10 @@ mod tests {
         assert_eq!(raw[head.len()], 60);
         let raw = postcard::to_allocvec(&with(once("x"))).unwrap();
         assert_eq!(raw[head.len()], 61);
+        let raw = postcard::to_allocvec(&with(join_request())).unwrap();
+        assert_eq!(raw[head.len()], 62);
+        let raw = postcard::to_allocvec(&with(join_result(false))).unwrap();
+        assert_eq!(raw[head.len()], 63);
         assert_eq!(u32::from(raw[head.len()]), KNOWN_KINDS - 1);
     }
 
@@ -3066,6 +3203,255 @@ mod tests {
         ] {
             assert!(with(wrapped).to_padded().is_err());
         }
+    }
+
+    fn join_request() -> Body {
+        Body::GroupJoinRequest {
+            identity: Identity {
+                ed25519: [5; 32],
+                curve25519: [6; 32],
+                signature: [7; 64],
+            },
+            code: [8; 16],
+            nickname: "anna".into(),
+            level: GROUP_JOIN_LEVEL,
+            reply_send_id: [9; 16],
+        }
+    }
+
+    fn join_roster() -> Roster {
+        Roster {
+            group: [7; 16],
+            no: 2,
+            admin: [1; 32],
+            name: "g".into(),
+            members: vec![
+                RosterMember {
+                    ed25519: [1; 32],
+                    curve25519: [1; 32],
+                    nickname: "a".into(),
+                    reader: [1; 16],
+                },
+                RosterMember {
+                    ed25519: [5; 32],
+                    curve25519: [6; 32],
+                    nickname: "anna".into(),
+                    reader: [2; 16],
+                },
+            ],
+            expires_in: None,
+            signature: [0; 64],
+        }
+    }
+
+    fn join_result(full: bool) -> Body {
+        Body::GroupJoinResult {
+            full,
+            invite: (!full).then(|| {
+                Box::new(GroupJoinInvite {
+                    admins: vec![admin_list(1, &[1])],
+                    moderators: None,
+                    roster: join_roster(),
+                    relay_url: "wss://r/".into(),
+                    onion_url: None,
+                    send_id: [3; 16],
+                    reader: ReaderGrant {
+                        recv_id: [4; 16],
+                        send_id: [2; 16],
+                        token: [5; 32],
+                    },
+                })
+            }),
+        }
+    }
+
+    /// ADR-078: join traffic is one to one, exact and bounded; a result is
+    /// either the bare `full` word or a complete invite, never anything in
+    /// between.
+    #[test]
+    fn group_join_bodies_roundtrip_and_validate() {
+        for body in [join_request(), join_result(false), join_result(true)] {
+            let inner = with(body);
+            assert_eq!(Inner::from_padded(&inner.to_padded().unwrap()), Ok(inner));
+        }
+        // Never in a group, a copy or a note.
+        assert!(group_with(join_request()).to_padded().is_err());
+        assert!(group_with(join_result(false)).to_padded().is_err());
+        for body in [join_request(), join_result(false)] {
+            for wrapped in [
+                Body::Copy {
+                    contact: [4; 32],
+                    body: Box::new(body.clone()),
+                },
+                Body::Note {
+                    body: Box::new(body.clone()),
+                },
+            ] {
+                assert!(with(wrapped).to_padded().is_err());
+            }
+        }
+        // A request needs a nickname within the limits and a reply queue.
+        let fields = || match join_request() {
+            Body::GroupJoinRequest {
+                identity,
+                code,
+                level,
+                ..
+            } => (identity, code, level),
+            _ => unreachable!(),
+        };
+        let (identity, code, level) = fields();
+        let zero_reply = Body::GroupJoinRequest {
+            identity: identity.clone(),
+            code,
+            nickname: "anna".into(),
+            level,
+            reply_send_id: [0; 16],
+        };
+        assert!(with(zero_reply).to_padded().is_err());
+        let long_nick = Body::GroupJoinRequest {
+            identity,
+            code,
+            nickname: "x".repeat(MAX_NICKNAME_BYTES + 1),
+            level,
+            reply_send_id: [9; 16],
+        };
+        assert!(with(long_nick).to_padded().is_err());
+    }
+
+    /// ADR-078: halves of a result are refused, and so is junk in the rest.
+    #[test]
+    fn group_join_result_negative_tests() {
+        let some_invite = || match join_result(false) {
+            Body::GroupJoinResult { invite, .. } => invite.unwrap(),
+            _ => unreachable!(),
+        };
+        // `full` carries no invite; success carries one.
+        assert!(with(join_result(true)).to_padded().is_ok());
+        let full_with_invite = Body::GroupJoinResult {
+            full: true,
+            invite: Some(some_invite()),
+        };
+        assert!(with(full_with_invite).to_padded().is_err());
+        let success_without = Body::GroupJoinResult {
+            full: false,
+            invite: None,
+        };
+        assert!(with(success_without).to_padded().is_err());
+        // The invite needs a queue, moderators of its group and its own chain.
+        for (send_id, moderators, admins, ok) in [
+            ([0; 16], None, vec![admin_list(1, &[1])], false),
+            (
+                [3; 16],
+                Some(ModeratorList {
+                    group: [9; 16],
+                    ..moderator_list(vec![])
+                }),
+                vec![admin_list(1, &[1])],
+                false,
+            ),
+            (
+                [3; 16],
+                Some(moderator_list(vec![])),
+                vec![admin_list(1, &[1])],
+                true,
+            ),
+            (
+                [3; 16],
+                None,
+                vec![AdminList {
+                    group: [9; 16],
+                    ..admin_list(1, &[1])
+                }],
+                false,
+            ),
+            // An empty chain is fine: a single-admin group has no lists yet.
+            ([3; 16], None, Vec::new(), true),
+        ] {
+            let invite = Box::new(GroupJoinInvite {
+                admins,
+                moderators,
+                send_id,
+                ..*some_invite()
+            });
+            let result = Body::GroupJoinResult {
+                full: false,
+                invite: Some(invite),
+            };
+            assert_eq!(with(result).to_padded().is_ok(), ok, "send_id {send_id:?}");
+        }
+    }
+
+    /// ADR-078: a group code is exact about its prefix, version and tail,
+    /// and never mixes with a contact invite or a link code.
+    #[test]
+    fn group_code_roundtrip_and_prefixes_never_mix() {
+        let code = GroupCode {
+            version: GROUP_CODE_VERSION,
+            relay_url: "wss://relay.example.org/".into(),
+            onion_url: Some(
+                "ws://abcdefghijklmnopqrstuvwxyz234567abcdefghijklmnopqrstuv.onion/".into(),
+            ),
+            identity: Identity {
+                ed25519: [1; 32],
+                curve25519: [2; 32],
+                signature: [3; 64],
+            },
+            queue: [4; 16],
+            code: [9; 16],
+        };
+        let s = code.encode();
+        assert!(s.starts_with("termchat-group:") && s.len() < 420, "{s}");
+        assert_eq!(GroupCode::decode(&format!("  {s}\n")).unwrap(), code);
+        assert_eq!(
+            GroupCode::decode("termchat-group:!!!"),
+            Err(Error::Malformed)
+        );
+        assert_eq!(GroupCode::decode(&s[1..]), Err(Error::Malformed));
+
+        // No prefix takes another's payload.
+        let invite = Invite {
+            version: INVITE_VERSION,
+            relay_url: code.relay_url.clone(),
+            onion_url: code.onion_url.clone(),
+            identity: code.identity.clone(),
+            queue: code.queue,
+            code: code.code,
+        };
+        assert_eq!(GroupCode::decode(&invite.encode()), Err(Error::Malformed));
+        assert_eq!(
+            GroupCode::decode(&invite.encode_link()),
+            Err(Error::Malformed)
+        );
+        assert_eq!(Invite::decode(&s), Err(Error::Malformed));
+        assert_eq!(Invite::decode_link(&s), Err(Error::Malformed));
+
+        let raw = URL_SAFE_NO_PAD
+            .decode(&s["termchat-group:".len()..])
+            .unwrap();
+        let with_prefix = |b: &[u8]| format!("termchat-group:{}", URL_SAFE_NO_PAD.encode(b));
+        let mut old = raw.clone();
+        old[0] = 0;
+        assert_eq!(
+            GroupCode::decode(&with_prefix(&old)),
+            Err(Error::UnsupportedVersion)
+        );
+        let mut trailing = raw.clone();
+        trailing.push(0);
+        assert_eq!(
+            GroupCode::decode(&with_prefix(&trailing)),
+            Err(Error::Malformed)
+        );
+        let long = GroupCode {
+            relay_url: "x".repeat(MAX_RELAY_URL + 1),
+            ..code.clone()
+        };
+        assert_eq!(GroupCode::decode(&long.encode()), Err(Error::TooLarge));
+        let zero = GroupCode {
+            queue: [0; 16],
+            ..code
+        };
+        assert_eq!(GroupCode::decode(&zero.encode()), Err(Error::Malformed));
     }
 
     fn rules(slow: u16, speakers: Vec<Ed25519Key>) -> Body {

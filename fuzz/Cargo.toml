@@ -42,6 +42,10 @@ name = "invite"
 path = "fuzz_targets/invite.rs"
 
 [[bin]]
+name = "group_code"
+path = "fuzz_targets/group_code.rs"
+
+[[bin]]
 name = "group"
 path = "fuzz_targets/group.rs"
 

@@ -3250,6 +3250,11 @@ impl Engine {
             Body::ModDelete { .. } | Body::ModMute { .. } => return self.persist(),
             // ADR-075: a channel post is group traffic only.
             Body::InChannel { .. } => return self.persist(),
+            // ADR-078: join traffic has meaning only in the join flow, which
+            // the engine does not have yet; anywhere it lands, drop it.
+            Body::GroupJoinRequest { .. } | Body::GroupJoinResult { .. } => {
+                return self.persist();
+            }
             Body::Status {
                 seq,
                 device,
