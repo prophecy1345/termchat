@@ -60,4 +60,4 @@ Messages arrive while the app is open. For new messages while it is closed, pick
 
 ## Updates
 
-The chat list shows a note when a newer version is out. Install the new APK over the old one; your data stays.
+When a newer version is out, **What's new** in the menu gets a dot and its window has a button to where you installed the app from: **Open Google Play**, **Open F-Droid** or **Open releases page** (GitHub). The button opens that store or page outside termchat.app; nothing is downloaded by the app itself. If you installed from Google Play, the chat list shows no note: Play updates the app by itself, sometimes hours after the release. Otherwise the chat list shows a note too. An APK installs over the old one; your data stays.
