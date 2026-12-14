@@ -408,11 +408,8 @@ async fn call(home: &Path, request: &Value) -> Option<Result<Value, Fail>> {
     let stream = UnixStream::connect(home.join(super::daemon::SOCKET))
         .await
         .ok()?;
-    if !stream
-        .peer_cred()
-        .is_ok_and(|cred| cred.uid() == rustix::process::geteuid().as_raw())
-    {
-        return Some(fail(1, "the daemon socket belongs to another user"));
+    if !super::daemon::mine(&stream) {
+        return Some(fail(1, super::daemon::NOT_MINE));
     }
     let (read, mut write) = stream.into_split();
     if write

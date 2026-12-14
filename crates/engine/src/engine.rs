@@ -1598,10 +1598,7 @@ impl Engine {
     /// An empty `nickname` picks two random words. It comes as
     /// `Happened::Invite` once the identity has its invite queue (ADR-023).
     pub fn incognito_invite(&mut self, nickname: &str) -> Result<(), String> {
-        let waiting = self.waiting();
-        if waiting.len() >= MAX_WAITING_PROFILES {
-            self.retire(&waiting[0]);
-        }
+        self.room_for_waiting();
         self.new_profile(nickname, Some(new_code()))?;
         self.persist();
         Ok(())

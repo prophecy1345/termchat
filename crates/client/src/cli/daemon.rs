@@ -65,6 +65,13 @@ struct Reader {
     backlog: Arc<AtomicUsize>,
 }
 
+/// An answer's `ok` key: the last answer to a request has one. Other
+/// fields are skipped, not copied.
+#[derive(serde::Deserialize)]
+struct Last {
+    ok: Option<serde::de::IgnoredAny>,
+}
+
 fn ok(more: Value) -> String {
     let mut v = json!({ "ok": true });
     if let (Some(v), Some(more)) = (v.as_object_mut(), more.as_object()) {
@@ -246,9 +253,13 @@ async fn connection(stream: UnixStream, jobs: mpsc::Sender<Job>) {
             tokio::select! {
                 answer = answers.recv() => {
                     let Some(answer) = answer else { return };
-                    let last = serde_json::from_str::<Value>(&answer)
-                        .is_ok_and(|v| v.get("ok").is_some());
-                    if write.write_all(format!("{answer}\n").as_bytes()).await.is_err() {
+                    // Audit 2026-12-14 #8: an ask-secret answer holds the
+                    // secret; wiped once sent, and never copied on the way.
+                    let answer = Zeroizing::new(answer);
+                    let last = serde_json::from_str::<Last>(&answer).is_ok_and(|l| l.ok.is_some());
+                    if write.write_all(answer.as_bytes()).await.is_err()
+                        || write.write_all(b"\n").await.is_err()
+                    {
                         return;
                     }
                     let _ = backlog.try_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_sub(1));
@@ -276,7 +287,15 @@ fn handle(
     readers: &mut Vec<Reader>,
 ) {
     let s = |k: &str| request[k].as_str().map(str::to_string);
-    let timeout = Duration::from_secs(request["timeout"].as_u64().unwrap_or(60));
+    // Audit 2026-12-14 #2: a deadline past the clock's range is refused,
+    // not added into a panic.
+    let until = match super::group::deadline(request["timeout"].as_u64().unwrap_or(60)) {
+        Ok(until) => until,
+        Err(f) => {
+            let _ = reply.send(err(f));
+            return;
+        }
+    };
     // ADR-049: Notes instead of a contact, for `send`.
     let notes = request["notes"] == true;
     let find = |e: &Engine, q: Option<String>| -> Result<usize, Fail> {
@@ -323,7 +342,6 @@ fn handle(
         },
         "add" => match e.add(&s("invite").unwrap_or_default(), false) {
             Ok(i) => {
-                let until = Instant::now() + timeout;
                 pending.push(Pending {
                     what: Waiting::Added { i },
                     until,
@@ -364,7 +382,6 @@ fn handle(
             match started {
                 Ok(i) => {
                     let m = last_mark(e, i);
-                    let until = Instant::now() + timeout;
                     pending.push(Pending {
                         what: Waiting::Sent { i, m },
                         until,
@@ -386,9 +403,10 @@ fn handle(
                 },
                 None => None,
             };
+            // Past the clock's range: no end, as without --wait.
             let until = request["wait"]
                 .as_u64()
-                .map(|w| Instant::now() + Duration::from_secs(w));
+                .and_then(|w| Instant::now().checked_add(Duration::from_secs(w)));
             readers.push(Reader {
                 from,
                 files: request["files"].as_bool().unwrap_or(false),
@@ -534,13 +552,19 @@ pub(super) async fn call(home: &Path, request: &Value) -> Result<String, String>
     exchange(stream, request).await
 }
 
-pub(super) async fn exchange(stream: UnixStream, request: &Value) -> Result<String, String> {
-    // As for `ask`: a socket of another user never gets the question.
-    let mine = stream
+/// The socket's daemon runs as our user. A socket of another user never
+/// gets a request: it could read our text or answer with forged rows.
+pub(super) fn mine(stream: &UnixStream) -> bool {
+    stream
         .peer_cred()
-        .is_ok_and(|cred| cred.uid() == rustix::process::geteuid().as_raw());
-    if !mine {
-        return Err("the daemon socket belongs to another user".into());
+        .is_ok_and(|cred| cred.uid() == rustix::process::geteuid().as_raw())
+}
+
+pub(super) const NOT_MINE: &str = "the daemon socket belongs to another user";
+
+pub(super) async fn exchange(stream: UnixStream, request: &Value) -> Result<String, String> {
+    if !mine(&stream) {
+        return Err(NOT_MINE.into());
     }
     let (read, mut write) = stream.into_split();
     let gone = |_| "the termchat daemon closed the connection".to_string();
@@ -564,6 +588,11 @@ pub(super) async fn exchange(stream: UnixStream, request: &Value) -> Result<Stri
 /// state folder. `None`: there is none, so the command runs by itself.
 pub(super) async fn ask(a: &Args, home: &Path) -> Option<Result<(), Fail>> {
     let stream = UnixStream::connect(home.join(SOCKET)).await.ok()?;
+    // Audit 2026-12-14 #1: checked before the request is read or sent.
+    if !mine(&stream) {
+        let approval = a.asks() || a.command == "page";
+        return Some(fail(if approval { 6 } else { 1 }, NOT_MINE));
+    }
     Some(talk(a, stream, home).await)
 }
 
@@ -572,6 +601,9 @@ pub(super) async fn ask(a: &Args, home: &Path) -> Option<Result<(), Fail>> {
 async fn forget(home: &Path, cmd: &str, from: &str, id: u32) -> Result<(), Fail> {
     let gone = |why: std::io::Error| Fail(1, format!("daemon: {why}"));
     let stream = UnixStream::connect(home.join(SOCKET)).await.map_err(gone)?;
+    if !mine(&stream) {
+        return fail(1, NOT_MINE);
+    }
     let (read, mut write) = stream.into_split();
     let request = json!({ "cmd": cmd, "from": from, "id": id });
     write
@@ -590,16 +622,6 @@ async fn forget(home: &Path, cmd: &str, from: &str, id: u32) -> Result<(), Fail>
 async fn talk(a: &Args, stream: UnixStream, home: &Path) -> Result<(), Fail> {
     let request = request(a)?;
     let approval = a.asks() || a.command == "page";
-    if (approval || a.group.is_some() || a.command == "groups")
-        && !stream
-            .peer_cred()
-            .is_ok_and(|cred| cred.uid() == rustix::process::geteuid().as_raw())
-    {
-        return fail(
-            if approval { 6 } else { 1 },
-            "the daemon socket belongs to another user",
-        );
-    }
     let (read, mut write) = stream.into_split();
     // Closed before any answer: the daemon turned us away (ADR-029).
     const REFUSED: &str = "the daemon for this identity closed the connection before \

@@ -315,7 +315,16 @@ pub(super) fn progress(
                 let Some(Answer::Secret(value)) = mine else {
                     return true;
                 };
-                let line = ok(json!({ "approval": Outcome::Approved, "secret": value.as_str() }));
+                // Audit 2026-12-14 #8: no `Value` copy of the secret; the
+                // socket writer wipes the line it sent.
+                // Never fails for a `&str`; empty, the client reads "unavailable".
+                let quoted =
+                    Zeroizing::new(serde_json::to_string(value.as_str()).unwrap_or_default());
+                let approved = json!(Outcome::Approved);
+                let line = format!(
+                    r#"{{"approval":{approved},"ok":true,"secret":{}}}"#,
+                    *quoted
+                );
                 let _ = p.reply.send(line);
             }
             Some(outcome) => outcome.send(&p.reply),

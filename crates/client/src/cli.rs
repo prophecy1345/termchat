@@ -155,9 +155,12 @@ fn parse(args: &[String]) -> Result<Args, Fail> {
             .cloned()
             .ok_or_else(|| Fail(2, format!("{flag} needs a value\n{hint}")))
     };
+    // Audit 2026-12-14 #2: a count past the clock's range would panic as a deadline.
     let secs = |s: String, flag: &str| {
         s.parse::<u64>()
-            .map_err(|_| Fail(2, format!("{flag} takes whole seconds")))
+            .ok()
+            .filter(|&n| Instant::now().checked_add(Duration::from_secs(n)).is_some())
+            .ok_or_else(|| Fail(2, format!("{flag} takes whole seconds")))
     };
     while let Some(arg) = it.next() {
         match arg.as_str() {
@@ -1220,6 +1223,20 @@ mod tests {
             "99999999999999999999d",
         ] {
             assert!(parse_expires(bad).is_err(), "{bad}");
+        }
+    }
+
+    /// Audit 2026-12-14 #2: a deadline past the clock's range is refused.
+    #[test]
+    fn huge_waits_are_refused_not_panicked() {
+        let args = |flag: &str, n: &str| ["recv", flag, n].map(String::from).to_vec();
+        let max = u64::MAX.to_string();
+        for flag in ["--timeout", "--wait"] {
+            assert!(
+                matches!(parse(&args(flag, &max)), Err(Fail(2, _))),
+                "{flag}"
+            );
+            assert!(parse(&args(flag, "60")).is_ok(), "{flag}");
         }
     }
 }

@@ -11,7 +11,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        target: [envelope, inner, client_frame, server_frame, invite, group, picture, alert, markdown, emoji_pack, signature]
+        target: [envelope, inner, client_frame, server_frame, invite, group, picture, alert, markdown, emoji_pack, signature, device_state]
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
       - run: rustup toolchain install nightly --profile minimal
@@ -26,7 +26,16 @@ jobs:
           mkdir -p "fuzz/corpus/$TARGET"
           set -- "fuzz/corpus/$TARGET"
           [ -d "fuzz/seeds/$TARGET" ] && set -- "$@" "fuzz/seeds/$TARGET"
-          case "$TARGET" in inner|group) max=-max_len=65536 ;; *) max= ;; esac
+          # Audit 2026-12-14 #7: each parser up to its own limit, not libFuzzer's 4096.
+          # shortcut: picture stops at 1 MiB of its 25 MiB, for speed; raise it if decoders change.
+          case "$TARGET" in
+            inner|group) max=-max_len=65536 ;;
+            envelope|client_frame|server_frame|emoji_pack) max=-max_len=73728 ;;
+            markdown) max=-max_len=16384 ;;
+            signature) max=-max_len=1100000 ;;
+            picture) max=-max_len=1048576 ;;
+            *) max= ;;
+          esac
           cargo +nightly fuzz run "$TARGET" --fuzz-dir fuzz "$@" -- -max_total_time=600 $max
       - if: failure()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2

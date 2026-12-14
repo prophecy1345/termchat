@@ -157,7 +157,7 @@ impl Engine {
     /// ADR-045: our answer to contact `i`'s introduction `id`.
     pub fn answer_intro(&mut self, i: usize, id: u64, answer: IntroAnswer) -> Result<(), String> {
         let alice = self.writable(i)?.key;
-        let at = self.intro_at(id, &alice).ok_or("no such introduction")?;
+        let mut at = self.intro_at(id, &alice).ok_or("no such introduction")?;
         let IntroPart::Asked { nickname, bob, .. } = self.data.intros[at].part.clone() else {
             return Err("no such introduction".into());
         };
@@ -172,6 +172,11 @@ impl Engine {
         let code = new_code();
         let profile = match answer {
             IntroAnswer::AllowIncognito => {
+                // shortcut: room is made before `new_profile`, so its rare failure
+                // still costs the oldest waiting identity; as `incognito_invite`.
+                self.room_for_waiting();
+                // Making room can drop an earlier introduction before this one.
+                at = self.intro_at(id, &alice).ok_or("no such introduction")?;
                 let slot = self.new_profile("", Some(code))?;
                 Some(self.data.profiles[slot - 1].key)
             }
@@ -401,10 +406,39 @@ impl Engine {
         true
     }
 
-    /// Introductions older than `INTRO_TTL` go. `true` if any did.
+    /// Room for one more waiting incognito identity: past `MAX_WAITING_PROFILES`
+    /// the oldest goes, with any introduction granted through it.
+    pub(super) fn room_for_waiting(&mut self) {
+        let waiting = self.waiting();
+        if waiting.len() < MAX_WAITING_PROFILES {
+            return;
+        }
+        let key = waiting[0];
+        self.data
+            .intros
+            .retain(|x| !matches!(x.part, IntroPart::Granted { profile: Some(p), .. } if p == key));
+        self.retire(&key);
+    }
+
+    /// Introductions older than `INTRO_TTL` go, with an incognito identity
+    /// made for one and still unused (audit 2026-12-14 #4). `true` if any did.
     pub(super) fn expire_intros(&mut self) -> bool {
         let t = now();
         let before = self.data.intros.len();
+        let unused: Vec<Ed25519Key> = self
+            .data
+            .intros
+            .iter()
+            .filter(|x| t >= x.at + INTRO_TTL)
+            .filter_map(|x| match x.part {
+                IntroPart::Granted { profile, .. } => profile,
+                _ => None,
+            })
+            .filter(|p| self.waiting().contains(p))
+            .collect();
+        for p in &unused {
+            self.retire(p);
+        }
         let old: Vec<InviteCode> = self
             .data
             .intros
@@ -418,5 +452,61 @@ impl Engine {
         self.data.invites.once.retain(|c| !old.contains(c));
         self.data.intros.retain(|x| t < x.at + INTRO_TTL);
         self.data.intros.len() != before
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn offline(name: &str) -> (Box<Engine>, std::path::PathBuf) {
+        let dir =
+            std::env::temp_dir().join(format!("termchat-intro-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let setup = Setup {
+            relay_url: "ws://127.0.0.1:9/",
+            onion_url: None,
+            tor: false,
+            nickname: "me",
+            password: "correct horse battery staple violin",
+        };
+        (Engine::setup(&dir.join("state"), &setup).unwrap(), dir)
+    }
+
+    fn granted(e: &mut Engine, at: u64) -> Ed25519Key {
+        let code = new_code();
+        let slot = e.new_profile("", Some(code)).unwrap();
+        let profile = e.data.profiles[slot - 1].key;
+        e.data.intros.push(Intro {
+            id: at,
+            at,
+            part: IntroPart::Granted {
+                alice: [1; 32],
+                bob: [2; 32],
+                code,
+                profile: Some(profile),
+                sent: false,
+            },
+        });
+        profile
+    }
+
+    /// Audit 2026-12-14 #4: an unused incognito identity made for an
+    /// introduction goes with it, and the waiting ones stay capped.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn expired_and_surplus_incognito_intros_retire_their_identity() {
+        let (mut e, dir) = offline("expire");
+        let old = granted(&mut e, 0);
+        let fresh = granted(&mut e, now());
+        assert!(e.expire_intros());
+        assert!(!e.waiting().contains(&old) && e.waiting().contains(&fresh));
+        for _ in 0..MAX_WAITING_PROFILES {
+            e.room_for_waiting();
+            granted(&mut e, now());
+        }
+        assert_eq!(e.waiting().len(), MAX_WAITING_PROFILES);
+        assert!(!e.waiting().contains(&fresh));
+        assert_eq!(e.data.intros.len(), MAX_WAITING_PROFILES);
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

@@ -10,9 +10,11 @@ use termchat_core::proto::{Ed25519Key, Invite};
 use termchat_engine::ai::Preset as EngineAiPreset;
 use termchat_engine::data::{Contact, Forward, Group, Msg, MsgKey, Status};
 use termchat_engine::engine::{self, Setup};
+// Audit 2026-12-14 #8: passwords and secrets from the app are wiped here once used.
 use termchat_engine::{Engine, Happened, Unlocked};
 use tokio::runtime::Runtime;
 use tokio::task::JoinHandle;
+use zeroize::Zeroizing;
 
 mod markdown;
 pub use markdown::{
@@ -1117,6 +1119,7 @@ pub fn restore(
     listener: Arc<dyn Listener>,
     wrapper: Arc<dyn StateWrapper>,
 ) -> Result<Option<Arc<Account>>> {
+    let password = Zeroizing::new(password);
     let _rt = runtime().enter();
     match engine::restore_with_device(
         &state(&dir),
@@ -1197,6 +1200,7 @@ pub fn unlock(
     listener: Arc<dyn Listener>,
     wrapper: Arc<dyn StateWrapper>,
 ) -> Result<Option<Arc<Account>>> {
+    let password = Zeroizing::new(password);
     let _rt = runtime().enter();
     match Engine::unlock_with_device(
         &state(&dir),
@@ -1248,6 +1252,7 @@ pub fn setup(
     listener: Arc<dyn Listener>,
     wrapper: Arc<dyn StateWrapper>,
 ) -> Result<Arc<Account>> {
+    let password = Zeroizing::new(password);
     let _rt = runtime().enter();
     let onion = onion_url
         .as_deref()
@@ -1258,7 +1263,7 @@ pub fn setup(
         onion_url: onion,
         tor,
         nickname: nickname.trim(),
-        password: &password,
+        password: password.as_str(),
     };
     Ok(Account::start(
         Engine::setup_with_device(&state(&dir), &setup, Some(device_wrapper(wrapper)))?,
@@ -3235,6 +3240,7 @@ impl Account {
 
     /// ADR-051: `value` for the secret question with `code` in chat `index`.
     pub fn send_secret(&self, index: u32, code: String, value: String) -> Result<()> {
+        let value = Zeroizing::new(value);
         Ok(self.with(index, |e, i| e.send_secret(i, &code, &value))??)
     }
 
@@ -3733,8 +3739,13 @@ impl Account {
     /// the backup counts as made only once `backup_saved` says it got there
     /// (Codex review 2026-12-05, 8).
     pub fn backup(&self, path: String, password: String, duress: Option<String>) -> Result<()> {
+        let (password, duress) = (Zeroizing::new(password), duress.map(Zeroizing::new));
         let mut e = self.lock();
-        let written = e.backup_staged(Path::new(&path), &password, duress.as_deref());
+        let written = e.backup_staged(
+            Path::new(&path),
+            &password,
+            duress.as_deref().map(String::as_str),
+        );
         e.persist();
         Ok(written?)
     }
@@ -3747,12 +3758,16 @@ impl Account {
     }
 
     pub fn change_password(&self, current: String, new: String) -> Result<()> {
+        let (current, new) = (Zeroizing::new(current), Zeroizing::new(new));
         Ok(self.lock().change_password(&current, &new)?)
     }
 
     /// `None` turns it off. Returns what to tell the user.
     pub fn set_duress(&self, current: String, duress: Option<String>) -> Result<String> {
-        Ok(self.lock().set_duress(&current, duress.as_deref())?)
+        let (current, duress) = (Zeroizing::new(current), duress.map(Zeroizing::new));
+        Ok(self
+            .lock()
+            .set_duress(&current, duress.as_deref().map(String::as_str))?)
     }
 
     /// `WIPE` (`moved: false`) or `MOVED` (ADR-009); `false`: a `WipeAnyway` follows.

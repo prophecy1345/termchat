@@ -389,6 +389,24 @@ class Model(private val context: Context) : Listener {
         notify = false
         stay = false
         lockMinutes = 5
+        // Audit 2026-12-14 #3: nothing of the old account may stay on screen
+        // or in memory: a duress unlock must look like a fresh install.
+        receipts = true
+        readReceipts = false
+        statusEnabled = false
+        aiContactsOn = false
+        aiForm = false
+        picking = null
+        readyInvite = null
+        foldedGroups.clear()
+        groupChannel.clear()
+        registered.clear()
+        context.getSystemService(android.app.NotificationManager::class.java).run {
+            cancel(ID_MESSAGE)
+            cancel(ID_REMINDER)
+        }
+        LockAlarm.disarm(context)
+        ReminderAlarm.arm(context, null)
         // Incognito instances stay with the distributor; the relay already forgot their keys.
         if (push != null) UnifiedPush.unregister(context)
         push = null
