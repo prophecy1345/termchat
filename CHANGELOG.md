@@ -3,6 +3,25 @@
 Shown inside termchat.app: Ctrl+P, n in the terminal, Settings → What's new in
 the desktop app.
 
+## Unreleased
+
+- **Joining a group with a one-time code.** The group's main admin presses
+  **g** in the terminal's members list, **Group code** in the desktop or
+  Android one: a code anyone can paste in their usual add-contact field to
+  join without being the admin's contact, with no confirmation asked. One
+  join per code, at most one live code per group; it dies in a day, when
+  the group moves and when the admin leaves or loses the role. The one who
+  joined is an ordinary member; only the issuer and the joiner know a code
+  was used. For now only the joiner's primary device enters: their other
+  devices do not get the group yet, and the app says so after the join.
+- **Block and report group members.** In the members list, beside a member:
+  **B** / **Block** hides their new posts in every group of yours and
+  refuses their private contact requests, while the group itself keeps
+  working and they are not told. **R** / **Report** sends exactly the text
+  you type to the operator of the relay hosting the group — nothing else is
+  attached, no history, no keys, no names — and blocks them even if the
+  report cannot be sent. As with contact blocks, this is the one device's.
+
 ## 0.83.1
 
 - **Channels reach members after an update.** A channel created while a
