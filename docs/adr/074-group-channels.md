@@ -1,6 +1,6 @@
 # ADR-074: channels inside a private group
 
-Status: **accepted 2026-12-12**; section 3 amended by [ADR-075](075-group-fan-out-pace.md); announcement channels added by the [I17 amendment](#i17-announcement-channels) 2026-12-13; slow mode and stage channels added by the [I16 amendment](#i16-slow-mode-and-stage-channels) 2026-12-13. Date: 2026-12-12. Русская версия: [074-group-channels.ru.md](074-group-channels.ru.md). PLAN.md W1. Builds on [ADR-027](027-small-private-groups.md), [ADR-042](042-group-admins.md), [ADR-069](069-group-emoji-pack.md) and [ADR-072](072-group-mentions.md). No relay change.
+Status: **accepted 2026-12-12**; section 3 amended by [ADR-075](075-group-fan-out-pace.md); announcement channels added by the [I17 amendment](#i17-announcement-channels) 2026-12-13; slow mode and stage channels added by the [I16 amendment](#i16-slow-mode-and-stage-channels) 2026-12-13; a repeat broadcast after an upgrade by [amendment 3](#amendment-3-2026-12-14-accepted-by-the-owner-a-repeat-broadcast-after-an-upgrade) 2026-12-14. Date: 2026-12-12. Русская версия: [074-group-channels.ru.md](074-group-channels.ru.md). PLAN.md W1. Builds on [ADR-027](027-small-private-groups.md), [ADR-042](042-group-admins.md), [ADR-069](069-group-emoji-pack.md) and [ADR-072](072-group-mentions.md). No relay change.
 
 ## Context
 
@@ -288,3 +288,18 @@ Register order and repeats; a write from a helper, a moderator or a former main 
 - **Receiver-side slow mode.** See I16.3: drops honest posts after a catch-up.
 - **Speakers inside `GroupChannelsV2`.** Does not fit one bucket and cannot cover `#general`.
 - **Making speakers helpers.** Helpers hold relay rights and can invite (ADR-042); a speaker only posts.
+
+## Amendment 3 (2026-12-14, accepted by the owner): a repeat broadcast after an upgrade
+
+**Found.** A main admin created an announcement channel on the desktop (0.82). The same person's linked phone ran a version below 19, so it read the `GroupChannelsV2` broadcast as an unknown body and marked that index read for good. After the update the phone announced level 19 and the desktop sent the Olm catch-up copy, but section 4 refuses a copy once any broadcast has been heard. The phone showed the channel only with the next broadcast, when another channel was created. Section 4 and I17.6 name this limit; in practice it hides a channel until the main admin happens to change the list again.
+
+**Decision.** When `Understands` from a member device rises from below a register's level to that level or above, and the confirmed register was written by this device (`device == me`) as a broadcast, this device queues the same write once more on the group queue: the same `seq`, `device` and value, over Megolm. Labels, channels and channel rules follow the same rule. Receivers apply it under the existing section 4 rules:
+
+- a device that already holds this write sees an identical broadcast and changes nothing; the moderation log gets no rows, because the baseline already has this pair;
+- a device that missed it, because it could not read it, accepts a strictly higher broadcast pair as usual and logs it once against its own baseline.
+
+Nothing about copies changes: an Olm copy still never overrides a heard broadcast, so a main admin cannot show one member a list the rest of the group does not get. A main-admin device that is not the writer cannot repeat the broadcast (section 4 needs `device == sender`); it still sends its Olm copy, and the writer device repeats when it hears the same `Understands`. At most one repeat per upgrade event per group, only when the register needs the new level; no new body kind and no relay change.
+
+**Limits.** If the writer device is gone or offline, the late device still waits for the next broadcast, as before. Every member sees one more identical message on the group queue; the relay sees one more group write of the usual size.
+
+**Tests.** A device that read a broadcast as unknown and later upgrades gets the register from the repeat; a device that already had it changes nothing and logs nothing; a non-writer main-admin device does not repeat; a repeat is not sent for an untouched group or for a register below the old level.
