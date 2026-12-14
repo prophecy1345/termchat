@@ -369,8 +369,6 @@ async fn a_removed_joiner_leaves_no_sessions_anywhere() {
     assert!(e[1].index(&alice).is_none(), "still no contact row");
 }
 
-/// ADR-078, slice A: a device linked after the join must not receive the
-/// group; the member is told why, word for word.
 /// ADR-078, amendment 1: a joiner's linked device follows it into the
 /// group through its primary, with no contact made anywhere, and reads
 /// and writes there.
@@ -641,4 +639,73 @@ async fn the_admins_new_device_still_enters_after_a_code_join() {
     // And it reads the group: Bob writes, the laptop sees it.
     e[1].send_group(0, "hi laptop").unwrap();
     pump(&mut e, |e| said(&e[2], "hi laptop")).await;
+}
+
+/// Bob links a laptop to `e[1]` and both confirm.
+#[allow(clippy::vec_box)] // `pump` takes the engines boxed, as `Engine::setup` gives them
+async fn link_laptop(e: &mut Vec<Box<Engine>>, dir: &Path, url: &str, name: &str) {
+    e.push(engine(dir, name, url));
+    let n = e.len() - 1;
+    pump(e, |e| e[n].data.invite_queue.is_some()).await;
+    let link = e[n].link_code().unwrap();
+    let at_primary = e[1].add_device(&link).unwrap();
+    pump(e, |e| e[n].pending_link().is_some()).await;
+    let at_laptop = e[n].pending_link().unwrap();
+    e[n].confirm_link(at_laptop);
+    e[1].confirm_link(at_primary);
+}
+
+/// ADR-078, amendment 1: a device linked before the code join follows its
+/// primary in; once removed, the group moves on without it.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_earlier_device_follows_and_a_removed_one_is_left_behind() {
+    let url = start_relay().await;
+    let dir = std::env::temp_dir().join(format!("termchat-joinearly-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut e = vec![engine(&dir, "alice", &url), engine(&dir, "bob", &url)];
+    pump(&mut e, |e| e.iter().all(|x| x.data.invite_queue.is_some())).await;
+    link_laptop(&mut e, &dir, &url, "laptop").await;
+    pump(&mut e, |e| {
+        e[1].data
+            .devices
+            .as_ref()
+            .is_some_and(|l| l.devices.len() == 2)
+    })
+    .await;
+    settle(&mut e).await;
+
+    let g = e[0].create_group("weekend").unwrap();
+    pump(&mut e, |e| {
+        e[0].data.groups.first().is_some_and(|g| g.reader.is_some())
+    })
+    .await;
+    let code = e[0].issue_group_code(g).unwrap();
+    e[1].join_group_with_code(&code, "robert").unwrap();
+    pump(&mut e, |e| {
+        e[2].data
+            .groups
+            .first()
+            .is_some_and(|g| g.reader.is_some() && !g.left)
+    })
+    .await;
+    e[0].send_group(0, "hi early laptop").unwrap();
+    pump(&mut e, |e| said(&e[2], "hi early laptop")).await;
+
+    // Bob removes the laptop: Alice moves the group without it.
+    let laptop = e[2].me();
+    e[1].remove_device(&laptop).unwrap();
+    pump(&mut e, |e| {
+        let g = &e[0].data.groups[0];
+        g.moving.is_none()
+            && !g.devices().iter().any(|d| d.ed25519 == laptop)
+            && g.member_devices
+                .iter()
+                .all(|(_, l, _)| l.devices.len() == 1)
+    })
+    .await;
+    settle(&mut e).await;
+    e[0].send_group(0, "after the move").unwrap();
+    pump(&mut e, |e| said(&e[1], "after the move")).await;
+    settle(&mut e).await;
+    assert!(!said(&e[2], "after the move"));
 }

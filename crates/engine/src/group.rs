@@ -4630,6 +4630,7 @@ impl Engine {
             group.shared.retain(|k| !gone.contains(k));
             group.readers.retain(|(k, _)| !gone.contains(k));
             group.member_levels.retain(|(k, _)| !gone.contains(k));
+            group.code_lists.retain(|l| !gone.contains(&l.identity));
         }
         self.start_group_session(g);
     }

@@ -1237,7 +1237,9 @@ impl Engine {
             let Some(admin) = gr.main_admin() else {
                 continue;
             };
-            if !gr.joined_by_code || gr.left || admin == me || self.group_moving(g) {
+            // Not `group_moving`: after we remove a device we wait for the
+            // move, and only this list makes the admin start it.
+            if !gr.joined_by_code || gr.left || admin == me || gr.moving.is_some() {
                 continue;
             }
             if list.devices.len() <= 1 && gr.devices_sent.is_none() {
@@ -1413,6 +1415,148 @@ mod tests {
         let same = signed_list(&bob, &[], 1, &bob);
         a.hear_member_devices(0, bob.me(), gid, same);
         assert_eq!(a.code_list(&bob.me()).map(|l| l.devices.len()), Some(2));
+    }
+
+    fn roster_member(e: &Engine) -> proto::RosterMember {
+        let i = e.core().identity();
+        proto::RosterMember {
+            ed25519: i.ed25519,
+            curve25519: i.curve25519,
+            nickname: "x".into(),
+            reader: [9; 16],
+        }
+    }
+
+    /// A grant's invite for group `[1; 16]`, really signed by `admin`, its
+    /// roster naming `admin` and `joiner`.
+    fn grant_invite(admin: &Engine, joiner: &Engine) -> GroupJoinInvite {
+        let mut roster = Roster {
+            group: [1; 16],
+            no: 1,
+            admin: admin.me(),
+            name: "g".into(),
+            members: vec![roster_member(admin), roster_member(joiner)],
+            expires_in: None,
+            signature: [0; 64],
+        };
+        roster.signature = admin.core().sign_roster(&roster.signed_bytes());
+        GroupJoinInvite {
+            admins: Vec::new(),
+            moderators: None,
+            roster,
+            relay_url: "wss://relay.example/".into(),
+            onion_url: None,
+            send_id: [4; 16],
+            reader: proto::ReaderGrant {
+                recv_id: [5; 16],
+                send_id: [4; 16],
+                token: [6; 32],
+            },
+        }
+    }
+
+    fn grants_to(e: &Engine, device: &Ed25519Key) -> usize {
+        e.index(device).map_or(0, |i| {
+            e.data.contacts[i]
+                .outbox
+                .iter()
+                .filter(|b| matches!(b, Body::GroupDeviceGrant { .. }))
+                .count()
+        })
+    }
+
+    /// ADR-078, amendment 1: the joiner's primary forwards a grant only
+    /// from the group's main admin and only to its own listed device.
+    #[tokio::test]
+    async fn a_grant_is_forwarded_only_to_our_own_listed_device() {
+        let alice = engine("grantalice");
+        let mut bob = engine("grantbob");
+        let laptop = engine("grantlaptop");
+        let unlisted = engine("grantunlisted");
+        let stranger = engine("grantstranger");
+        let invite = grant_invite(&alice, &bob);
+        bob.data.groups.push(Group {
+            id: [1; 16],
+            joined_by_code: true,
+            roster: Some(invite.roster.clone()),
+            ..Default::default()
+        });
+        bob.data.devices = Some(signed_list(&bob, &[&laptop], 1, &bob));
+        for d in [&laptop, &unlisted] {
+            bob.data.contacts.push(data::Contact {
+                key: d.me(),
+                own: true,
+                ..Default::default()
+            });
+        }
+        let (gid, lap, unl) = ([1; 16], laptop.me(), unlisted.me());
+
+        // From anyone but the main admin, or for a device not in our list.
+        bob.forward_device_grant(0, stranger.me(), gid, lap, invite.clone());
+        bob.forward_device_grant(0, alice.me(), gid, unl, invite.clone());
+        // Signed by someone else than its named main admin.
+        let forged = grant_invite(&stranger, &bob);
+        bob.forward_device_grant(0, alice.me(), gid, lap, forged);
+        assert_eq!(grants_to(&bob, &lap) + grants_to(&bob, &unl), 0);
+
+        bob.forward_device_grant(0, alice.me(), gid, lap, invite);
+        assert_eq!(grants_to(&bob, &lap), 1);
+    }
+
+    /// ADR-078, amendment 1: a linked device takes a grant only from its
+    /// own primary and only for itself.
+    #[tokio::test]
+    async fn a_grant_is_taken_only_from_our_primary_for_us() {
+        let alice = engine("takealice");
+        let bob = engine("takebob");
+        let mut laptop = engine("takelaptop");
+        let stranger = engine("takestranger");
+        laptop.data.primary = Some(bob.core().identity());
+        let invite = grant_invite(&alice, &bob);
+        let (gid, lap) = ([1; 16], laptop.me());
+
+        laptop.take_device_grant(stranger.me(), gid, lap, invite.clone());
+        laptop.take_device_grant(bob.me(), gid, stranger.me(), invite);
+        assert!(laptop.data.groups.is_empty());
+        assert!(laptop.data.group_invites.is_empty());
+    }
+
+    /// ADR-078, amendment 1: a joiner's devices count toward the 32 like
+    /// anyone's: with 31 taken, the 32nd enters and the 33rd does not.
+    #[tokio::test]
+    async fn the_32nd_device_enters_and_the_33rd_does_not() {
+        let mut a = engine("fullsadmin");
+        let bob = engine("fullsbob");
+        let laptop = engine("fullslaptop");
+        let phone = engine("fullsphone");
+        let mut g = our_group(&a, 1);
+        g.admin = Some(([1; 16], [2; 32]));
+        let mut members = vec![roster_member(&a), roster_member(&bob)];
+        for n in 0..29u8 {
+            members.push(proto::RosterMember {
+                ed25519: [n + 100; 32],
+                curve25519: [n + 100; 32],
+                nickname: "x".into(),
+                reader: [n; 16],
+            });
+        }
+        g.member_levels = members
+            .iter()
+            .skip(1)
+            .map(|m| (m.ed25519, proto::GROUP_DEVICES_LEVEL))
+            .collect();
+        g.roster.as_mut().unwrap().members = members;
+        a.data.groups.push(g);
+        assert_eq!(a.reader_room(0), 1);
+
+        let list = signed_list(&bob, &[&laptop, &phone], 1, &bob);
+        a.hear_member_devices(0, bob.me(), [1; 16], list);
+        assert_eq!(a.data.groups[0].asking.len(), 1);
+        assert!(
+            a.happened
+                .iter()
+                .any(|h| matches!(h, Happened::Note(t) if t.contains("at most 32 devices")))
+        );
     }
 
     /// ADR-078: one live code per group, five per device, ten issues a day.
