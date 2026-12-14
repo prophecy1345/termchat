@@ -1,0 +1,1 @@
+Send once: pass a password or a door code that your contact opens one time. Your chat keeps only "Secret sent", and the secret is not in search, exports or backups. Pasted code in the terminal keeps its tabs. Slow mode now also shows in threads.

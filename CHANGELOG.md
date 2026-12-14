@@ -3,6 +3,20 @@
 Shown inside termchat.app: Ctrl+P, n in the terminal, Settings → What's new in
 the desktop app.
 
+## 0.81.0
+
+- **Send once.** For a Wi-Fi password, a door code or a one-time login: in a
+  contact's chat choose **Send once** (chat menu on Android, right-click on
+  **Send** on the desktop, `/once` in the terminal). The field is masked, up
+  to 1024 bytes. Your chat keeps only "Secret sent" once the relay has it,
+  and your other devices get nothing. The contact taps **Show** (Enter on the
+  picked line in the terminal) and reads it in its own window; when it
+  closes, the line becomes "Secret opened". It cannot be answered,
+  forwarded, searched or exported, and an unopened one goes after 7 days.
+  Both of you need 0.81.0; an older app on their side gets nothing.
+- Pasting code into the terminal's message box keeps its tabs.
+- Android: the slow-mode line also shows above the answer box in a thread.
+
 ## 0.80.0
 
 - **Slow mode and speakers in group channels.** The main admin opens
