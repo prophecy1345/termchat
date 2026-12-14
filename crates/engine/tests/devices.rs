@@ -1476,3 +1476,62 @@ async fn channels_reach_the_admins_own_linked_device() {
     pump(&mut e, |e| names(&e[0]) == ["weekend"]).await;
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+/// ADR-077: a secret shown once reaches the contact as a line, opens once,
+/// and leaves no text with us, on our laptop or after it is opened.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_secret_shown_once_opens_once_and_leaves_lines() {
+    use termchat_engine::data::Once;
+    let url = start_relay().await;
+    let dir = std::env::temp_dir().join(format!("termchat-once-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut e = linked_with_bob(&dir, &url).await;
+    let bob = e[2].me();
+    let alice = e[0].me();
+    let i = e[0].index(&bob).unwrap();
+    pump(&mut e, |e| {
+        e[1].index(&bob).is_some()
+            && !e[0].data.contacts[i].siblings.is_empty()
+            && e[0].data.contacts[i].understands >= termchat_proto::ONCE_LEVEL
+    })
+    .await;
+    assert!(e[0].send_once(i, "").is_err());
+    assert!(e[0].send_once(i, &"x".repeat(1025)).is_err());
+    e[0].send_once(i, "wifi: hunter2 ё").unwrap();
+    pump(&mut e, |e| {
+        has(&e[2], &alice, "Secret", false) && has(&e[0], &bob, "Secret sent", true)
+    })
+    .await;
+    let mine = e[0].data.contacts[i].messages.last().unwrap();
+    assert!(matches!(mine.once, Some(Once::Gone)));
+    e[0].send(i, "after").unwrap();
+    pump(&mut e, |e| has(&e[1], &bob, "after", true)).await;
+    let laptop = &e[1].data.contacts[e[1].index(&bob).unwrap()].messages;
+    assert!(
+        laptop
+            .iter()
+            .all(|m| m.once.is_none() && m.text != "Secret sent")
+    );
+
+    let j = e[2].index(&alice).unwrap();
+    let m = e[2].data.contacts[j]
+        .messages
+        .iter()
+        .position(|m| m.once.is_some())
+        .unwrap();
+    let row = &e[2].data.contacts[j].messages[m];
+    assert!(
+        row.expires_at.is_some(),
+        "an unopened secret goes in a week"
+    );
+    assert!(row.forwardable().is_none());
+    assert!(e[2].reply(j, m, "thanks").is_err());
+    assert!(e[2].react(j, m, Some(0)).is_err());
+    assert_eq!(e[2].open_once(j, m).unwrap().as_str(), "wifi: hunter2 ё");
+    assert!(e[2].open_once(j, m).is_err());
+    assert_eq!(e[2].data.contacts[j].messages[m].text, "Secret opened");
+    // An app before ADR-077 never gets one, not even as plain text.
+    e[0].data.contacts[i].understands = termchat_proto::ONCE_LEVEL - 1;
+    assert!(e[0].send_once(i, "no").is_err());
+    let _ = std::fs::remove_dir_all(&dir);
+}

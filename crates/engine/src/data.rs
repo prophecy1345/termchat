@@ -884,6 +884,7 @@ impl Group {
                         file: None,
                         poll: None,
                         event: None,
+                        once: None,
                         ..Default::default()
                     });
                 }
@@ -1621,6 +1622,44 @@ pub struct Msg {
     /// ADR-059: written before the AI memory was last cleared.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub ai_before_clear: bool,
+    /// ADR-077: a secret shown once; `text` holds only its line.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub once: Option<Once>,
+}
+
+/// ADR-077: the line a secret shows in its chat.
+pub const ONCE_SENT: &str = "Secret sent";
+pub const ONCE_WAITING: &str = "Secret";
+pub const ONCE_OPENED: &str = "Secret opened";
+/// ADR-077: an unopened secret goes after a week.
+pub const ONCE_TTL: u32 = 7 * 86_400;
+
+/// ADR-077: ours until the relay takes it, theirs until it is opened.
+#[derive(Clone, Serialize, Deserialize)]
+pub enum Once {
+    Held(String),
+    Gone,
+}
+
+impl Drop for Once {
+    fn drop(&mut self) {
+        if let Once::Held(text) = self {
+            text.zeroize();
+        }
+    }
+}
+
+impl Msg {
+    /// ADR-077: the secret is wiped, the row keeps `line`.
+    pub fn spend_once(&mut self, line: &str) -> Option<Zeroizing<String>> {
+        let Some(Once::Held(text)) = &mut self.once else {
+            return None;
+        };
+        let held = Zeroizing::new(std::mem::take(text));
+        self.once = Some(Once::Gone);
+        self.replace_text(line.into());
+        Some(held)
+    }
 }
 
 #[derive(Clone, Default, Serialize, Deserialize)]
@@ -2284,6 +2323,7 @@ fn take_into(
         event: None,
         channel,
         unfetched: false,
+        once: None,
         ..Default::default()
     };
     if let Some(m) = msgs.iter().rposition(open) {
@@ -2342,6 +2382,7 @@ fn take_into(
         author,
         channel,
         unfetched: true,
+        once: None,
         ..Default::default()
     });
     whole
@@ -2980,6 +3021,7 @@ impl Msg {
             file: Some(file),
             poll: None,
             event: None,
+            once: None,
             ..Default::default()
         }
     }
@@ -2987,6 +3029,14 @@ impl Msg {
     /// This message of ours on the wire, under message id `id` and the
     /// timer the caller chose (as written, or what is left of it).
     pub fn message_body(&self, id: u64, expires_in: Option<u32>) -> Body {
+        if let Some(Once::Held(text)) = &self.once {
+            return Body::Once {
+                id,
+                sent_at: self.at,
+                expires_in,
+                text: text.clone(),
+            };
+        }
         if let Some(event) = &self.event {
             return Body::Event {
                 id,
@@ -3022,6 +3072,7 @@ impl Msg {
     pub fn forwardable(&self) -> Option<Forward> {
         if self.deleted
             || self.status == Status::System
+            || self.once.is_some()
             || self.poll.is_some()
             || self.event.is_some()
         {
@@ -4324,6 +4375,7 @@ mod tests {
             poll: None,
             event: None,
             unfetched: false,
+            once: None,
             ..Default::default()
         };
         let new = Contact {
@@ -4423,6 +4475,7 @@ mod tests {
             poll: None,
             event: None,
             unfetched: false,
+            once: None,
             ..Default::default()
         };
         let mut kept = Contact {
@@ -4524,6 +4577,7 @@ mod tests {
                 poll: None,
                 event: None,
                 id: Some(id),
+                once: None,
                 ..Default::default()
             });
         }

@@ -4298,6 +4298,7 @@ mod tests {
                 event: None,
                 author: Some(member),
                 id: Some(77),
+                once: None,
                 ..Default::default()
             });
         }

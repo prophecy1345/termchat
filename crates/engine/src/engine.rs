@@ -96,6 +96,8 @@ pub const REACTION_NAMES: [&str; proto::REACTIONS as usize] =
 
 /// ADR-025: where answers, edits, deletes and reactions are not possible yet.
 pub const OLDER_APP: &str = "their app is older; answers and reactions come after they update";
+/// ADR-077: a secret never goes to an app that would keep it.
+const ONCE_OLDER: &str = "Their app is too old for secrets. Ask them to update.";
 
 pub const NEEDS_INVITE: &str =
     "this contact needs a new invite: ask them for one, or send them yours";
@@ -1931,6 +1933,7 @@ impl Engine {
             poll: None,
             event: None,
             unfetched: false,
+            once: None,
             ..Default::default()
         });
     }
@@ -2109,6 +2112,11 @@ impl Engine {
         for m in 0..self.data.contacts[i].messages.len() {
             let msg = &self.data.contacts[i].messages[m];
             if msg.status != Status::Queued || msg.file.is_some() {
+                continue;
+            }
+            // ADR-077: never as plain text to an app that cannot keep it once.
+            if msg.once.is_some() && self.data.contacts[i].understands < proto::ONCE_LEVEL {
+                self.data.contacts[i].messages[m].status = Status::Failed(ONCE_OLDER.into());
                 continue;
             }
             // The timer it was written with, not the chat's now: the two copies
@@ -2686,6 +2694,10 @@ impl Engine {
                 if m.status == Status::Sent && data::secret_answer(&m.text).is_some() {
                     m.replace_text("secret sent".into());
                 }
+                // ADR-077: the same for a secret shown once.
+                if m.status == Status::Sent {
+                    m.spend_once(data::ONCE_SENT);
+                }
                 self.persist();
                 return;
             }
@@ -2964,6 +2976,7 @@ impl Engine {
                         poll: None,
                         event: None,
                         unfetched: true,
+                        once: None,
                         ..Default::default()
                     }),
                     false => c.held_back = c.held_back.saturating_add(1),
@@ -2984,6 +2997,7 @@ impl Engine {
                     poll: None,
                     event: None,
                     unfetched: true,
+                    once: None,
                     ..Default::default()
                 });
                 self.happened.push(alert(false));
@@ -3322,6 +3336,35 @@ impl Engine {
                         id: r.id,
                         theirs: !r.theirs,
                     }),
+                    once: None,
+                    ..Default::default()
+                });
+                self.got(i, data::Seen::Message(id));
+                self.happened.push(alert(false));
+            }
+            // ADR-077: never from a stranger, whose texts wait out of sight.
+            Body::Once { .. } if got.request => {}
+            // ADR-077: kept for one opening, a week at most.
+            Body::Once {
+                id,
+                expires_in,
+                mut text,
+                ..
+            } => {
+                let at = now();
+                let ttl = expires_in.map_or(data::ONCE_TTL, |s| s.min(data::ONCE_TTL));
+                self.data.contacts[i].messages.push(Msg {
+                    mine: false,
+                    text: data::ONCE_WAITING.into(),
+                    at,
+                    expires_at: Some(at + u64::from(ttl)),
+                    status: Status::Received,
+                    unfetched: true,
+                    id: Some(id),
+                    once: Some(data::Once::Held(std::mem::take(&mut text))),
+                    file: None,
+                    poll: None,
+                    event: None,
                     ..Default::default()
                 });
                 self.got(i, data::Seen::Message(id));
@@ -3561,6 +3604,7 @@ impl Engine {
             poll: None,
             event: None,
             unfetched: false,
+            once: None,
             ..Default::default()
         });
         let hidden = std::mem::take(&mut c.hidden);
@@ -3828,6 +3872,62 @@ impl Engine {
         self.send_text(i, &text, None, Some(60))
     }
 
+    /// ADR-077: `secret` for contact `i` to open once. Our side keeps only
+    /// the line "Secret sent" once the relay has it.
+    pub fn send_once(&mut self, i: usize, secret: &str) -> Result<(), String> {
+        let c = self.writable(i)?;
+        if c.notes || c.ai || c.own {
+            return Err("a secret goes to a contact".into());
+        }
+        if c.understands < proto::ONCE_LEVEL {
+            return Err(ONCE_OLDER.into());
+        }
+        if secret.is_empty() || secret.len() > proto::MAX_ONCE_BYTES {
+            return Err(format!("a secret is 1 to {} bytes", proto::MAX_ONCE_BYTES));
+        }
+        let timer = c.expires_in;
+        let id = getrandom::u64().map_err(|e| e.to_string())?;
+        let at = now();
+        self.data.contacts[i].messages.push(Msg {
+            mine: true,
+            text: data::ONCE_SENT.into(),
+            at,
+            expires_at: timer.map(|s| at + u64::from(s)),
+            status: Status::Queued,
+            id: Some(id),
+            once: Some(data::Once::Held(secret.into())),
+            file: None,
+            poll: None,
+            event: None,
+            ..Default::default()
+        });
+        if !self.persist() {
+            self.data.contacts[i]
+                .messages
+                .retain(|m| !(m.mine && m.id == Some(id)));
+            return Err(self.take_note());
+        }
+        self.deliver(i);
+        Ok(())
+    }
+
+    /// ADR-077: opens their secret `m` in chat `i`, once: the row keeps the
+    /// line "Secret opened" and the state is saved without it.
+    pub fn open_once(&mut self, i: usize, m: usize) -> Result<Zeroizing<String>, String> {
+        let msg = self
+            .data
+            .contacts
+            .get_mut(i)
+            .and_then(|c| c.messages.get_mut(m))
+            .filter(|msg| !msg.mine)
+            .ok_or("no such message")?;
+        let text = msg
+            .spend_once(data::ONCE_OPENED)
+            .ok_or("this secret was opened already")?;
+        self.persist();
+        Ok(text)
+    }
+
     /// `text` as an answer to message `m` of chat `i` (ADR-025).
     pub fn reply(&mut self, i: usize, m: usize, text: &str) -> Result<(), String> {
         let target = self.target(i, m)?;
@@ -3859,6 +3959,7 @@ impl Engine {
             event: None,
             id: Some(id),
             reply_to,
+            once: None,
             ..Default::default()
         });
         // Not saved means not sent: the caller keeps the text, and a retry
@@ -4078,6 +4179,9 @@ impl Engine {
             .messages
             .get(m)
             .ok_or("no such message")?;
+        if msg.once.is_some() {
+            return Err("a secret cannot be answered, changed or pinned".into());
+        }
         match msg.id {
             Some(id) if !msg.deleted => Ok(Ref {
                 id,
@@ -5240,6 +5344,7 @@ fn show_count(messages: &mut Vec<Msg>, shown: &mut u64, n: u64, marker: &str, ta
             poll: None,
             event: None,
             unfetched: false,
+            once: None,
             ..Default::default()
         });
     }
@@ -5419,6 +5524,7 @@ mod tests {
             event: None,
             unfetched: false,
             id: Some(7),
+            once: None,
             ..Default::default()
         });
         assert!(e.pin_message(i, 0).is_err());
@@ -5496,6 +5602,7 @@ mod tests {
                 unfetched: false,
                 author: Some(author),
                 id: Some(3),
+                once: None,
                 ..Default::default()
             });
         }
@@ -5554,6 +5661,7 @@ mod tests {
             event: None,
             unfetched: false,
             id: Some(3),
+            once: None,
             ..Default::default()
         });
         e.pin_group_message(g, 0).unwrap();
@@ -5600,6 +5708,7 @@ mod tests {
             unfetched: false,
             id: Some(id),
             author: if mine { None } else { Some([key; 32]) },
+            once: None,
             ..Default::default()
         };
         let mut msgs = vec![msg(9, false, 1, "ann"), msg(9, false, 2, "bob")];
@@ -6561,6 +6670,7 @@ mod tests {
             poll: None,
             event: None,
             group_unfetched: true,
+            once: None,
             ..Msg::default()
         };
         let mut deleted = incoming.clone();
@@ -7415,6 +7525,7 @@ mod tests {
             poll: None,
             event: None,
             unfetched,
+            once: None,
             ..Default::default()
         };
         e.data.contacts[0].messages.push(msg("old", 1, false));

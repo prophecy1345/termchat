@@ -1074,6 +1074,7 @@ impl Engine {
             reply_author,
             thread_only,
             group_local,
+            once: None,
             ..Default::default()
         });
         self.data.groups[g].clear_ambiguous_reactions(id);
@@ -3236,6 +3237,7 @@ impl Engine {
                     thread_only,
                     unfetched: !mine,
                     group_unfetched: !mine,
+                    once: None,
                     ..Default::default()
                 });
                 group.clear_ambiguous_reactions(id);
@@ -3279,6 +3281,7 @@ impl Engine {
                     channel,
                     poll: Some(Poll::new(options, multi, expires_in)),
                     event: None,
+                    once: None,
                     ..Default::default()
                 });
                 group.clear_ambiguous_reactions(id);
@@ -3326,6 +3329,7 @@ impl Engine {
                     author: (!mine).then_some(sender),
                     id: Some(id),
                     channel,
+                    once: None,
                     ..Default::default()
                 });
                 group.clear_ambiguous_reactions(id);
@@ -5470,6 +5474,7 @@ impl Engine {
             file: None,
             poll: None,
             event: None,
+            once: None,
             ..Default::default()
         });
     }
@@ -7300,6 +7305,7 @@ mod tests {
             event: Some(EventData::new(start, Some(1800), None, None)),
             author: Some(author),
             id: Some(id),
+            once: None,
             ..Default::default()
         });
         e.data.groups[g].messages[0]
@@ -7415,6 +7421,7 @@ mod tests {
                 event: None,
                 author: Some(author),
                 id: Some(id),
+                once: None,
                 ..Default::default()
             });
         }
@@ -7478,6 +7485,7 @@ mod tests {
             event: None,
             author: Some(author),
             id: Some(77),
+            once: None,
             ..Default::default()
         });
         e.make_moderator(g, &moderator).unwrap();

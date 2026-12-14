@@ -16,7 +16,7 @@ People pass a Wi-Fi password, a door code or a one-time login in chat. There it 
 - **Receiving.** The chat shows a line "Secret · tap to show" (terminal: `Enter` on the line). The notification says only "New message", as for every message when previews are off.
 - **Opening.** The text opens in its own window with **Copy** and **Close**. On Close, or when the window leaves the screen (app goes to background, lock, idle lock), the text is wiped and the line becomes "Secret opened". It cannot be opened again.
 - **Copy** puts the text on the clipboard marked sensitive (Android `EXTRA_IS_SENSITIVE`, as for keys now) and clears it after 30 seconds if it still holds the same text (desktop too). The terminal has no Copy: the text is on screen and can be selected.
-- **Unopened** secrets go after 7 days, on the sender's side as "Secret not opened" and on the receiver's side without a trace but the line "Secret expired". A shorter `expires_in` chosen by the sender wins.
+- **Unopened** secrets go from the receiver's chat after 7 days, row and all; a shorter chat timer of the sender wins. The sender cannot tell opened from unopened, so its line stays "Secret sent".
 
 ### 2. Wire
 
@@ -41,7 +41,7 @@ Each of the receiver's devices gets its own copy, as for any message (Olm is per
 - **Show once is a courtesy, not DRM.** The person who opens it can read it aloud, photograph the screen, or run a modified app that keeps it. Android blocks screenshots in release builds already (ADR-011); the desktop and the terminal cannot.
 - **A stolen unlocked device** with an unopened secret opens it. The state file is encrypted with the account password; see Q1.
 - **The sender's typing** passes through the keyboard: an Android keyboard with learning is already turned off in the app's fields (`NoLearning`).
-- **Metadata** is that of any message. The 1024-byte cap fits the smallest size bucket, so the size does not tell a secret apart.
+- **Metadata** is that of any message. The 1024-byte cap keeps a secret in the buckets an ordinary message of the same length uses, so the size does not tell a secret apart.
 - The guide says all of this, and that a secret someone must keep belongs in a password manager.
 
 ## Questions for the owner

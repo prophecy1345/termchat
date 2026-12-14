@@ -902,6 +902,10 @@ impl Engine {
         {
             return Ok(id);
         }
+        // ADR-077: no copy of a secret shown once either.
+        if matches!(body, Body::Once { .. }) {
+            return Ok(id);
+        }
         let Some(i) = self.index(key) else {
             return Ok(id);
         };
@@ -1146,6 +1150,7 @@ impl Engine {
                     reply_to,
                     poll: None,
                     event: None,
+                    once: None,
                     ..Default::default()
                 });
             }
@@ -1163,6 +1168,7 @@ impl Engine {
                     unfetched: false,
                     poll: None,
                     event: None,
+                    once: None,
                     ..Default::default()
                 });
             }
@@ -1230,6 +1236,7 @@ impl Engine {
                     unfetched: false,
                     poll: None,
                     event: None,
+                    once: None,
                     ..Default::default()
                 });
             }

@@ -209,6 +209,7 @@ impl Engine {
                     file: None,
                     poll: None,
                     event: None,
+                    once: None,
                     ..Default::default()
                 });
             }
@@ -465,6 +466,7 @@ impl Engine {
             poll: None,
             event: None,
             id: Some(id),
+            once: None,
             ..Default::default()
         });
         self.ai_payloads.insert(id, payload);

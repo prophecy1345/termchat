@@ -4025,6 +4025,7 @@ mod tests {
             unfetched: false,
             poll: None,
             event: None,
+            once: None,
             ..Default::default()
         };
         engine.data.push_person(Contact {
