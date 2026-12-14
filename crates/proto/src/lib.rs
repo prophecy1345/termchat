@@ -37,6 +37,10 @@ pub const LARGE_WINDOW: u16 = 64;
 pub const MEDIUM_BODY_BYTES: usize = 8 * 1024;
 /// Olm ciphertext of the largest bucket plus pre-key overhead.
 pub const MAX_BODY_BYTES: usize = 68 * 1024;
+/// A group write: Megolm of a `GroupInner` padded to at most `SMALL_BUCKET`,
+/// about 16.5 KiB on the wire. The relay refuses a larger one (ADR-075
+/// amendment 1), which it would otherwise store for each reader.
+pub const MAX_GROUP_BODY_BYTES: usize = 20 * 1024;
 /// One WebSocket frame (protocol.md, section 11).
 pub const MAX_FRAME_BYTES: usize = 72 * 1024;
 /// A UnifiedPush endpoint URL (ADR-012).

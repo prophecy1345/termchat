@@ -873,6 +873,50 @@ async fn group_fan_out_does_not_pace_each_reader() {
     assert_eq!(reader.subscribe(&r).await.len(), 4, "2 direct, 2 group");
 }
 
+/// ADR-075 amendment 1: a group write over the cap is refused, stored for
+/// no reader and paid with no token; a direct write that size still goes.
+#[tokio::test]
+async fn an_oversized_group_write_is_refused_before_fan_out() {
+    let url = start(Limits {
+        sends_per_queue: Rate {
+            burst: 1.0,
+            per_sec: 0.001,
+        },
+        ..Limits::default()
+    })
+    .await;
+    let mut admin = Ws::new(&url).await;
+    let g = admin.group().await;
+    let r = admin.reader(&g).await;
+    let mut member = Ws::new(&url).await;
+    let big = Envelope {
+        body: vec![7; termchat_proto::MAX_GROUP_BODY_BYTES + 1],
+        ..env(7)
+    };
+    for (id, to) in [(1, g.send_id), (2, r.send_id)] {
+        member
+            .send(ClientFrame::Send {
+                client_id: id,
+                send_id: to,
+                envelope: big.clone(),
+            })
+            .await;
+    }
+    assert_eq!(member.recv().await, err(Some(1), ErrorCode::TooLarge));
+    assert_eq!(member.recv().await, ServerFrame::Accepted { client_id: 2 });
+    // The group's one token is still there.
+    assert_eq!(
+        member.put(3, g.send_id, 8).await,
+        ServerFrame::Accepted { client_id: 3 }
+    );
+    let mut reader = Ws::new(&url).await;
+    assert_eq!(
+        reader.subscribe(&r).await.len(),
+        2,
+        "the direct and the small group write"
+    );
+}
+
 /// Audit 2026-11-30 F3: a group send stored nowhere is not Accepted.
 #[tokio::test]
 async fn a_group_send_no_reader_took_is_refused() {

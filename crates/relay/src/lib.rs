@@ -20,8 +20,8 @@ use axum::http::HeaderMap;
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use termchat_proto::{
-    ClientFrame, Envelope, ErrorCode, MAX_FRAME_BYTES, MAX_GROUP_MEMBERS, MEDIUM_BODY_BYTES,
-    PuzzleSolution, QueueId, QueueToken, ServerFrame, VERSION, VERSION_HEADER,
+    ClientFrame, Envelope, ErrorCode, MAX_FRAME_BYTES, MAX_GROUP_BODY_BYTES, MAX_GROUP_MEMBERS,
+    MEDIUM_BODY_BYTES, PuzzleSolution, QueueId, QueueToken, ServerFrame, VERSION, VERSION_HEADER,
 };
 use tokio::net::TcpListener;
 use tokio::sync::{Notify, mpsc};
@@ -919,6 +919,11 @@ fn handle(
             let Some(group) = db(relay.db.group_of(&send_id, unix_now()))? else {
                 return unknown_send(relay, mine, origin, client_id);
             };
+            // ADR-075 amendment 1: no valid group write is larger; refused
+            // before it takes a token or reaches any reader.
+            if envelope.body.len() > MAX_GROUP_BODY_BYTES {
+                return reply(vec![error(Some(client_id), ErrorCode::TooLarge)]);
+            }
             let g = relay
                 .mem
                 .entry(group)

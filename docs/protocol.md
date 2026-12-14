@@ -486,6 +486,7 @@ fingerprint as one specific person: ~2^99 tries.
 |---|---|
 | WS frame size | 72 KiB |
 | Envelope `body` | 65536 plus Olm overhead, at most 68 KiB |
+| Envelope `body` of a group write | at most 20 KiB; larger is refused with `TooLarge` (ADR-075 amendment 1) |
 | `Send` into one queue, from everyone | token bucket: 30 in a burst, then 1 a second (ADR-043) |
 | `Send` of a body over 8 KiB (the 16 KiB and 64 KiB buckets: mostly document chunks) into one queue | a budget of its own: 60 in a burst, then 10 a second (ADR-043 amendment 1, ADR-047) |
 | Connections per IP | 50 (CGNAT: many people behind one IP) |

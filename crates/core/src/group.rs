@@ -375,6 +375,30 @@ pub(crate) struct GroupState {
 mod tests {
     use super::*;
 
+    /// ADR-075 amendment 1: the largest group write, a full 16 KiB bucket,
+    /// fits under the relay's cap, so the cap cannot drift below the format.
+    #[test]
+    fn the_largest_group_write_fits_the_relay_cap() {
+        const G: GroupId = [7; 16];
+        let me = [1; 32];
+        let mut groups = Groups::default();
+        groups.start(G, me, 0).unwrap();
+        let body = Body::Message {
+            id: u64::MAX,
+            sent_at: u64::MAX,
+            expires_in: Some(u32::MAX),
+            reply_to: None,
+            text: "a".repeat(crate::proto::MAX_TEXT_BYTES),
+        };
+        let wire = groups.encrypt(G, me, body).unwrap();
+        assert!(wire.len() > 16 * 1024, "the largest bucket: {}", wire.len());
+        assert!(
+            wire.len() <= crate::proto::MAX_GROUP_BODY_BYTES,
+            "{}",
+            wire.len()
+        );
+    }
+
     /// ADR-030 amendment 1: an authentic group message this version cannot
     /// read marks its index read and counts apart; it is no gap.
     #[test]
