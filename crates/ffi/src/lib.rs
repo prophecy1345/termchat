@@ -2990,6 +2990,14 @@ impl Account {
         self.with_group(group, |e, g| e.revoke_group_code(g))
     }
 
+    /// ADR-078: the issuer's fingerprint of a pasted group code, for the
+    /// consent screen before joining; `None` when it does not parse.
+    pub fn group_code_issuer(&self, text: String) -> Option<String> {
+        termchat_core::proto::GroupCode::decode(&text)
+            .ok()
+            .map(|c| termchat_core::fingerprint(&c.identity.ed25519))
+    }
+
     /// ADR-078: asks to join with the pasted code; the nickname is what the
     /// group will know us by. One join at a time, the primary device alone.
     pub fn join_group_with_code(&self, text: String, nickname: String) -> Result<()> {
