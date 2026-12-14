@@ -235,9 +235,25 @@ fun Bridges(m: Model) = Panel(m, "Tor bridges") {
 fun News(m: Model) = Panel(m, "What's new") {
     val a = m.account
     LaunchedEffect(Unit) { a?.newsSeen() }
+    val context = LocalContext.current
     a?.update()?.let {
         Text("termchat.app $it is out", style = Tc.name.copy(color = Tc.lime))
-        Text("Update from where you installed it: Google Play, or the APK on github.com/prophecy1345/termchat.app/releases.", style = Tc.mono)
+        val source = installSource(context)
+        Text(
+            when (source) {
+                Source.PLAY -> "Google Play brings it once Google has checked it, sometimes a few hours later."
+                Source.FDROID -> "F-Droid brings it once it has built it."
+                Source.OTHER -> "Get the new APK from the releases page on GitHub."
+            } + " The button opens it outside termchat.app.",
+            style = Tc.mono,
+        )
+        Flat(
+            when (source) {
+                Source.PLAY -> "Open Google Play"
+                Source.FDROID -> "Open F-Droid"
+                Source.OTHER -> "Open releases page"
+            },
+        ) { openUpdate(context, source) }
         Line()
     }
     val entries = remember {
@@ -866,4 +882,43 @@ fun Devices(m: Model) = Panel(m, "Devices") {
             dismissButton = { Flat("Cancel", color = Tc.dim) { removing = null } },
         )
     }
+}
+
+// ADR-010, amendment 1: where this app was installed from, read on the phone.
+enum class Source { PLAY, FDROID, OTHER }
+
+private val FDROID_INSTALLERS = setOf(
+    "org.fdroid.fdroid",
+    "org.fdroid.basic",
+    "com.looker.droidify",
+    "com.machiav3lli.fdroid",
+)
+
+private fun installer(context: Context): String? = runCatching {
+    val pm = context.packageManager
+    if (android.os.Build.VERSION.SDK_INT >= 30) pm.getInstallSourceInfo(context.packageName).installingPackageName
+    else @Suppress("DEPRECATION") pm.getInstallerPackageName(context.packageName)
+}.getOrNull()
+
+fun installSource(context: Context): Source {
+    return when (installer(context)) {
+        "com.android.vending" -> Source.PLAY
+        in FDROID_INSTALLERS -> Source.FDROID
+        else -> Source.OTHER
+    }
+}
+
+private const val RELEASES = "https://github.com/prophecy1345/termchat.app/releases/latest"
+
+/** Opens the store page or the releases page; nothing is downloaded here. */
+fun openUpdate(context: Context, source: Source) {
+    fun view(url: String, pkg: String? = null) = Intent(Intent.ACTION_VIEW, android.net.Uri.parse(url))
+        .apply { if (pkg != null) setPackage(pkg) }
+        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    val store = when (source) {
+        Source.PLAY, Source.FDROID -> view("market://details?id=${context.packageName}", installer(context))
+        Source.OTHER -> null
+    }
+    if (store != null && runCatching { context.startActivity(store) }.isSuccess) return
+    runCatching { context.startActivity(view(RELEASES)) }
 }
