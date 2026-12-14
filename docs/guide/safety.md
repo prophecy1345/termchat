@@ -62,3 +62,15 @@ Settings → security → wipe, then type:
 The duress password never says goodbye: it wipes silently.
 
 Files you saved from chats live outside termchat.app; a wipe does not erase them.
+
+## Panic wipe (Android)
+
+Settings → security → **Panic wipe: on**. Then press and hold the **termchat.app** title of the chat list for 3 seconds: a red bar fills, and at the end this phone is erased the way `MOVED` erases it, with no question and without telling your contacts. Letting go earlier cancels. With TalkBack, the title has a **Panic wipe** action instead of the hold. Off by default.
+
+What stays: copies on your contacts' devices, backups this phone did not write or that were moved elsewhere, your queues on the relay until they expire, the installed app itself, and Android's own records (usage statistics, the store's install record). At the unlock screen, use the duress password instead.
+
+## App icon (Android)
+
+Settings → security → **App icon**: `termchat.app`, `Calculator` or `Notes`. The home screen and the share menu show the chosen name and icon, and notifications use that name as their title with the text "Updated". Android closes the app when the icon changes; open it again from the new icon. A wipe keeps the icon you chose.
+
+What it does not hide: Android's list of apps, app info and the store still say termchat.app; Android puts the real app name and icon at the top of every notification; whoever taps the icon sees the termchat.app unlock screen. It hides the app from a glance at the home screen, not from a search of the phone.

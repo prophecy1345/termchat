@@ -63,3 +63,9 @@ Both features are Android only and **off** by default (rule 18). When off, they 
 - Notifications read the disguise before they are built (`ConnectionService.notification`).
 - Tests: an instrumentation-free unit check that the enabled alias matches the choice, and an emulator check of the hold gesture (cancel before 3 s, wipe after 3 s) and of the launcher, share sheet, recents and notification under each disguise.
 - The guide (`docs/guide.md`, `.ru.md`) and the threat model (`docs/threat-model.md`, `.ru.md`) describe both features and the limits above.
+
+## Found while building (2026-12-15)
+
+- Android 12 and later put the application's own name and icon at the top of every notification; an app cannot change them at runtime. Point 1.3 therefore changes only the title, the text and the small icon. The guide and the threat model say so.
+- Disabling the launcher alias that started the task closes the app. App icon is a list, like Look, and its hint says that Android closes the app on change. The account stays unlocked in memory and reopens from the new icon.
+- The real activity is now `Main`; the alias `MainActivity` keeps the old component name, so home-screen shortcuts survive the update.

@@ -281,6 +281,13 @@ that shows when someone was active, for as long as Prometheus keeps it.
   written without one have no such password. No help if the disk was copied
   before. The code is open, so an adversary knows about the feature. Destroying
   data after a seizure can be a crime and can increase the pressure.
+- **Someone glancing at an Android phone (ADR-079).** Opt-in: the launcher icon
+  can be `Calculator` or `Notes`, and notifications take that name as their
+  title. Android's app list, app info, the store and the header of every
+  notification still show termchat.app; opening the icon shows the termchat.app
+  unlock screen. An opt-in panic wipe (hold the chat list title for 3 seconds)
+  erases the phone like `MOVED`, without telling anyone; the same limits as the
+  duress password apply.
 - **Interface traces outside encryption (ADR-008).** The settings file (theme,
   sound, mouse) is plain and says that termchat.app is installed; when a custom
   notification sound is chosen, it also contains that file's path, which may
