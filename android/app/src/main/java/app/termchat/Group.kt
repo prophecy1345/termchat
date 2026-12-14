@@ -394,6 +394,7 @@ fun Group(m: Model, index: UInt, target: JumpTarget? = null) {
         "pack" -> GroupPackDialog(m, g) { dialog = null }
         "modlog" -> ModLog(m, g) { dialog = null }
         "invite" -> InviteToGroup(m, g) { dialog = null }
+        "groupcode" -> GroupCode(m, index, fail) { dialog = null }
         "export" -> ExportChat(m, app.termchat.engine.Place.Group(index)) { dialog = null }
         "clear" -> Confirm(m, "Clear the history?", "Delete every message here on this device? The others, and your other devices, keep theirs. What is still on its way stays. This cannot be undone.", "Clear", { dialog = null }) {
             runCatching { a.clearGroupHistory(index) }.onFailure(fail)
@@ -426,6 +427,16 @@ fun Group(m: Model, index: UInt, target: JumpTarget? = null) {
                     runCatching { a.removeModerator(index, fp) }.onFailure(fail)
                 }
                 "mute" -> MuteMember(m, index, fp, name, fail) { dialog = null }
+                "block" -> {
+                    val on = runCatching { a.blockedInGroup(index, fp) }.getOrDefault(false)
+                    if (on) Confirm(m, "Unblock $name in your groups?", "Their new posts show again.", "Unblock", { dialog = null }) {
+                        runCatching { a.blockInGroup(index, fp, false) }.onSuccess { m.changed() }.onFailure(fail)
+                    }
+                    else Confirm(m, "Block $name in your groups?", "Their new posts stay hidden in every group of yours, and private requests from them are refused. The group itself keeps working; they are not told.", "Block", { dialog = null }) {
+                        runCatching { a.blockInGroup(index, fp, true) }.onSuccess { m.changed() }.onFailure(fail)
+                    }
+                }
+                "report" -> ReportMember(m, index, fp, name, fail) { dialog = null }
                 "hand", "handleave" -> Confirm(
                     m, "Hand the group to $name?",
                     "They become the main admin and move the group to a new queue. You can no longer remove people, set the timer or make admins." +
@@ -463,6 +474,88 @@ fun Group(m: Model, index: UInt, target: JumpTarget? = null) {
             runCatching { a.moderatorDeleteGroupMessage(index, at) }.onFailure(fail)
         }
     }
+}
+
+@Composable
+private fun GroupCode(m: Model, index: UInt, fail: (Throwable) -> Unit, close: () -> Unit) {
+    val a = m.account ?: return
+    @Suppress("UNUSED_EXPRESSION") m.version
+    // Issue once on open when there is none; the engine refuses what may not be.
+    var tried by remember(index) { mutableStateOf(false) }
+    if (!tried && runCatching { a.groupJoinCode(index) }.getOrNull() == null) {
+        tried = true
+        runCatching { a.issueGroupCode(index) }.onFailure(fail)
+    }
+    val live = runCatching { a.groupJoinCode(index) }.getOrNull()
+    val context = androidx.compose.ui.platform.LocalContext.current
+    AlertDialog(
+        onDismissRequest = close,
+        containerColor = Tc.surface,
+        shape = corner,
+        title = { Text("Group join code", style = Tc.name) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    "One join per code. Whoever pastes it enters without a contact; you do not confirm. " +
+                        "It dies in a day, on a move and when you leave or lose the main admin role.",
+                    style = Tc.small,
+                )
+                if (live != null) {
+                    Text(live.text, style = Tc.mono.copy(color = Tc.lime))
+                    val left = (live.expiresAt.toLong() - System.currentTimeMillis() / 1000) / 3600
+                    Text("dies in about ${maxOf(left, 0)} h", style = Tc.small)
+                } else {
+                    Text("No live code.", style = Tc.mono)
+                }
+            }
+        },
+        confirmButton = {
+            if (live != null) Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                Flat("Copy") {
+                    val clip = android.content.ClipData.newPlainText("group code", live.text)
+                    context.getSystemService(android.content.ClipboardManager::class.java).setPrimaryClip(clip)
+                }
+                Flat("Revoke") {
+                    runCatching { a.revokeGroupCode(index) }.onFailure(fail)
+                    close()
+                }
+            }
+        },
+        dismissButton = { Flat("Close", color = Tc.dim, onClick = close) },
+    )
+}
+
+@Composable
+private fun ReportMember(m: Model, index: UInt, fp: String, name: String, fail: (Throwable) -> Unit, close: () -> Unit) {
+    val a = m.account ?: return
+    var text by remember { mutableStateOf("") }
+    var error by remember { mutableStateOf("") }
+    AlertDialog(
+        onDismissRequest = close,
+        containerColor = Tc.surface,
+        shape = corner,
+        title = { Text("Report to the relay operator", style = Tc.name) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    "In your own words: what did $name do? The text goes to the operator of the relay hosting this group, who reads it. " +
+                        "Nothing else is attached: no history, no keys, no names. They get blocked in your groups either way.",
+                    style = Tc.small.copy(color = Tc.warn),
+                )
+                Field(text, { text = it }, "What happened", Modifier.fillMaxWidth(), singleLine = false)
+                if (error.isNotEmpty()) Text(error, style = Tc.small.copy(color = Tc.warn))
+            }
+        },
+        confirmButton = {
+            Flat("Report and block") {
+                if (text.isBlank()) error = "type what happened first"
+                else runCatching { a.reportInGroup(index, fp, text.trim()) }
+                    .onSuccess { close() }
+                    .onFailure(fail)
+            }
+        },
+        dismissButton = { Flat("Cancel", color = Tc.dim, onClick = close) },
+    )
 }
 
 @Composable
@@ -727,6 +820,9 @@ private fun Members(m: Model, g: GroupView, ask: (String) -> Unit, close: () -> 
                     else "The admins added them. Compare safety numbers in person to be sure.",
                     style = Tc.small,
                 )
+                if (g.mainAdmin) {
+                    Flat("Group code") { ask("groupcode") }
+                }
                 members.forEach { p ->
                     var actions by remember { mutableStateOf(false) }
                     Row(Modifier.fillMaxWidth().border(1.dp, Tc.line, corner).padding(10.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -735,17 +831,19 @@ private fun Members(m: Model, g: GroupView, ask: (String) -> Unit, close: () -> 
                         Column(Modifier.weight(1f).padding(start = 10.dp)) {
                             Text(p.name + if (p.me) " (you)" else "", style = Tc.mono)
                             if (p.labels.isNotEmpty()) Text(p.labels.joinToString(" ") { "@$it" }, style = Tc.small)
+                            val blocked = !p.me && runCatching { a.blockedInGroup(g.index, p.fingerprint) }.getOrDefault(false)
                             Text(
                                 p.fingerprint.take(11) +
                                     (if (p.mainAdmin) " · MAIN ADMIN" else if (p.admin) " · ADMIN" else if (p.moderator) " · MODERATOR" else "") +
-                                    (if (p.mutedUntil != null) " · MUTED" else ""),
+                                    (if (p.mutedUntil != null) " · MUTED" else "") +
+                                    (if (blocked) " · BLOCKED" else ""),
                                 style = Tc.small,
                             )
                         }
                         // ADR-042: the main admin acts on others; a helper steps down.
                         val stepDown = p.me && p.admin && !p.mainAdmin && g.admin
                         val canMute = !p.me && runCatching { a.canMuteMember(g.index, p.fingerprint) }.getOrDefault(false)
-                        if ((g.mainAdmin && !p.me) || stepDown || canMute || canEdit) Box {
+                        if ((g.mainAdmin && !p.me) || stepDown || canMute || canEdit || !p.me) Box {
                             IconTap("menu", "Member actions") { actions = true }
                             DropdownMenu(actions, { actions = false }) {
                                 val item = @Composable { label: String, go: String ->
@@ -770,6 +868,11 @@ private fun Members(m: Model, g: GroupView, ask: (String) -> Unit, close: () -> 
                                         item("Remove", p.fingerprint)
                                     }
                                     if (canMute) item("Mute", "mute:${p.fingerprint}")
+                                    if (!p.me) {
+                                        val blocked = runCatching { a.blockedInGroup(g.index, p.fingerprint) }.getOrDefault(false)
+                                        item(if (blocked) "Unblock in groups" else "Block in groups", "block:${p.fingerprint}")
+                                        item("Report and block", "report:${p.fingerprint}")
+                                    }
                                 }
                             }
                         }
