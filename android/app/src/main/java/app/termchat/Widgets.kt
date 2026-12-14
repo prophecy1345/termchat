@@ -12,7 +12,6 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.HorizontalDivider
@@ -58,7 +57,7 @@ import app.termchat.engine.laterChoices
 import app.termchat.engine.shortSpan
 import androidx.compose.ui.graphics.StrokeJoin
 
-val corner = RoundedCornerShape(6.dp)
+val corner get() = Tc.round(6)
 
 /** Every field below asks the keyboard not to learn what is typed (ADR-011). */
 @OptIn(ExperimentalComposeUiApi::class)
@@ -80,7 +79,7 @@ fun NoLearning(content: @Composable () -> Unit) = InterceptPlatformTextInput(
 @Composable
 fun Avatar(name: String, size: Dp = 42.dp, icon: String? = null) {
     if (icon != null && icon in CONTACT_ICONS) {
-        Box(Modifier.size(size).background(Tc.surface, RoundedCornerShape(4.dp)), contentAlignment = Alignment.Center) {
+        Box(Modifier.size(size).background(Tc.surface, Tc.round(4)), contentAlignment = Alignment.Center) {
             ContactGlyph(icon, Tc.text, size * 0.45f)
         }
         return
@@ -89,7 +88,7 @@ fun Avatar(name: String, size: Dp = 42.dp, icon: String? = null) {
     val initials = name.substringBefore('·').split(' ').filter { it.isNotBlank() }.take(2)
         .joinToString("") { it.first().uppercase() }.ifEmpty { "?" }
     Box(
-        Modifier.size(size).background(Tc.surface, RoundedCornerShape(4.dp)),
+        Modifier.size(size).background(Tc.surface, Tc.round(4)),
         contentAlignment = Alignment.Center,
     ) { Text(initials, style = Tc.small.copy(color = Tc.text)) }
 }
@@ -359,8 +358,8 @@ internal fun IconPicker(m: Model) {
                         row.forEach { name ->
                             Box(
                                 Modifier.size(44.dp)
-                                    .background(Tc.bg, RoundedCornerShape(4.dp))
-                                    .border(1.dp, if (name == now) Tc.lime else Tc.line, RoundedCornerShape(4.dp))
+                                    .background(Tc.bg, Tc.round(4))
+                                    .border(1.dp, if (name == now) Tc.lime else Tc.line, Tc.round(4))
                                     .semantics { contentDescription = name }
                                     .clickable { pick(name) },
                                 contentAlignment = Alignment.Center,

@@ -18,6 +18,12 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.graphics.RectangleShape
+import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.unit.dp
+import app.termchat.engine.classicColors
+import app.termchat.engine.looks
 import app.termchat.engine.themes
 
 /** The theme the app starts with; the terminal client has the same list. */
@@ -27,6 +33,11 @@ const val DEFAULT_THEME = "termchat"
 object Tc {
     var theme by mutableStateOf(DEFAULT_THEME)
         private set
+    /** H11: "synth" (as before), "plain" or "2000s"; only fonts, corners and, for 2000s, colours. */
+    var look by mutableStateOf(looks().first())
+        private set
+    private val classic get() = look == looks()[2]
+    private val family get() = if (look == looks().first()) FontFamily.Monospace else FontFamily.SansSerif
     var bg by mutableStateOf(Color(0xFF161616)); private set
     var surface by mutableStateOf(Color(0xFF1E1F21)); private set
     var line by mutableStateOf(Color(0xFF2C2D30)); private set
@@ -41,16 +52,31 @@ object Tc {
     /** All 17 colours of the theme, for reactions (ADR-025). */
     var slots by mutableStateOf(listOf<Color>()); private set
 
-    val mono get() = TextStyle(fontFamily = FontFamily.Monospace, fontSize = 15.sp, color = text)
-    val small get() = TextStyle(fontFamily = FontFamily.Monospace, fontSize = 12.sp, color = dim)
-    val caps get() = TextStyle(fontFamily = FontFamily.Monospace, fontSize = 12.sp, letterSpacing = 1.sp, color = lime)
+    val mono get() = TextStyle(fontFamily = family, fontSize = 15.sp, color = text)
+    val small get() = TextStyle(fontFamily = family, fontSize = 12.sp, color = dim)
+    val caps get() = TextStyle(fontFamily = family, fontSize = 12.sp, letterSpacing = 1.sp, color = lime)
+    /** Code stays monospace in every look. */
+    val code get() = mono.copy(fontFamily = FontFamily.Monospace)
+
+    /** A corner made for the synth look, in this look. */
+    fun round(synth: Int): Shape = when (look) {
+        looks()[1] -> RoundedCornerShape((maxOf(synth, 4) * 2).dp)
+        looks()[2] -> RectangleShape
+        else -> RoundedCornerShape(synth.dp)
+    }
+
+    /** Applies a look by name; the theme is applied again, as 2000s has its own colours. */
+    fun useLook(wanted: String) {
+        look = looks().firstOrNull { it == wanted } ?: looks().first()
+        use(theme)
+    }
     val name get() = TextStyle(fontFamily = FontFamily.SansSerif, fontWeight = FontWeight.Bold, fontSize = 19.sp, color = text)
 
     /** Applies a theme by name; an unknown name falls back to the default. */
     fun use(wanted: String) {
         val all = themes()
         val t = all.firstOrNull { it.name == wanted } ?: all.first { it.name == DEFAULT_THEME }
-        val c = t.colors.map { Color(0xFF000000 or it.toLong()) }
+        val c = (if (classic) classicColors() else t.colors).map { Color(0xFF000000 or it.toLong()) }
         // Slots, in order: accent, panel_bg, active_row_bg, selection_bg, surface0,
         // surface1, surface_dim, overlay0, overlay1, text, subtext0, mauve, green,
         // yellow, red, teal, peach.

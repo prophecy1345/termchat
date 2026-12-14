@@ -230,8 +230,14 @@ class Model(private val context: Context) : Listener {
         prefs.edit().putString("theme", name).apply()
     }
 
+    fun useLook(name: String) {
+        Tc.useLook(name)
+        prefs.edit().putString("look", name).apply()
+    }
+
     init {
         Tc.use(prefs.getString("theme", DEFAULT_THEME) ?: DEFAULT_THEME)
+        prefs.getString("look", null)?.let { Tc.useLook(it) }
         channels(context)
         main.postDelayed(idleCheck, 10_000)
     }

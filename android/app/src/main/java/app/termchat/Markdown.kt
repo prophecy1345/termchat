@@ -215,7 +215,7 @@ internal fun MarkdownText(text: String, quote: Boolean = false, links: Boolean =
                             start = end + 1
                         }
                     },
-                    style = normal,
+                    style = normal.copy(fontFamily = Tc.code.fontFamily),
                     softWrap = false,
                     modifier = Modifier.background(surface, corner).horizontalScroll(rememberScrollState()).padding(4.dp),
                 )

@@ -352,8 +352,23 @@ fun Settings(m: Model, firstTab: Int = 0) = Panel(m, "Settings") {
     }
     if (tab == 0) {
     var showThemes by remember { mutableStateOf(false) }
-    MenuRow("Colours: ${Tc.theme}", "The same themes as in the terminal") { showThemes = !showThemes }
-    if (showThemes) {
+    var showLooks by remember { mutableStateOf(false) }
+    val looks = remember { app.termchat.engine.looks() }
+    MenuRow("Look: ${Tc.look}", "Fonts and corners; 2000s also brings its own colours") { showLooks = !showLooks }
+    if (showLooks) {
+        for (l in looks) {
+            Row(
+                Modifier.fillMaxWidth().clickable { m.useLook(l) }.padding(horizontal = 16.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Box(Modifier.size(12.dp)) { if (l == Tc.look) PixelIcon("check", Tc.lime) }
+                Text(l, style = Tc.mono.copy(color = if (l == Tc.look) Tc.lime else Tc.text), modifier = Modifier.padding(start = 8.dp))
+            }
+        }
+    }
+    // The 2000s look has its own colours: no theme to pick.
+    if (Tc.look != looks[2]) MenuRow("Colours: ${Tc.theme}", "The same themes as in the terminal") { showThemes = !showThemes }
+    if (showThemes && Tc.look != looks[2]) {
         for (t in remember { app.termchat.engine.themes() }) {
             Row(
                 Modifier.fillMaxWidth().clickable { m.useTheme(t.name) }.padding(horizontal = 16.dp, vertical = 10.dp),

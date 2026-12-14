@@ -1160,6 +1160,18 @@ pub fn themes() -> Vec<Theme> {
         .collect()
 }
 
+/// H11: the looks an app can take, the default first.
+#[uniffi::export]
+pub fn looks() -> Vec<String> {
+    termchat_engine::themes::LOOKS.map(String::from).to_vec()
+}
+
+/// H11: the "2000s" look's own colours, in the order of the theme slots.
+#[uniffi::export]
+pub fn classic_colors() -> Vec<u32> {
+    termchat_engine::themes::CLASSIC.to_vec()
+}
+
 /// "What's new": this build's CHANGELOG.md.
 #[uniffi::export]
 pub fn changelog() -> String {
