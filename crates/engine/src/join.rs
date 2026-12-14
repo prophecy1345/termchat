@@ -875,6 +875,48 @@ impl Engine {
 }
 
 impl Engine {
+    /// ADR-078: blocks `who` in every group of ours, or lifts it. Their new
+    /// posts never land (the first-read rule, as a moderation mute), and
+    /// nothing of theirs can open a private request. Keys and membership
+    /// keep working: a block is a filter, never a removal.
+    pub fn block_in_group(&mut self, who: Ed25519Key, on: bool) {
+        let known = self.data.group_blocked.contains(&who);
+        if on == known {
+            return;
+        }
+        if on {
+            self.data.group_blocked.push(who);
+        } else {
+            self.data.group_blocked.retain(|k| *k != who);
+        }
+        self.persist();
+    }
+
+    /// True while `who` is blocked in groups here; for the member actions.
+    pub fn blocked_in_group(&self, who: &Ed25519Key) -> bool {
+        self.data.group_blocked.contains(who)
+    }
+
+    /// ADR-078: sends `text` (shown to the user first, with where it goes)
+    /// to the relay of group `g` and blocks the author here, sent or not.
+    /// The report carries only our reader's credentials: the relay learns
+    /// the text, never who wrote it or whom it is about.
+    pub fn report_in_group(&mut self, g: usize, who: Ed25519Key, text: String) {
+        let Some(group) = self.data.groups.get(g) else {
+            return;
+        };
+        let reader = group.reader.clone();
+        if let Some(reader) = reader {
+            let frame = ClientFrame::Report {
+                recv_id: reader.recv_id,
+                token: reader.token,
+                text,
+            };
+            self.group_send(g, frame);
+        }
+        self.block_in_group(who, true);
+    }
+
     /// ADR-078: we are out of group `g`, by our own choice or not: every
     /// member who is no contact of ours leaves no pairwise key material
     /// here either, once nothing of ours still waits for them (the sweep).

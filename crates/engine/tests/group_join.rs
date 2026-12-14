@@ -6,6 +6,7 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use termchat_engine::{Engine, Setup};
+use termchat_proto::Ed25519Key;
 use termchat_relay::{Config, Limits};
 use tokio::net::TcpListener;
 
@@ -19,6 +20,23 @@ async fn start_relay() -> String {
         trusted_proxies: Vec::new(),
         db: None,
         reports: None,
+        limits: Limits {
+            queues_per_ip: termchat_relay::Rate::per(1000.0, 3600.0),
+            ..Limits::default()
+        },
+    };
+    tokio::spawn(termchat_relay::serve(listener, None, config));
+    url
+}
+
+async fn start_relay_with_reports(journal: &Path) -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("ws://127.0.0.1:{}/", listener.local_addr().unwrap().port());
+    let config = Config {
+        trust_proxy: false,
+        trusted_proxies: Vec::new(),
+        db: None,
+        reports: Some(journal.to_path_buf()),
         limits: Limits {
             queues_per_ip: termchat_relay::Rate::per(1000.0, 3600.0),
             ..Limits::default()
@@ -466,4 +484,98 @@ async fn a_joiner_who_leaves_leaves_no_sessions_anywhere() {
     })
     .await;
     assert!(e[0].index(&bob).is_none() && e[1].index(&alice).is_none());
+}
+
+/// ADR-078: a blocked member's posts go, the new ones never land, and no
+/// private request of theirs is heard; the group itself keeps working.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_blocked_member_is_silent_here_and_cannot_ask() {
+    let url = start_relay().await;
+    let dir = std::env::temp_dir().join(format!("termchat-joinblock-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut e = [engine(&dir, "alice", &url), engine(&dir, "bob", &url)];
+    pump(&mut e, |e| e.iter().all(|x| x.data.invite_queue.is_some())).await;
+    settle(&mut e).await;
+    let g = e[0].create_group("weekend").unwrap();
+    pump(&mut e, |e| {
+        e[0].data.groups.first().is_some_and(|g| g.reader.is_some())
+    })
+    .await;
+    let code = e[0].issue_group_code(g).unwrap();
+    e[1].join_group_with_code(&code, "robert").unwrap();
+    pump(&mut e, |e| members(&e[0]) == 2 && members(&e[1]) == 2).await;
+    e[1].send_group(0, "first").unwrap();
+    pump(&mut e, |e| said(&e[0], "first")).await;
+
+    // The block drops their new writes at first read, as a mute does.
+    let bob = e[1].me();
+    e[0].block_in_group(bob, true);
+    assert!(e[0].blocked_in_group(&bob));
+    e[1].send_group(0, "second").unwrap();
+    settle(&mut e).await;
+    settle(&mut e).await;
+    assert!(!said(&e[0], "second"), "a new post lands despite the block");
+    // Alice still writes, bob still reads: the group itself is untouched.
+    e[0].send_group(0, "anyone there").unwrap();
+    pump(&mut e, |e| said(&e[1], "anyone there")).await;
+
+    // No private request of theirs is heard either.
+    let invite = e[0].invite().unwrap();
+    e[1].add(&invite, false).unwrap();
+    settle(&mut e).await;
+    settle(&mut e).await;
+    assert!(e[0].index(&bob).is_none(), "a request row appeared");
+    // The block lifts cleanly.
+    e[0].block_in_group(bob, false);
+    assert!(!e[0].blocked_in_group(&bob));
+}
+
+/// ADR-078: a report carries the exact text and our reader's credentials to
+/// the group relay's journal, never who wrote it nor whom it is about; the
+/// author is blocked here either way.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_report_reaches_the_journal_and_blocks_the_author() {
+    let dir = std::env::temp_dir().join(format!("termchat-joinrep-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let journal = dir.join("termchat-reports.log");
+    let url = start_relay_with_reports(&journal).await;
+    let mut e = [engine(&dir, "alice", &url), engine(&dir, "bob", &url)];
+    pump(&mut e, |e| e.iter().all(|x| x.data.invite_queue.is_some())).await;
+    settle(&mut e).await;
+    let g = e[0].create_group("weekend").unwrap();
+    pump(&mut e, |e| {
+        e[0].data.groups.first().is_some_and(|g| g.reader.is_some())
+    })
+    .await;
+    let code = e[0].issue_group_code(g).unwrap();
+    e[1].join_group_with_code(&code, "robert").unwrap();
+    pump(&mut e, |e| members(&e[0]) == 2 && members(&e[1]) == 2).await;
+
+    let bob = e[1].me();
+    e[0].report_in_group(0, bob, "the exact words selected".into());
+    assert!(e[0].blocked_in_group(&bob));
+    let until = Instant::now() + Duration::from_secs(10);
+    while Instant::now() < until {
+        if let Ok(log) = std::fs::read_to_string(&journal)
+            && log.contains("the exact words selected")
+        {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        for x in e.iter_mut() {
+            while let Ok(ev) = x.events.try_recv() {
+                x.on_relay(ev);
+            }
+            x.tick();
+        }
+    }
+    let log = std::fs::read_to_string(&journal).unwrap();
+    assert!(log.contains("the exact words selected"), "journal: {log}");
+    // Nothing about the reporter or the reported is in it.
+    assert!(!log.contains(&hex(&e[0].me())), "journal names the reporter");
+    assert!(!log.contains(&hex(&bob)), "journal names the reported");
+}
+
+fn hex(key: &Ed25519Key) -> String {
+    key.iter().map(|b| format!("{b:02x}")).collect()
 }

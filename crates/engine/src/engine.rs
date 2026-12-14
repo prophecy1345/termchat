@@ -2944,6 +2944,7 @@ impl Engine {
         // Turned down, blocked, or a contact of another of our identities
         // writing to this one's invite queue: they must stay apart.
         let refused = self.data.rejected.contains(&sender)
+            || self.data.group_blocked.contains(&sender)
             || known.is_some_and(|i| self.data.contacts[i].blocked)
             || (known.is_some() && self.slot_for(&sender) != Some(slot));
         if refused {

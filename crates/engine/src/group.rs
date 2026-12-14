@@ -3157,6 +3157,26 @@ impl Engine {
             // are not mirrored in groups; mirror them if people miss them.
             return;
         }
+        // ADR-078: a member blocked here writes nothing any more, the same
+        // first-read rule as a mute. Keys, rosters and moderation pass.
+        if self.data.group_blocked.contains(&sender)
+            && matches!(
+                body,
+                Body::Message { .. }
+                    | Body::Poll { .. }
+                    | Body::Vote { .. }
+                    | Body::PollClose { .. }
+                    | Body::Event { .. }
+                    | Body::Rsvp { .. }
+                    | Body::EventChange { .. }
+                    | Body::Edit { .. }
+                    | Body::React { .. }
+                    | Body::File { .. }
+                    | Body::GroupProfile { .. }
+            )
+        {
+            return;
+        }
         // ADR-042, amendment 5: first-read time decides. Content of a muted
         // member never enters the visible history, while GroupLeave and the
         // author's own Delete still do. Expired writes naturally stop hiding.
