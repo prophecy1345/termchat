@@ -4,7 +4,7 @@
 
 use eframe::egui::{self, Color32, Mesh, Rect, Stroke, pos2, vec2};
 
-use crate::chat::Pal;
+use crate::chat::{Look, Pal};
 
 /// `a` moved towards `b` by `t` (0 to 1).
 pub fn mix(a: Color32, b: Color32, t: f32) -> Color32 {
@@ -33,6 +33,10 @@ fn gradient(painter: &egui::Painter, rect: Rect, a: Color32, b: Color32, across:
 pub fn backdrop(ui: &egui::Ui, p: &Pal, rect: Rect, floor: bool) {
     let painter = ui.painter_at(rect);
     painter.rect_filled(rect, 0, p.bg);
+    // H11: only the synth look has a glow and a floor.
+    if p.look != Look::Synth {
+        return;
+    }
     let top = Rect::from_min_max(rect.min, pos2(rect.max.x, rect.min.y + rect.height() * 0.6));
     gradient(&painter, top, mix(p.bg, p.mauve, 0.16), p.bg, false);
     if !floor {
@@ -59,8 +63,11 @@ pub fn backdrop(ui: &egui::Ui, p: &Pal, rect: Rect, floor: bool) {
     }
 }
 
-/// Faint scanlines over the whole window, like the site's.
-pub fn scanlines(ctx: &egui::Context) {
+/// Faint scanlines over the whole window, like the site's; synth look only.
+pub fn scanlines(ctx: &egui::Context, p: &Pal) {
+    if p.look != Look::Synth {
+        return;
+    }
     let rect = ctx.content_rect();
     let layer = egui::LayerId::new(egui::Order::Tooltip, egui::Id::unique("scanlines"));
     let painter = ctx.layer_painter(layer);
@@ -86,19 +93,37 @@ pub fn button(ui: &mut egui::Ui, p: &Pal, text: &str, size: egui::Vec2) -> egui:
         false => mix(c, Color32::BLACK, -lift),
     };
     let painter = ui.painter();
-    painter.rect_stroke(
-        rect.expand(2.0),
-        4,
-        Stroke::new(1.0, p.mauve.gamma_multiply(0.35)),
-        egui::StrokeKind::Outside,
-    );
-    gradient(painter, rect, shade(p.mauve), shade(p.pink), true);
+    let ink = match p.look {
+        Look::Synth => {
+            painter.rect_stroke(
+                rect.expand(2.0),
+                4,
+                Stroke::new(1.0, p.mauve.gamma_multiply(0.35)),
+                egui::StrokeKind::Outside,
+            );
+            gradient(painter, rect, shade(p.mauve), shade(p.pink), true);
+            p.bg
+        }
+        Look::Plain => {
+            painter.rect_filled(rect, p.round(4), shade(p.accent));
+            p.bg
+        }
+        Look::Classic => {
+            bevel(
+                painter,
+                rect,
+                shade(p.surface),
+                response.is_pointer_button_down_on(),
+            );
+            p.text
+        }
+    };
     painter.text(
         rect.center(),
         egui::Align2::CENTER_CENTER,
         text,
         egui::FontId::proportional(15.0),
-        p.bg,
+        ink,
     );
     if response.has_focus() {
         painter.rect_stroke(
@@ -109,6 +134,23 @@ pub fn button(ui: &mut egui::Ui, p: &Pal, text: &str, size: egui::Vec2) -> egui:
         );
     }
     response
+}
+
+/// A raised button face of the 2000s: light edges top and left, dark ones
+/// bottom and right; pressed, the other way round.
+fn bevel(painter: &egui::Painter, rect: Rect, face: Color32, pressed: bool) {
+    painter.rect_filled(rect, 0, face);
+    let (light, dark) = (Color32::WHITE, Color32::from_gray(64));
+    let (tl, br) = match pressed {
+        true => (dark, light),
+        false => (light, dark),
+    };
+    let s = |c| Stroke::new(1.0, c);
+    let (a, b) = (rect.shrink(0.5).min, rect.shrink(0.5).max);
+    painter.line_segment([a, pos2(b.x, a.y)], s(tl));
+    painter.line_segment([a, pos2(a.x, b.y)], s(tl));
+    painter.line_segment([pos2(a.x, b.y), b], s(br));
+    painter.line_segment([pos2(b.x, a.y), b], s(br));
 }
 
 /// `text` as a QR code in a `size` square, black on white so phones read it

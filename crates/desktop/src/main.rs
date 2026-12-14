@@ -58,7 +58,7 @@ fn main() -> eframe::Result {
             // Plain, so the lock screen has the theme too (ADR-008).
             let settings = Settings::load(&settings::path(&path));
             Pal::fonts(&cc.egui_ctx);
-            let pal = Pal::named(&settings.desktop_theme);
+            let pal = Pal::new(&settings.desktop_theme, &settings.desktop_look);
             pal.apply(&cc.egui_ctx);
             let tray = (!matches!(screen, Screen::Busy)).then(|| tray::Tray::new(cc));
             Ok(Box::new(App {
@@ -218,8 +218,10 @@ impl eframe::App for App {
             let before = self.settings.clone();
             let lock = chat.ui(ui, &self.pal, &mut self.settings);
             if self.settings != before {
-                if self.settings.desktop_theme != before.desktop_theme {
-                    self.pal = Pal::named(&self.settings.desktop_theme);
+                if self.settings.desktop_theme != before.desktop_theme
+                    || self.settings.desktop_look != before.desktop_look
+                {
+                    self.pal = Pal::new(&self.settings.desktop_theme, &self.settings.desktop_look);
                     self.pal.apply(ui.ctx());
                 }
                 if let Err(e) = self.settings.save(&settings::path(&self.path)) {
@@ -229,7 +231,7 @@ impl eframe::App for App {
             if lock {
                 self.lock();
             }
-            synth::scanlines(ui.ctx());
+            synth::scanlines(ui.ctx(), &self.pal);
             return;
         }
         let open = |engine| Screen::Main(Box::new(Chat::new(engine)));
@@ -269,7 +271,7 @@ impl eframe::App for App {
         if wiped {
             self.wiped(String::new());
         }
-        synth::scanlines(ui.ctx());
+        synth::scanlines(ui.ctx(), &self.pal);
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
@@ -351,7 +353,7 @@ fn first_run(
             egui::Frame::new()
                 .fill(pal.bg)
                 .stroke(egui::Stroke::new(1.0, pal.mauve.gamma_multiply(0.35)))
-                .corner_radius(6)
+                .corner_radius(pal.round(6))
                 .inner_margin(20)
                 .show(ui, |ui| {
                     ui.set_width(WIDTH);

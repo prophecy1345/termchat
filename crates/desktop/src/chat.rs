@@ -41,8 +41,20 @@ const JUMP_MARK_FOR: Duration = Duration::from_millis(1200);
 
 pub(crate) const MAKING_IDENTITY: &str = "making a new identity; its invite opens in a moment";
 
+/// H11: what the window looks like apart from its colours (`themes::LOOKS`).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Look {
+    /// Neon glow, grid floor, scanlines, gradient buttons.
+    Synth,
+    /// No effects: a flat background, soft corners.
+    Plain,
+    /// Grey chrome, square corners, raised buttons, its own colours.
+    Classic,
+}
+
 /// The colours the window uses, from a shared theme (`engine::themes`).
 pub struct Pal {
+    pub look: Look,
     pub bg: Color32,
     pub surface: Color32,
     pub line: Color32,
@@ -64,18 +76,36 @@ pub struct Pal {
 
 impl Pal {
     /// Unknown names give the first theme.
+    #[cfg(test)]
     pub fn named(name: &str) -> Self {
-        let c = themes::THEMES
-            .iter()
-            .find(|(n, _)| *n == name)
-            .unwrap_or(&themes::THEMES[0])
-            .1;
+        Self::new(name, themes::LOOKS[0])
+    }
+
+    /// A theme in a look; "2000s" brings its own colours. Unknown looks give
+    /// the first.
+    pub fn new(theme: &str, look: &str) -> Self {
+        let look = match look {
+            "plain" => Look::Plain,
+            "2000s" => Look::Classic,
+            _ => Look::Synth,
+        };
+        let c = match look {
+            Look::Classic => themes::CLASSIC,
+            _ => {
+                themes::THEMES
+                    .iter()
+                    .find(|(n, _)| *n == theme)
+                    .unwrap_or(&themes::THEMES[0])
+                    .1
+            }
+        };
         let rgb = |i: usize| {
             let [_, r, g, b] = c[i].to_be_bytes();
             Color32::from_rgb(r, g, b)
         };
         // Indices are `themes::SLOTS`.
         Self {
+            look,
             accent: rgb(0),
             bg: rgb(1),
             surface: rgb(2),
@@ -86,7 +116,11 @@ impl Pal {
             text: rgb(9),
             danger: rgb(14),
             mauve: rgb(11),
-            pink: crate::synth::mix(rgb(11), rgb(14), 0.5),
+            // Classic: the navy to blue of title bars of the time.
+            pink: match look {
+                Look::Classic => Color32::from_rgb(0x3a, 0x6e, 0xa5),
+                _ => crate::synth::mix(rgb(11), rgb(14), 0.5),
+            },
             warn: rgb(16),
             reactions: reactions::COLOURS.map(rgb),
             slots: std::array::from_fn(rgb),
@@ -111,6 +145,15 @@ impl Pal {
         }
         markdown::add_bold_font(&mut fonts);
         ctx.set_fonts(fonts);
+    }
+
+    /// A corner radius made for the synth look, in this look.
+    pub fn round(&self, synth: u8) -> u8 {
+        match self.look {
+            Look::Synth => synth,
+            Look::Plain => synth.max(4) * 2,
+            Look::Classic => 0,
+        }
     }
 
     /// A light background: the theme is a light one.
@@ -154,14 +197,59 @@ impl Pal {
         v.selection.bg_fill = self.mine;
         v.selection.stroke = Stroke::new(1.0, self.accent);
         v.widgets.noninteractive.bg_stroke = Stroke::new(1.0, self.line);
-        // Windows float in a violet glow, like the site's terminal.
-        v.window_shadow = egui::Shadow {
-            offset: [0, 10],
-            blur: 48,
-            spread: 0,
-            color: self.mauve.gamma_multiply(0.18),
-        };
-        v.window_stroke = Stroke::new(1.0, self.mauve.gamma_multiply(0.35));
+        match self.look {
+            // Windows float in a violet glow, like the site's terminal.
+            Look::Synth => {
+                v.window_shadow = egui::Shadow {
+                    offset: [0, 10],
+                    blur: 48,
+                    spread: 0,
+                    color: self.mauve.gamma_multiply(0.18),
+                };
+                v.window_stroke = Stroke::new(1.0, self.mauve.gamma_multiply(0.35));
+            }
+            Look::Plain => {
+                v.window_shadow = egui::Shadow {
+                    offset: [0, 6],
+                    blur: 24,
+                    spread: 0,
+                    color: Color32::from_black_alpha(60),
+                };
+                v.window_stroke = Stroke::new(1.0, self.line);
+            }
+            Look::Classic => {
+                v.window_shadow = egui::Shadow {
+                    offset: [2, 2],
+                    blur: 0,
+                    spread: 0,
+                    color: Color32::from_black_alpha(90),
+                };
+                v.window_stroke = Stroke::new(1.0, Color32::BLACK);
+                // Fields were white then, on grey chrome.
+                v.extreme_bg_color = self.theirs;
+                // Square, raised controls: a dark edge under every button.
+                for w in [
+                    &mut v.widgets.inactive,
+                    &mut v.widgets.hovered,
+                    &mut v.widgets.active,
+                    &mut v.widgets.open,
+                ] {
+                    w.bg_stroke = Stroke::new(1.0, self.dim);
+                }
+            }
+        }
+        let r = egui::CornerRadius::same(self.round(2));
+        v.window_corner_radius = egui::CornerRadius::same(self.round(6));
+        v.menu_corner_radius = r;
+        for w in [
+            &mut v.widgets.noninteractive,
+            &mut v.widgets.inactive,
+            &mut v.widgets.hovered,
+            &mut v.widgets.active,
+            &mut v.widgets.open,
+        ] {
+            w.corner_radius = r;
+        }
         ctx.set_visuals(v);
         // egui's default bar floats over the content and grows on hover,
         // covering message times and picker cells: give it its own column.
@@ -999,7 +1087,7 @@ impl Chat {
         };
         let r = egui::Frame::new()
             .fill(fill)
-            .corner_radius(4)
+            .corner_radius(p.round(4))
             .inner_margin(6)
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
@@ -1070,7 +1158,7 @@ impl Chat {
         };
         egui::Frame::new()
             .fill(fill)
-            .corner_radius(4)
+            .corner_radius(p.round(4))
             .inner_margin(6)
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
@@ -2598,7 +2686,7 @@ impl Chat {
                     ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
                         ui.horizontal(|ui| {
                             let file = ui
-                                .add(egui::Button::new(file_text).corner_radius(2))
+                                .add(egui::Button::new(file_text).corner_radius(p.round(2)))
                                 .on_hover_text(if ai {
                                     "A UTF-8 text file up to 256 KiB or an image up to 10 MiB"
                                 } else {
@@ -2613,7 +2701,7 @@ impl Chat {
                             let t = ui
                                 .add(
                                     egui::Button::new(timer_text)
-                                        .corner_radius(2)
+                                        .corner_radius(p.round(2))
                                         .min_size(egui::vec2(timer_width, 0.0)),
                                 )
                                 .on_hover_text(match at {
@@ -2650,7 +2738,7 @@ impl Chat {
                 egui::Frame::new()
                     .fill(v.extreme_bg_color)
                     .stroke(stroke)
-                    .corner_radius(4)
+                    .corner_radius(p.round(4))
                     .inner_margin(egui::Margin::symmetric(8, margin))
                     .show(ui, |ui| {
                         egui::ScrollArea::vertical()
@@ -2817,7 +2905,7 @@ impl Chat {
                     let r = egui::Frame::new()
                         .fill(p.surface)
                         .stroke(Stroke::new(1.0, p.accent))
-                        .corner_radius(4)
+                        .corner_radius(p.round(4))
                         .inner_margin(10)
                         .show(ui, |ui| ui.label(&t.text))
                         .response
@@ -3167,7 +3255,7 @@ fn messages(ui: &mut egui::Ui, p: &Pal, v: View) -> Option<Act> {
             ui.vertical_centered(|ui| {
                 egui::Frame::new()
                     .stroke(Stroke::new(1.0, p.line))
-                    .corner_radius(2)
+                    .corner_radius(p.round(2))
                     .inner_margin(6)
                     .show(ui, |ui| match text.strip_prefix("⚠ ") {
                         Some(rest) => sprites::labelled(
@@ -3243,7 +3331,7 @@ fn messages(ui: &mut egui::Ui, p: &Pal, v: View) -> Option<Act> {
                     true => Stroke::new(2.0, p.accent),
                     false => Stroke::NONE,
                 })
-                .corner_radius(4)
+                .corner_radius(p.round(4))
                 .inner_margin(egui::Margin::symmetric(10, 6))
                 .show(ui, |ui| {
                     // In a thread every answer is to its first message: no quote.
@@ -3914,6 +4002,15 @@ mod tests {
             Color32::from_rgb(0xc3, 0xe6, 0x6e)
         );
         assert_eq!(Pal::named("nope").bg, Pal::named(themes::THEMES[0].0).bg);
+        // H11: a look keeps the theme's colours, except 2000s with its own.
+        assert_eq!(Pal::new("nord", "plain").bg, Pal::named("nord").bg);
+        assert_eq!(Pal::new("nope", "nope").look, Look::Synth);
+        let classic = Pal::new("nord", "2000s");
+        assert_eq!(
+            (classic.look, classic.bg),
+            (Look::Classic, Color32::from_rgb(0xd4, 0xd0, 0xc8))
+        );
+        assert_eq!(classic.round(4), 0);
     }
 
     /// ADR-074: each channel keeps its own draft, new content goes to the

@@ -31,6 +31,8 @@ pub struct Settings {
     pub notify: bool,
     /// The desktop window's theme; it starts with the Android look (ADR-018).
     pub desktop_theme: String,
+    /// H11: the desktop window's look, one of `themes::LOOKS`.
+    pub desktop_look: String,
     /// Desktop: hide the window on close when the system tray supports it.
     pub keep_in_tray: bool,
     /// Minutes without input before the app locks itself (ADR-021).
@@ -61,6 +63,7 @@ impl Default for Settings {
             sound_file: None,
             notify: false,
             desktop_theme: "termchat".into(),
+            desktop_look: themes::LOOKS[0].into(),
             keep_in_tray: false,
             lock_minutes: 5,
             receipts: true,

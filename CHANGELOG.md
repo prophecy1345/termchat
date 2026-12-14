@@ -5,6 +5,9 @@ the desktop app.
 
 ## Unreleased
 
+- Desktop: **Settings → Appearance → Look** picks how the window looks:
+  **synth** (as before), **plain** without effects, or **2000s** with grey
+  window chrome, white fields and raised buttons. Nothing moves.
 - Terminal: run `termchat --plain` for screen readers. Each new message
   appears on its own line. Use `/chats` to choose a chat and `/help` for
   keyboard commands.

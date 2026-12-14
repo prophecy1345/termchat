@@ -33,6 +33,18 @@ pub fn name_slot(key: &[u8; 32]) -> usize {
     NAME_COLOURS[usize::from(key[0]) % NAME_COLOURS.len()]
 }
 
+/// How the desktop (and later Android) window looks, apart from its colours
+/// (H11). The first is the default; a look changes no layout, only colours,
+/// fonts, corners and effects.
+pub const LOOKS: [&str; 3] = ["synth", "plain", "2000s"];
+
+/// The "2000s" look's own colours, in the order of [`SLOTS`]: grey window
+/// chrome, white fields, a navy accent, as instant messengers had then.
+pub const CLASSIC: [u32; 17] = [
+    0x0a246a, 0xd4d0c8, 0xece9d8, 0xc1d2ee, 0xffffff, 0x808080, 0xd4d0c8, 0x808080, 0x5a5a5a,
+    0x000000, 0x404040, 0x0a246a, 0x008000, 0x8a6a00, 0xc00000, 0x008080, 0xb05000,
+];
+
 /// The first is the terminal client's default; the Android app starts with "termchat".
 #[rustfmt::skip]
 pub const THEMES: &[(&str, [u32; 17])] = &[

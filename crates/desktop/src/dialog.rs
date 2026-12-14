@@ -815,7 +815,7 @@ impl Chat {
                         egui::Frame::new()
                             .fill(p.bg)
                             .stroke(egui::Stroke::new(1.0, p.mauve.gamma_multiply(0.6)))
-                            .corner_radius(4)
+                            .corner_radius(p.round(4))
                             .inner_margin(12)
                             .show(ui, |ui| {
                                 ui.set_width(width - 26.0);
@@ -2670,19 +2670,38 @@ impl Chat {
                             .num_columns(2)
                             .spacing([24.0, 10.0])
                             .show(ui, |ui| {
-                                ui.label("Theme");
-                                egui::ComboBox::from_id_salt("theme")
+                                ui.label("Look");
+                                egui::ComboBox::from_id_salt("look")
                                     .width(220.0)
-                                    .selected_text(s.desktop_theme.as_str())
+                                    .selected_text(s.desktop_look.as_str())
                                     .show_ui(ui, |ui| {
-                                        for (name, _) in themes::THEMES {
+                                        for name in themes::LOOKS {
                                             ui.selectable_value(
-                                                &mut s.desktop_theme,
-                                                (*name).into(),
-                                                *name,
+                                                &mut s.desktop_look,
+                                                name.into(),
+                                                name,
                                             );
                                         }
                                     });
+                                ui.end_row();
+                                ui.label("Theme");
+                                // The 2000s look brings its own colours.
+                                ui.add_enabled_ui(s.desktop_look != themes::LOOKS[2], |ui| {
+                                    egui::ComboBox::from_id_salt("theme")
+                                        .width(220.0)
+                                        .selected_text(s.desktop_theme.as_str())
+                                        .show_ui(ui, |ui| {
+                                            for (name, _) in themes::THEMES {
+                                                ui.selectable_value(
+                                                    &mut s.desktop_theme,
+                                                    (*name).into(),
+                                                    *name,
+                                                );
+                                            }
+                                        });
+                                })
+                                .response
+                                .on_disabled_hover_text("The 2000s look has its own colours.");
                                 ui.end_row();
                                 ui.label("");
                                 ui.checkbox(&mut s.show_formatting, "Show formatting");
@@ -2891,7 +2910,7 @@ impl Chat {
                             egui::Button::new(RichText::new("Wipe everything").color(p.danger))
                                 .stroke(egui::Stroke::new(1.0, p.danger))
                                 .fill(p.surface)
-                                .corner_radius(4);
+                                .corner_radius(p.round(4));
                         if ui.add_sized([ui.available_width(), 36.0], wipe).clicked() {
                             next = Some(Dialog::Wipe {
                                 typed: String::new(),
@@ -3029,7 +3048,7 @@ impl Chat {
                         section(ui, p, "AI contacts");
                         egui::Frame::new()
                             .stroke(egui::Stroke::new(1.0, p.line))
-                            .corner_radius(6)
+                            .corner_radius(p.round(6))
                             .inner_margin(8)
                             .show(ui, |ui| {
                                 egui::ScrollArea::vertical()
@@ -3584,7 +3603,7 @@ fn wide(ui: &mut egui::Ui, p: &Pal, text: &str) -> bool {
     let button = egui::Button::new(RichText::new(text).size(14.0))
         .fill(p.theirs)
         .stroke(egui::Stroke::new(1.0, p.line))
-        .corner_radius(4);
+        .corner_radius(p.round(4));
     ui.add_sized([ui.available_width(), 36.0], button).clicked()
 }
 
@@ -3637,7 +3656,7 @@ pub enum AdminChange {
 fn row(ui: &mut egui::Ui, p: &Pal, add: impl FnOnce(&mut egui::Ui)) {
     egui::Frame::new()
         .fill(p.bg)
-        .corner_radius(4)
+        .corner_radius(p.round(4))
         .inner_margin(egui::Margin::symmetric(10, 8))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
