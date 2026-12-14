@@ -307,7 +307,11 @@ fn unlock_screen(
                 .desired_width(WIDTH)
                 .margin(egui::Margin::symmetric(14, 12)),
         );
-        field.request_focus();
+        // Asked every frame, the IME on Wayland is disabled and enabled
+        // again each frame and typing lags.
+        if !field.has_focus() {
+            field.request_focus();
+        }
         ui.add_space(12.0);
         go = synth::button(ui, pal, "Unlock", egui::vec2(WIDTH, 40.0)).clicked();
         ui.add_space(10.0);
