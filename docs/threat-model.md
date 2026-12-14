@@ -182,7 +182,10 @@ that shows when someone was active, for as long as Prometheus keeps it.
   Replacing the whole string can lead to a different admin. A malicious
   admin can add accomplices, sign key names wrongly, split or abandon the
   group and disclose its content: the roster's signature is no substitute
-  for independent verification. Blocking a member and reporting one are
+  for independent verification. The joiner's linked devices come in
+  through the main admin: the joiner's primary sends it their signed device
+  list, so the admin learns those device keys, as with a contact's devices,
+  and the relay sees one more reader for each. Blocking a member and reporting one are
   local to the device, as with contacts; the relay receives exactly the
   written text, without names or history.
 - **Group events** (ADR-066). Titles, places, times, answers and the
