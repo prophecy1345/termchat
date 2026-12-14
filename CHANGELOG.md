@@ -3,6 +3,15 @@
 Shown inside termchat.app: Ctrl+P, n in the terminal, Settings → What's new in
 the desktop app.
 
+## 0.81.1
+
+- Desktop: a secret's line ("Secret sent", "Secret" with **Show**) showed
+  as an empty bubble. Fixed.
+- `termchat recv` and bots built on it no longer get the word "Secret" for
+  a secret sent once; the secret itself never reached them.
+- Guide: a one-hour SSH certificate after a yes in termchat, with
+  `termchat ask` and `ssh-keygen -s`.
+
 ## 0.81.0
 
 - **Send once.** For a Wi-Fi password, a door code or a one-time login: in a

@@ -1,0 +1,1 @@
+Desktop: the line of a secret sent once no longer shows as an empty bubble. termchat recv no longer passes the word "Secret" to bots.
