@@ -517,6 +517,10 @@ pub struct Group {
     /// alone until slice B: never announced to our linked devices.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub joined_by_code: bool,
+    /// ADR-078, amendment 1: the level each code joiner announced, kept by
+    /// the issuer, who has no contact row to read it from.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub member_levels: Vec<(Ed25519Key, u16)>,
     /// Group messages missing, as last shown (ADR-030, section 6).
     pub missed: u64,
     /// ADR-030 amendment 1: unreadable group messages, as last shown.

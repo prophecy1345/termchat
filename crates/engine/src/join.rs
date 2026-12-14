@@ -246,6 +246,9 @@ impl Engine {
             if let Some(g) = self.data.groups.iter().position(|x| x.id == a.group) {
                 self.data.groups[g].asking.retain(|k| *k != a.applicant);
                 self.data.groups[g]
+                    .member_levels
+                    .retain(|(k, _)| *k != a.applicant);
+                self.data.groups[g]
                     .readers
                     .retain(|(k, _)| *k != a.applicant);
                 if let Some(grant) = &a.grant {
@@ -341,6 +344,9 @@ impl Engine {
             answer: None,
         });
         self.data.groups[g].asking.push(sender);
+        let levels = &mut self.data.groups[g].member_levels;
+        levels.retain(|(k, _)| *k != sender);
+        levels.push((sender, level));
         // ADR-078 2.3: persisted first; a failed save stops the work.
         if !self.persist() {
             return;

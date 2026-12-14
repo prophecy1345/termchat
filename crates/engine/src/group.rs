@@ -4613,6 +4613,7 @@ impl Engine {
             group.since.retain(|(k, _)| !gone.contains(k));
             group.shared.retain(|k| !gone.contains(k));
             group.readers.retain(|(k, _)| !gone.contains(k));
+            group.member_levels.retain(|(k, _)| !gone.contains(k));
         }
         self.start_group_session(g);
     }
@@ -5744,9 +5745,22 @@ impl Engine {
         self.data.groups[g].members().iter().all(|m| {
             m.ed25519 == me
                 || self
-                    .index(&m.ed25519)
-                    .is_some_and(|i| self.data.contacts[i].understands >= proto::DEVICES_LEVEL)
+                    .member_level(g, &m.ed25519)
+                    .is_some_and(|l| l >= proto::DEVICES_LEVEL)
         })
+    }
+
+    /// What `who` understands: from their contact row, or, for a code
+    /// joiner, the level they announced to us (ADR-078, amendment 1).
+    fn member_level(&self, g: usize, who: &Ed25519Key) -> Option<u16> {
+        match self.index(who) {
+            Some(i) => Some(self.data.contacts[i].understands),
+            None => self.data.groups[g]
+                .member_levels
+                .iter()
+                .find(|(k, _)| k == who)
+                .map(|(_, l)| *l),
+        }
     }
 
     /// Admin: `who`'s device list changed. New devices get readers and
@@ -6327,8 +6341,8 @@ impl Engine {
             || group.members().iter().all(|m| {
                 m.ed25519 == me
                     || self
-                        .index(&m.ed25519)
-                        .is_some_and(|i| self.data.contacts[i].understands >= proto::ADMINS_LEVEL)
+                        .member_level(g, &m.ed25519)
+                        .is_some_and(|l| l >= proto::ADMINS_LEVEL)
             })
     }
 

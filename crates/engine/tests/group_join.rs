@@ -582,3 +582,45 @@ async fn a_report_reaches_the_journal_and_blocks_the_author() {
 fn hex(key: &Ed25519Key) -> String {
     key.iter().map(|b| format!("{b:02x}")).collect()
 }
+
+/// ADR-078, amendment 1: a code join must not shut the admin's own linked
+/// devices out. The issuer knows the joiner's level from the request, so
+/// the group still welcomes linked devices (the 0.84.0 regression).
+#[tokio::test(flavor = "multi_thread")]
+async fn the_admins_new_device_still_enters_after_a_code_join() {
+    let url = start_relay().await;
+    let dir = std::env::temp_dir().join(format!("termchat-joinwelcome-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut e = vec![engine(&dir, "alice", &url), engine(&dir, "bob", &url)];
+    pump(&mut e, |e| e.iter().all(|x| x.data.invite_queue.is_some())).await;
+    settle(&mut e).await;
+    let g = e[0].create_group("weekend").unwrap();
+    pump(&mut e, |e| {
+        e[0].data.groups.first().is_some_and(|g| g.reader.is_some())
+    })
+    .await;
+    let code = e[0].issue_group_code(g).unwrap();
+    e[1].join_group_with_code(&code, "robert").unwrap();
+    pump(&mut e, |e| members(&e[0]) == 2 && members(&e[1]) == 2).await;
+    settle(&mut e).await;
+
+    // Alice links a laptop: it takes its own invite to her group.
+    e.push(engine(&dir, "alaptop", &url));
+    pump(&mut e, |e| e[2].data.invite_queue.is_some()).await;
+    let link = e[2].link_code().unwrap();
+    let at_primary = e[0].add_device(&link).unwrap();
+    pump(&mut e, |e| e[2].pending_link().is_some()).await;
+    let at_laptop = e[2].pending_link().unwrap();
+    e[2].confirm_link(at_laptop);
+    e[0].confirm_link(at_primary);
+    pump(&mut e, |e| {
+        e[2].data
+            .groups
+            .first()
+            .is_some_and(|g| g.reader.is_some() && !g.left)
+    })
+    .await;
+    // And it reads the group: Bob writes, the laptop sees it.
+    e[1].send_group(0, "hi laptop").unwrap();
+    pump(&mut e, |e| said(&e[2], "hi laptop")).await;
+}
