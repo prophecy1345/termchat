@@ -50,7 +50,12 @@ fuzz_target!(|text: &str| {
                 } => {
                     assert!(reference.starts_with(':') && reference.ends_with(':'));
                     assert!(!name.is_empty());
-                    checked(&reference) + checked(&name) + pack.map_or(0, |pack| checked(&pack))
+                    checked(&name);
+                    if let Some(pack) = &pack {
+                        checked(pack);
+                    }
+                    // name and pack are cut out of reference: count its bytes once
+                    checked(&reference)
                 }
             };
         }
