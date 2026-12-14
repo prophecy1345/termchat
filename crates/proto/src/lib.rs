@@ -949,6 +949,19 @@ pub enum Body {
         full: bool,
         invite: Option<Box<GroupJoinInvite>>,
     },
+    /// ADR-078, amendment 1: a code joiner's primary to the group's main
+    /// admin over the reader: its own signed device list, for this group.
+    GroupMemberDevices {
+        group: GroupId,
+        list: DeviceList,
+    },
+    /// ADR-078, amendment 1: the main admin to a code joiner's primary, one
+    /// per new linked device; the primary forwards it, unchanged, to `device`.
+    GroupDeviceGrant {
+        group: GroupId,
+        device: Ed25519Key,
+        invite: Box<GroupJoinInvite>,
+    },
     /// A kind this version does not know, from a newer client (ADR-025): its
     /// `seq` counts, nothing is shown. Never on the wire; keep it last, and
     /// put new kinds above it.
@@ -981,7 +994,7 @@ pub const MAX_GROUP_MEMBERS: usize = 32;
 pub const GROUP_ICON_COUNT: u8 = 15;
 
 /// Kinds of `Body` on the wire: every variant but `Unknown`.
-const KNOWN_KINDS: u32 = 64;
+const KNOWN_KINDS: u32 = 66;
 
 pub const GROUP_LABELS_LEVEL: u16 = 17;
 pub const MAX_GROUP_LABELS: usize = 16;
@@ -1000,6 +1013,9 @@ pub const SLOW_MODE_SECS: [u16; 7] = [0, 10, 30, 60, 300, 900, 3600];
 pub const ONCE_LEVEL: u16 = 21;
 /// ADR-078: the level from which group join codes are issued and taken.
 pub const GROUP_JOIN_LEVEL: u16 = 22;
+/// ADR-078, amendment 1: the level from which a code joiner's linked
+/// devices follow it into the group.
+pub const GROUP_DEVICES_LEVEL: u16 = 23;
 /// ADR-077: the longest secret shown once, in bytes.
 pub const MAX_ONCE_BYTES: usize = 1024;
 /// The implicit `#general` channel's reserved id.
@@ -1157,8 +1173,9 @@ pub fn check_group_labels(seq: u64, labels: &[GroupLabel]) -> Result<(), Error> 
 /// 17 = group mention labels (ADR-072), 18 = group channels,
 /// 19 = announcement channels (ADR-074 I17), 20 = slow mode and stage
 /// speakers (ADR-074 I16), 21 = secrets shown once (ADR-077),
-/// 22 = joining a group with a one-time code (ADR-078).
-pub const UNDERSTANDS: u16 = GROUP_JOIN_LEVEL;
+/// 22 = joining a group with a one-time code (ADR-078), 23 = a code
+/// joiner's linked devices (ADR-078, amendment 1).
+pub const UNDERSTANDS: u16 = GROUP_DEVICES_LEVEL;
 
 /// The level from which a contact and our own devices take a status (ADR-068).
 pub const STATUS_LEVEL: u16 = 15;
@@ -1813,6 +1830,8 @@ fn direct_only(body: &Body) -> bool {
             // ADR-078: join traffic is one to one over Olm alone.
             | Body::GroupJoinRequest { .. }
             | Body::GroupJoinResult { .. }
+            | Body::GroupMemberDevices { .. }
+            | Body::GroupDeviceGrant { .. }
     )
 }
 
@@ -2186,26 +2205,45 @@ fn check_body(body: &Body) -> Result<(), Error> {
         }
         Body::GroupJoinResult { full, invite } => match (full, invite) {
             (true, None) => Ok(()),
-            (false, Some(invite)) => {
-                if invite.send_id == [0; 16] {
-                    return Err(Error::Malformed);
-                }
-                invite.roster.check()?;
-                // Empty like an invite's: a single-admin group has no lists yet.
-                if !invite.admins.is_empty() {
-                    check_admin_chain(&invite.roster.group, &invite.admins)?;
-                }
-                match &invite.moderators {
-                    Some(list) if list.group == invite.roster.group => list.check(),
-                    Some(_) => Err(Error::Malformed),
-                    None => Ok(()),
-                }?;
-                check_urls(&invite.relay_url, invite.onion_url.as_deref())
-            }
+            (false, Some(invite)) => check_join_invite(invite),
             _ => Err(Error::Malformed),
         },
+        Body::GroupMemberDevices { group, list } => {
+            if *group == [0; 16] {
+                return Err(Error::Malformed);
+            }
+            list.check()
+        }
+        Body::GroupDeviceGrant {
+            group,
+            device,
+            invite,
+        } => {
+            if invite.roster.group != *group || *device == [0; 32] {
+                return Err(Error::Malformed);
+            }
+            check_join_invite(invite)
+        }
         _ => Ok(()),
     }
+}
+
+/// ADR-078: what a join result or a device grant carries, checked alike.
+fn check_join_invite(invite: &GroupJoinInvite) -> Result<(), Error> {
+    if invite.send_id == [0; 16] {
+        return Err(Error::Malformed);
+    }
+    invite.roster.check()?;
+    // Empty like an invite's: a single-admin group has no lists yet.
+    if !invite.admins.is_empty() {
+        check_admin_chain(&invite.roster.group, &invite.admins)?;
+    }
+    match &invite.moderators {
+        Some(list) if list.group == invite.roster.group => list.check(),
+        Some(_) => Err(Error::Malformed),
+        None => Ok(()),
+    }?;
+    check_urls(&invite.relay_url, invite.onion_url.as_deref())
 }
 
 /// Number of chunks a file of `size` bytes takes.
@@ -2523,6 +2561,10 @@ mod tests {
         assert_eq!(raw[head.len()], 62);
         let raw = postcard::to_allocvec(&with(join_result(false))).unwrap();
         assert_eq!(raw[head.len()], 63);
+        let raw = postcard::to_allocvec(&with(member_devices())).unwrap();
+        assert_eq!(raw[head.len()], 64);
+        let raw = postcard::to_allocvec(&with(device_grant())).unwrap();
+        assert_eq!(raw[head.len()], 65);
         assert_eq!(u32::from(raw[head.len()]), KNOWN_KINDS - 1);
     }
 
@@ -3317,6 +3359,86 @@ mod tests {
             reply_send_id: [9; 16],
         };
         assert!(with(long_nick).to_padded().is_err());
+    }
+
+    fn member_devices() -> Body {
+        Body::GroupMemberDevices {
+            group: [7; 16],
+            list: devices(2),
+        }
+    }
+
+    fn device_grant() -> Body {
+        let Body::GroupJoinResult {
+            invite: Some(invite),
+            ..
+        } = join_result(false)
+        else {
+            unreachable!()
+        };
+        Body::GroupDeviceGrant {
+            group: [7; 16],
+            device: [2; 32],
+            invite,
+        }
+    }
+
+    /// ADR-078, amendment 1: the device bodies are one to one, exact and
+    /// bounded, and a grant belongs to the group it names.
+    #[test]
+    fn group_device_bodies_roundtrip_and_validate() {
+        for body in [member_devices(), device_grant()] {
+            let inner = with(body.clone());
+            assert_eq!(Inner::from_padded(&inner.to_padded().unwrap()), Ok(inner));
+            assert!(group_with(body.clone()).to_padded().is_err());
+            for wrapped in [
+                Body::Copy {
+                    contact: [4; 32],
+                    body: Box::new(body.clone()),
+                },
+                Body::Note {
+                    body: Box::new(body.clone()),
+                },
+            ] {
+                assert!(with(wrapped).to_padded().is_err());
+            }
+        }
+        // A list that fails its own check: too many devices, or no group.
+        let too_many = Body::GroupMemberDevices {
+            group: [7; 16],
+            list: devices(MAX_DEVICES as u8 + 1),
+        };
+        assert!(with(too_many).to_padded().is_err());
+        let no_group = Body::GroupMemberDevices {
+            group: [0; 16],
+            list: devices(2),
+        };
+        assert!(with(no_group).to_padded().is_err());
+        // A grant for another group, for no device, or with a bad invite.
+        let Body::GroupDeviceGrant { invite, .. } = device_grant() else {
+            unreachable!()
+        };
+        let other = Body::GroupDeviceGrant {
+            group: [9; 16],
+            device: [2; 32],
+            invite: invite.clone(),
+        };
+        assert!(with(other).to_padded().is_err());
+        let nobody = Body::GroupDeviceGrant {
+            group: [7; 16],
+            device: [0; 32],
+            invite: invite.clone(),
+        };
+        assert!(with(nobody).to_padded().is_err());
+        let no_queue = Body::GroupDeviceGrant {
+            group: [7; 16],
+            device: [2; 32],
+            invite: Box::new(GroupJoinInvite {
+                send_id: [0; 16],
+                ..*invite
+            }),
+        };
+        assert!(with(no_queue).to_padded().is_err());
     }
 
     /// ADR-078: halves of a result are refused, and so is junk in the rest.
