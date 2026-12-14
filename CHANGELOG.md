@@ -3,7 +3,7 @@
 Shown inside termchat.app: Ctrl+P, n in the terminal, Settings → What's new in
 the desktop app.
 
-## Unreleased
+## 0.85.0
 
 - **Linked devices follow a code join.** After joining a group with a code,
   your other devices get the group too, through the group's main admin and
