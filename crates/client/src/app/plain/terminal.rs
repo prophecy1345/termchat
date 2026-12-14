@@ -53,7 +53,8 @@ impl Terminal {
         self.alternate = true;
         match m.engine.open_once(m.selected, row) {
             Ok(text) => {
-                let safe = Zeroizing::new(engine::clean(&text));
+                // Raw mode: a bare LF would not return to the line start.
+                let safe = Zeroizing::new(engine::clean(&text).replace('\n', "\r\n"));
                 write!(
                     stdout(),
                     "Secret. Enter or Esc closes this window.\r\n{}",
