@@ -3,6 +3,13 @@
 Shown inside termchat.app: Ctrl+P, n in the terminal, Settings → What's new in
 the desktop app.
 
+## 0.84.1
+
+- **Linked devices enter groups after a code join.** Once someone had
+  joined a group with a code, the main admin no longer let anyone's new
+  linked devices into that group, their own included, and could not make
+  the first helper admin. Both work again.
+
 ## 0.84.0
 
 - **Joining a group with a one-time code.** The group's main admin presses

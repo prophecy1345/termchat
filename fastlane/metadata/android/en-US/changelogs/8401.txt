@@ -1,0 +1,1 @@
+After someone joined a group with a code, new linked devices could not enter that group, and the first helper admin could not be made. Both work again.
