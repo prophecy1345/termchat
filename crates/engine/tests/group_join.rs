@@ -371,8 +371,11 @@ async fn a_removed_joiner_leaves_no_sessions_anywhere() {
 
 /// ADR-078, slice A: a device linked after the join must not receive the
 /// group; the member is told why, word for word.
+/// ADR-078, amendment 1: a joiner's linked device follows it into the
+/// group through its primary, with no contact made anywhere, and reads
+/// and writes there.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_linked_device_does_not_follow_a_code_join() {
+async fn a_linked_device_follows_a_code_join() {
     let url = start_relay().await;
     let dir = std::env::temp_dir().join(format!("termchat-joinlink-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
@@ -388,8 +391,7 @@ async fn a_linked_device_does_not_follow_a_code_join() {
     e[1].join_group_with_code(&code, "robert").unwrap();
     pump(&mut e, |e| members(&e[0]) == 2 && members(&e[1]) == 2).await;
 
-    // Bob links a laptop. Even once everything settles, the laptop has no
-    // trace of the group: no row, no pending join, no invite.
+    // Bob links a laptop after the join.
     e.push(engine(&dir, "laptop", &url));
     pump(&mut e, |e| e[2].data.invite_queue.is_some()).await;
     let link = e[2].link_code().unwrap();
@@ -399,22 +401,38 @@ async fn a_linked_device_does_not_follow_a_code_join() {
     e[2].confirm_link(at_laptop);
     e[1].confirm_link(at_primary);
     pump(&mut e, |e| {
-        e[2].data.devices.is_some() && e[1].data.devices.is_some()
+        e[2].data
+            .groups
+            .first()
+            .is_some_and(|g| g.reader.is_some() && !g.left)
     })
     .await;
-    settle(&mut e).await;
-    settle(&mut e).await;
-    assert!(e[2].data.groups.is_empty(), "laptop has a group");
-    assert!(e[2].data.pending_group_joins.is_empty());
-    assert!(e[2].data.group_invites.is_empty());
-    // Bob's primary is still in, with both devices listed nowhere but the
-    // member count unchanged: the laptop is not a member.
-    assert_eq!(members(&e[1]), 2);
-    // The exact slice-A line stands in the joined group on the primary.
-    assert!(said(
-        &e[1],
-        "Only this device joined. Your other devices will follow in a later version."
-    ));
+    let laptop = e[2].me();
+    let (alice, bob) = (e[0].me(), e[1].me());
+    // Still no contact rows between Alice and Bob's devices.
+    assert!(e[0].index(&bob).is_none());
+    assert!(e[0].index(&laptop).is_none());
+    assert!(e[2].index(&alice).is_none());
+    assert!(e[2].data.groups[0].joined_by_code);
+    // Alice published the laptop as Bob's, from Bob's own signature.
+    pump(&mut e, |e| {
+        e[0].data.groups[0]
+            .member_devices
+            .iter()
+            .any(|(m, l, _)| *m == bob && l.devices.iter().any(|d| d.ed25519 == laptop))
+    })
+    .await;
+    assert_eq!(
+        members(&e[0]),
+        2,
+        "the laptop is Bob's device, not a member"
+    );
+
+    // Both ways: Alice writes, the laptop reads; the laptop writes, Alice reads.
+    e[0].send_group(0, "hi laptop").unwrap();
+    pump(&mut e, |e| said(&e[2], "hi laptop")).await;
+    e[2].send_group(0, "hi from the laptop").unwrap();
+    pump(&mut e, |e| said(&e[0], "hi from the laptop")).await;
 }
 
 /// ADR-078: a full group spends the code with the bare `full` word; the

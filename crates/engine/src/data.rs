@@ -521,6 +521,14 @@ pub struct Group {
     /// the issuer, who has no contact row to read it from.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub member_levels: Vec<(Ed25519Key, u16)>,
+    /// ADR-078, amendment 1, main admin: code joiners' own signed device
+    /// lists, for the members who have no contact row here.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub code_lists: Vec<DeviceList>,
+    /// ADR-078, amendment 1, joiner: our device list's `no` last sent to the
+    /// main admin, and when.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub devices_sent: Option<(u64, u64)>,
     /// Group messages missing, as last shown (ADR-030, section 6).
     pub missed: u64,
     /// ADR-030 amendment 1: unreadable group messages, as last shown.

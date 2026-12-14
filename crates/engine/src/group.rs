@@ -1911,6 +1911,9 @@ impl Engine {
                 if let Some(c) = self.owner_of_device(&who) {
                     let key = self.data.contacts[c].key;
                     self.transmit_device(&key, who, body);
+                } else if let Some(owner) = self.code_owner(&who) {
+                    // ADR-078, amendment 1: through the joiner's primary.
+                    self.send_device_grant(g, owner, who, body);
                 }
             }
         }
@@ -1932,7 +1935,7 @@ impl Engine {
         match self.owner_of_device(k) {
             Some(c) => self.data.contacts[c].key,
             None if self.lists(k) => self.identity_key(),
-            None => *k,
+            None => self.code_owner(k).unwrap_or(*k),
         }
     }
 
@@ -2574,7 +2577,10 @@ impl Engine {
                     }
                     // A reader nobody waits for any more (a lapsed join, a
                     // since-removed invite): hand it back, tell nobody.
-                    if self.index(&who).is_none() && self.owner_of_device(&who).is_none() {
+                    if self.index(&who).is_none()
+                        && self.owner_of_device(&who).is_none()
+                        && self.code_owner(&who).is_none()
+                    {
                         self.data.groups[g].readers.retain(|(k, _)| *k != who);
                         self.remove_reader(g, recv_id);
                         return self.persist_unit();
@@ -2909,7 +2915,17 @@ impl Engine {
         let got = self.core().decrypt_on_reader(envelope);
         if let Ok(r) = got {
             let restart = self.restart_of(&r);
-            self.group_from_reader(r.sender, r.body);
+            match r.body {
+                Body::GroupMemberDevices { group, list } => {
+                    self.hear_member_devices(g, r.sender, group, list)
+                }
+                Body::GroupDeviceGrant {
+                    group,
+                    device,
+                    invite,
+                } => self.forward_device_grant(g, r.sender, group, device, *invite),
+                body => self.group_from_reader(r.sender, body),
+            }
             if let Some(device) = restart {
                 self.reshare_after_restart(device);
             }
@@ -5736,6 +5752,7 @@ impl Engine {
         }
         self.index(who)
             .and_then(|i| self.data.contacts[i].their_devices.clone())
+            .or_else(|| self.code_list(who).cloned())
     }
 
     /// Whether linked devices may take part in group `g`: every member we
@@ -6609,7 +6626,13 @@ impl Engine {
     /// `body` to device `who` of group `g`: over a chat if we have one, else
     /// through their reader (ADR-042, amendment 2), at `at` when the roster
     /// no longer names it, as on a move.
-    fn group_tell_in(&mut self, g: usize, who: &Ed25519Key, body: Body, at: Option<QueueId>) {
+    pub(super) fn group_tell_in(
+        &mut self,
+        g: usize,
+        who: &Ed25519Key,
+        body: Body,
+        at: Option<QueueId>,
+    ) {
         if self.has_chat(who) {
             return self.group_tell(who, body);
         }
@@ -6757,7 +6780,7 @@ fn empty_roster(group: GroupId) -> Roster {
     }
 }
 
-fn verify_roster(r: &Roster) -> Result<(), termchat_core::Error> {
+pub(super) fn verify_roster(r: &Roster) -> Result<(), termchat_core::Error> {
     termchat_core::verify_roster(&r.admin, &r.signed_bytes(), &r.signature)
 }
 
