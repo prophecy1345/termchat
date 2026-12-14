@@ -345,20 +345,7 @@ fun Group(m: Model, index: UInt, target: JumpTarget? = null) {
         if (picked == null && g.ownMutedUntil == null && repliesOnly) {
             Text("Only admins can post. Reply in a thread.", style = Tc.small, modifier = Modifier.padding(12.dp))
         }
-        // ADR-074 I16: slow mode, with a once-a-second count after our own post.
-        val slow = channels.firstOrNull { it.id == channel && it.slow.toInt() > 0 }
-        if (!repliesOnly && picked == null && g.ownMutedUntil == null && slow != null) {
-            val wait = slow.slowWait
-            if (wait != null) LaunchedEffect(wait) {
-                kotlinx.coroutines.delay(1000)
-                m.changed()
-            }
-            Text(
-                if (wait != null) "Slow mode: next message in $wait s" else "Slow mode: one message every ${slowLabel(slow.slow)}",
-                style = Tc.small.copy(color = Tc.dim),
-                modifier = Modifier.padding(start = 12.dp, end = 12.dp, top = 6.dp),
-            )
-        }
+        if (!repliesOnly && picked == null && g.ownMutedUntil == null) SlowLine(m, channels.firstOrNull { it.id == channel })
         if (!repliesOnly && picked == null && g.ownMutedUntil == null && channel != FORMER_CHANNELS) Row(Modifier.fillMaxWidth().padding(12.dp), verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             if (g.expiresIn != null) IconText("timer", span(g.expiresIn), Tc.small, Tc.lime)
             Box(
@@ -863,6 +850,22 @@ private fun InviteToGroup(m: Model, g: GroupView, close: () -> Unit) {
             }
         },
         confirmButton = { Flat("Close", color = Tc.dim, onClick = close) },
+    )
+}
+
+/** ADR-074 I16: slow mode above a message box, with a once-a-second count after our own post. */
+@Composable
+fun SlowLine(m: Model, channel: app.termchat.engine.ChannelView?) {
+    if (channel == null || channel.slow.toInt() == 0) return
+    val wait = channel.slowWait
+    if (wait != null) LaunchedEffect(wait) {
+        kotlinx.coroutines.delay(1000)
+        m.changed()
+    }
+    Text(
+        if (wait != null) "Slow mode: next message in $wait s" else "Slow mode: one message every ${slowLabel(channel.slow)}",
+        style = Tc.small.copy(color = Tc.dim),
+        modifier = Modifier.padding(start = 12.dp, end = 12.dp, top = 6.dp),
     )
 }
 

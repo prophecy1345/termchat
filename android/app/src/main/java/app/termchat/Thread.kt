@@ -35,9 +35,10 @@ fun ThreadScreen(m: Model, thread: Screen.Thread) {
         LaunchedEffect(Unit) { back() }
         return
     }
-    val repliesOnly = runCatching {
-        a.groupChannels(thread.index).any { it.id == msgs.first().channel && it.repliesOnly }
-    }.getOrDefault(false)
+    val channel = runCatching {
+        a.groupChannels(thread.index).firstOrNull { it.id == msgs.first().channel }
+    }.getOrNull()
+    val repliesOnly = channel?.repliesOnly == true
     val context = LocalContext.current
     val fail: (Throwable) -> Unit = { m.note = it.message ?: "$it" }
     val place = Place.Group(thread.index)
@@ -200,6 +201,7 @@ fun ThreadScreen(m: Model, thread: Screen.Thread) {
                 Text("Muted until ${laterAt(context, end)}", style = Tc.mono.copy(color = Tc.warn))
             }
         }
+        if (group?.ownMutedUntil == null) SlowLine(m, channel)
         if (group?.ownMutedUntil == null) Row(Modifier.fillMaxWidth().padding(12.dp), verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             Field(text, updateText, "Answer in the thread", Modifier.weight(1f).heightIn(min = 48.dp).focusRequester(focus), singleLine = false, maxLines = 6)
             Flat(if (edit != null) "Save" else "Send", enabled = text.text.isNotBlank(), color = Tc.lime, modifier = Modifier.height(48.dp)) {
