@@ -8,6 +8,9 @@ the desktop app.
 - Desktop: **Settings → Appearance → Look** picks how the window looks:
   **synth** (as before), **plain** without effects, or **2000s** with grey
   window chrome, white fields and raised buttons. Nothing moves.
+- Android: **Settings → Look** has the same three looks: synth (as before),
+  plain with a sans-serif font and soft corners, and 2000s with its own
+  colours and square corners.
 - Terminal: run `termchat --plain` for screen readers. Each new message
   appears on its own line. Use `/chats` to choose a chat and `/help` for
   keyboard commands.

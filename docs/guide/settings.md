@@ -19,7 +19,7 @@ The security settings (backup, passwords, Tor, bridges, connections, lock time, 
 
 19 colour themes, light and dark, the same in all three apps; the terminal adds `terminal`, its own 16 colours, for terminals without true colour. In the terminal, moving through the list shows each theme at once; the chat keeps your terminal's background, and the theme colours the bars and windows.
 
-In the desktop app, **Look** next to the theme changes what the window looks like, not where anything is: **synth** (the default: neon glow, grid floor, scanlines), **plain** (no effects, soft corners) or **2000s** (grey window chrome, white fields, square raised buttons, in the spirit of the instant messengers of that time; it brings its own colours, so the theme is off while it is chosen).
+In the desktop app (**Settings → Appearance**) and on Android (**Settings → Look**), **Look** next to the theme changes what the window looks like, not where anything is: **synth** (the default: neon glow, grid floor, scanlines), **plain** (no effects, soft corners; on Android a plain sans-serif font) or **2000s** (grey window chrome, white fields, square raised buttons, in the spirit of the instant messengers of that time; it brings its own colours, so the theme is off while it is chosen).
 
 ## Formatting
 
