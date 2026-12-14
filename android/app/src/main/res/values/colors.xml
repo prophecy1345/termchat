@@ -1,4 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <color name="ic_launcher_background">#1E1E2E</color>
+    <color name="ic_calculator_background">#313244</color>
+    <color name="ic_notes_background">#F9E2AF</color>
 </resources>

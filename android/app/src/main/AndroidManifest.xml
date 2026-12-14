@@ -14,9 +14,18 @@
         android:label="termchat.app"
         android:theme="@style/Theme.Termchat">
         <activity
+            android:name=".Main"
+            android:exported="false"
+            android:windowSoftInputMode="adjustResize" />
+        <!-- ADR-079: the launcher icon, one alias per disguise; exactly one is enabled.
+             The first keeps the old component name so home-screen shortcuts survive updates. -->
+        <activity-alias
             android:name=".MainActivity"
+            android:targetActivity=".Main"
             android:exported="true"
-            android:windowSoftInputMode="adjustResize">
+            android:enabled="true"
+            android:label="termchat.app"
+            android:icon="@mipmap/ic_launcher">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
@@ -27,7 +36,43 @@
                 <category android:name="android.intent.category.DEFAULT" />
                 <data android:mimeType="*/*" />
             </intent-filter>
-        </activity>
+        </activity-alias>
+        <activity-alias
+            android:name=".Calculator"
+            android:targetActivity=".Main"
+            android:exported="true"
+            android:enabled="false"
+            android:label="Calculator"
+            android:icon="@mipmap/ic_calculator">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+            <!-- Share text or one file from another app into a chat of your choice. -->
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="*/*" />
+            </intent-filter>
+        </activity-alias>
+        <activity-alias
+            android:name=".Notes"
+            android:targetActivity=".Main"
+            android:exported="true"
+            android:enabled="false"
+            android:label="Notes"
+            android:icon="@mipmap/ic_notes">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+            <!-- Share text or one file from another app into a chat of your choice. -->
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="*/*" />
+            </intent-filter>
+        </activity-alias>
         <!-- zxing ships its scanner locked to landscape; follow the phone instead. -->
         <activity
             android:name="com.journeyapps.barcodescanner.CaptureActivity"

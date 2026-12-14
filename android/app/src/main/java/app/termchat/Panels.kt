@@ -461,6 +461,28 @@ fun Settings(m: Model, firstTab: Int = 0) = Panel(m, "Settings") {
     MenuRow("Back up your identity", "Identity and contacts, no messages. Keep it off this phone.", dot = !a.backedUp()) { open("backup") }
     MenuRow("Change password") { open("password") }
     MenuRow("Duress password", "Typing it at unlock erases everything") { open("duress") }
+    var showIcons by remember { mutableStateOf(false) }
+    MenuRow(
+        "App icon: ${m.disguise.label}",
+        "Notifications take this name as their title. Android's app list and the top of " +
+            "each notification still say termchat.app. Android closes the app when the icon changes.",
+    ) { showIcons = !showIcons }
+    if (showIcons) {
+        for (d in Disguise.entries) {
+            Row(
+                Modifier.fillMaxWidth().clickable { m.useDisguise(d) }.padding(horizontal = 16.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Box(Modifier.size(12.dp)) { if (d == m.disguise) PixelIcon("check", Tc.lime) }
+                Text(d.label, style = Tc.mono.copy(color = if (d == m.disguise) Tc.lime else Tc.text), modifier = Modifier.padding(start = 8.dp))
+            }
+        }
+    }
+    MenuRow(
+        "Panic wipe: ${if (m.panic) "on" else "off"}",
+        "Hold the title of the chat list for 3 seconds: this phone is erased at once, " +
+            "with no question and without telling your contacts. Letting go earlier cancels.",
+    ) { m.panicOn(!m.panic) }
     MenuRow("Wipe everything from this phone", color = Tc.danger) { open("wipe") }
     MenuRow(
         "Tor: ${if (a.tor()) "on" else "off"}",

@@ -29,6 +29,17 @@ import androidx.compose.ui.unit.dp
 import app.termchat.engine.ContactView
 import app.termchat.engine.age
 import app.termchat.engine.sizeText
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.waitForUpOrCancellation
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.customActions
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
 
 /** The contact list, most recent first. */
 @Composable
@@ -61,7 +72,8 @@ fun Chats(m: Model) {
     Column(Modifier.fillMaxSize()) {
         Row(Modifier.fillMaxWidth().padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
-                Text("termchat.app", style = Tc.name)
+                val title = @Composable { Text("termchat.app", style = Tc.name) }
+                if (m.panic) PanicHold({ a.leave(true) }, title) else title()
                 val link = if (a.connected()) "ONLINE" else "CONNECTING"
                 Text("$link · ${a.nickname()} · ${a.fingerprint().take(5)}", style = Tc.caps.copy(color = if (a.connected()) Tc.lime else Tc.warn))
                 a.myStatus()?.let { w ->
@@ -450,4 +462,28 @@ internal fun ShareTo(m: Model) {
         confirmButton = {},
         dismissButton = { Flat("Cancel", color = Tc.dim) { m.share = null } },
     )
+}
+
+/** ADR-079: holding [content] for 3 seconds runs [wipe]; letting go earlier cancels. No dialog. */
+@Composable
+private fun PanicHold(wipe: () -> Unit, content: @Composable () -> Unit) {
+    val run by rememberUpdatedState(wipe)
+    val progress = remember { Animatable(0f) }
+    Column(
+        Modifier.pointerInput(Unit) {
+            coroutineScope {
+                awaitEachGesture {
+                    awaitFirstDown(requireUnconsumed = false)
+                    val hold = launch { progress.animateTo(1f, tween(3000, easing = LinearEasing)); run() }
+                    waitForUpOrCancellation()
+                    hold.cancel()
+                    launch { progress.snapTo(0f) }
+                }
+            }
+        // TalkBack has no hold: a custom action, reached only on purpose.
+        }.semantics { customActions = listOf(CustomAccessibilityAction("Panic wipe") { run(); true }) },
+    ) {
+        content()
+        if (progress.value > 0f) Box(Modifier.fillMaxWidth(progress.value).height(2.dp).background(Tc.danger))
+    }
 }

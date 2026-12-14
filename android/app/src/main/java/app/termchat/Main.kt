@@ -21,7 +21,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-class MainActivity : ComponentActivity() {
+class Main : ComponentActivity() {
     private lateinit var model: Model
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -63,7 +63,7 @@ class MainActivity : ComponentActivity() {
         model.note = "reading the shared file…"
         // Audit 2026-11-30 F8: a cloud provider may take long; not on the main thread.
         lifecycleScope.launch {
-            val read = withContext(Dispatchers.IO) { runCatching { readDocument(this@MainActivity, uri) } }
+            val read = withContext(Dispatchers.IO) { runCatching { readDocument(this@Main, uri) } }
             if (seq != model.shareSeq) return@launch
             read.onSuccess { (name, bytes) -> model.share = Share(null, name, bytes); model.note = "" }
                 .onFailure { model.note = it.message ?: "this file cannot be shared" }

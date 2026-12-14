@@ -47,15 +47,16 @@ fun channels(context: Context) {
     nm.createNotificationChannel(NotificationChannel(CHANNEL_MESSAGES, "New messages", NotificationManager.IMPORTANCE_DEFAULT))
 }
 
-/** No names, no text, no counts: only that something arrived (ADR-008). */
+/** No names, no text, no counts: only that something arrived (ADR-008). Under a disguise, its name and icon (ADR-079). */
 fun notification(context: Context, channel: String, text: String, silent: Boolean = false): Notification {
+    val disguise = Disguise.current(context)
     val open = PendingIntent.getActivity(
-        context, 0, Intent(context, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE,
+        context, 0, Intent(context, Main::class.java), PendingIntent.FLAG_IMMUTABLE,
     )
     return Notification.Builder(context, channel)
-        .setSmallIcon(R.drawable.ic_notification)
-        .setContentTitle("termchat.app")
-        .setContentText(text)
+        .setSmallIcon(disguise.small)
+        .setContentTitle(disguise.label)
+        .setContentText(if (disguise == Disguise.None) text else "Updated")
         .setContentIntent(open)
         .setAutoCancel(!silent)
         .setOngoing(silent)

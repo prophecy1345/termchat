@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- ADR-079 disguise. Notes: a page with a folded corner and three lines. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp" android:height="24dp"
+    android:viewportWidth="24" android:viewportHeight="24">
+    <group android:scaleX="0.029" android:scaleY="0.029" android:translateX="-2.85" android:translateY="-2.85">
+        <path android:pathData="M312 216H600L736 352V808H312Z" android:strokeColor="#FFFFFF" android:strokeWidth="64" android:strokeLineCap="round" android:strokeLineJoin="round" />
+        <path android:pathData="M600 216V352H736" android:strokeColor="#FFFFFF" android:strokeWidth="64" android:strokeLineCap="round" android:strokeLineJoin="round" />
+        <path android:pathData="M392 488H656" android:strokeColor="#FFFFFF" android:strokeWidth="64" android:strokeLineCap="round" android:strokeLineJoin="round" />
+        <path android:pathData="M392 600H656" android:strokeColor="#FFFFFF" android:strokeWidth="64" android:strokeLineCap="round" android:strokeLineJoin="round" />
+        <path android:pathData="M392 712H560" android:strokeColor="#FFFFFF" android:strokeWidth="64" android:strokeLineCap="round" android:strokeLineJoin="round" />
+    </group>
+</vector>

@@ -159,6 +159,22 @@ class Model(private val context: Context) : Listener {
         prefs.edit().putInt("lock", lockMinutes).apply()
     }
 
+    /** ADR-079: holding the chat list title for 3 seconds wipes like MOVED. */
+    var panic by mutableStateOf(prefs.getBoolean("panic", false))
+        private set
+
+    fun panicOn(on: Boolean) { panic = on; prefs.edit().putBoolean("panic", on).apply() }
+
+    /** ADR-079: the launcher icon; read from the system, so a wipe keeps it. */
+    var disguise by mutableStateOf(Disguise.current(context))
+        private set
+
+    fun useDisguise(choice: Disguise) {
+        if (choice == disguise) return
+        disguise = choice
+        Disguise.use(context, choice)
+    }
+
     /** The UnifiedPush endpoint the relay should wake (ADR-012); kept for the next unlock. */
     var push by mutableStateOf(prefs.getString("push", null))
         private set
@@ -395,6 +411,7 @@ class Model(private val context: Context) : Listener {
         notify = false
         stay = false
         lockMinutes = 5
+        panic = false
         // Audit 2026-12-14 #3: nothing of the old account may stay on screen
         // or in memory: a duress unlock must look like a fresh install.
         receipts = true
