@@ -101,7 +101,10 @@ fun Chats(m: Model) {
             }
         }
         if (a.removed()) Banner("This device was removed from your account: it reads and sends nothing more.") {}
-        if (update != null) Banner("termchat.app $update is out: tap for how to update") { m.screen = Screen.News }
+        // ADR-010, amendment 1: Play updates by itself, and later than the relay knows.
+        val context = androidx.compose.ui.platform.LocalContext.current
+        val fromPlay = remember { installSource(context) == Source.PLAY }
+        if (update != null && !fromPlay) Banner("termchat.app $update is out: tap for how to update") { m.screen = Screen.News }
         if (!a.backedUp()) Banner("No backup yet: a lost phone means a lost identity") { m.screen = Screen.Settings() }
         if (m.note.isNotEmpty()) Text(m.note, style = Tc.small.copy(color = Tc.warn), modifier = Modifier.padding(horizontal = 16.dp))
         Line()
