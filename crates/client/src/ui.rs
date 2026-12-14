@@ -3019,6 +3019,9 @@ fn popup_pane(
                     {
                         label.push_str("  muted");
                     }
+                    if m.engine.blocked_in_group(&x.ed25519) {
+                        label.push_str("  blocked");
+                    }
                     label.push_str(&format!("  {}", &fingerprint(&x.ed25519)[..11]));
                     for name in g.labels_of(&x.ed25519) {
                         label.push_str(" @");
@@ -3046,6 +3049,7 @@ fn popup_pane(
                 buttons.push(("c channels", false, key(KeyCode::Char('c'))));
             }
             if main {
+                buttons.push(("g group code", false, key(KeyCode::Char('g'))));
                 buttons.push(("x remove", false, key(KeyCode::Char('x'))));
                 buttons.push(("m admin on/off", false, key(KeyCode::Char('m'))));
                 if g.members()
@@ -3061,6 +3065,10 @@ fn popup_pane(
                     .is_some_and(|x| x.ed25519 != me && m.engine.can_mute_member(gi, &x.ed25519))
             {
                 buttons.push(("t timeout", false, key(KeyCode::Char('t'))));
+            }
+            if g.members().get(*at).is_some_and(|x| x.ed25519 != me) {
+                buttons.push(("B block in groups", false, key(KeyCode::Char('B'))));
+                buttons.push(("R report and block", false, key(KeyCode::Char('R'))));
             }
             if main {
                 buttons.push(("h hand over", false, key(KeyCode::Char('h'))));
@@ -3300,6 +3308,79 @@ fn popup_pane(
                 t,
                 h,
                 "link to my main device",
+                lines,
+                &buttons,
+                76,
+                false,
+            );
+        }
+        Popup::GroupCode => {
+            let live = m.group_index().and_then(|gi| m.engine.group_join_code(gi));
+            let buttons = [
+                ("c copy", true, key(KeyCode::Char('c'))),
+                ("r revoke", false, key(KeyCode::Char('r'))),
+                ("esc close", false, esc),
+            ];
+            match live {
+                Some((code, until)) => {
+                    let left = until.saturating_sub(termchat_engine::engine::now()) / 3600;
+                    let mut lines = plain(
+                        "One join per code. Whoever pastes it enters without a contact; you do not confirm.
+It dies in a day, on a move and when you leave or lose the main admin role.
+",
+                    );
+                    lines.push(Line::styled(code, strong));
+                    lines.push(Line::from(""));
+                    lines.push(Line::from(format!("dies in about {left} h")));
+                    window(f, t, h, "group join code", lines, &buttons, 76, false);
+                }
+                None => {
+                    let lines = plain(
+                        "No live code. Press g in the members list to issue one.
+",
+                    );
+                    window(f, t, h, "group join code", lines, &[cancel], 60, false);
+                }
+            }
+        }
+        Popup::JoinGroup { code, nick } => {
+            let issuer = termchat_core::proto::GroupCode::decode(code)
+                .map(|c| c.identity.ed25519)
+                .ok();
+            let mut lines = plain(
+                "You do not know the group's name yet; it shows once you are in.
+Members will see your keys and the nickname below. Joining is consent.
+",
+            );
+            lines.push(Line::from(vec![
+                Span::styled("issuer's fingerprint  ", Style::new().fg(t.subtext0)),
+                Span::raw(issuer.map(|k| fingerprint(&k)).unwrap_or_default()),
+            ]));
+            lines.push(Line::from(""));
+            lines.push(Line::from("Your nickname in the group:"));
+            lines.push(field(t, nick, Some(nick.cursor_chars()), 46));
+            let buttons = [("↵ join group", true, key(KeyCode::Enter)), cancel];
+            window(f, t, h, "join with a code", lines, &buttons, 70, false);
+        }
+        Popup::ReportMember { who, input } => {
+            let name = m
+                .current_group()
+                .and_then(|g| g.display_name_of(who))
+                .unwrap_or_else(|| "this member".into());
+            let mut lines = plain(&format!(
+                "In your own words: what did {name} do? The text goes to the operator of the
+relay hosting this group, who reads it. Nothing else is attached: no history,
+no keys, no names. They get blocked in your groups either way.
+",
+            ));
+            lines.push(Line::from(""));
+            lines.push(field(t, input, Some(input.cursor_chars()), 66));
+            let buttons = [("↵ report and block", true, key(KeyCode::Enter)), cancel];
+            window(
+                f,
+                t,
+                h,
+                "report to the relay operator",
                 lines,
                 &buttons,
                 76,

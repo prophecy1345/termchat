@@ -288,6 +288,18 @@ pub enum Popup {
     },
     /// ADR-028: this device's link code, to paste on the main device.
     LinkCode(String),
+    /// ADR-078: the group's live join code, with copy and revoke.
+    GroupCode,
+    /// ADR-078: a pasted group code awaiting the nickname and consent.
+    JoinGroup {
+        code: String,
+        nick: Input,
+    },
+    /// ADR-078: the user's own words about a group member, before sending.
+    ReportMember {
+        who: Ed25519Key,
+        input: Input,
+    },
     /// Our devices, with the highlighted row.
     Devices(usize),
     /// A new device's link code being pasted.
@@ -849,6 +861,8 @@ impl App {
                         | Popup::Search(s)
                         | Popup::NewGroup(s),
                     ) => s.insert(&plain),
+                    Some(Popup::JoinGroup { nick, .. }) => nick.insert(&plain),
+                    Some(Popup::ReportMember { input, .. }) => input.insert(&plain),
                     Some(Popup::SearchAll(state)) => {
                         state.input.insert(&plain);
                         refresh_search_all(&m.engine, state);
@@ -3943,11 +3957,25 @@ impl Main {
             }
             Popup::Add(mut s) if k.code != KeyCode::Esc => match s.on_key(k) {
                 true => {
-                    match self.engine.add(&s, false) {
-                        Ok(i) => self.select(i),
-                        Err(e) => self.status = e,
+                    // ADR-078: a group code is not a contact invite; it joins a group.
+                    if s.trim().starts_with("termchat-group:") {
+                        match termchat_core::proto::GroupCode::decode(&s) {
+                            Ok(_) => Some(Popup::JoinGroup {
+                                code: s.trim().to_string(),
+                                nick: Input::default(),
+                            }),
+                            Err(_) => {
+                                self.status = "that group code does not parse".into();
+                                Some(Popup::Add(s))
+                            }
+                        }
+                    } else {
+                        match self.engine.add(&s, false) {
+                            Ok(i) => self.select(i),
+                            Err(e) => self.status = e,
+                        }
+                        None
                     }
-                    None
                 }
                 false => Some(Popup::Add(s)),
             },
@@ -4025,6 +4053,41 @@ impl Main {
                         })
                     }
                     KeyCode::Char('t') if can_mute => other.map(Popup::MuteMember),
+                    KeyCode::Char('g') if main => {
+                        let mut failed = None;
+                        if self.engine.group_join_code(g).is_none()
+                            && let Err(e) = self.engine.issue_group_code(g)
+                        {
+                            failed = Some(e);
+                        }
+                        match failed {
+                            Some(e) => {
+                                self.status = e;
+                                Some(Popup::Members(at))
+                            }
+                            None => Some(Popup::GroupCode),
+                        }
+                    }
+                    KeyCode::Char('B') => {
+                        if let Some(key) = other {
+                            let lifted = self.engine.blocked_in_group(&key);
+                            self.engine.block_in_group(key, !lifted);
+                            self.status = match lifted {
+                                true => "unblocked; their posts show again".into(),
+                                false => {
+                                    "blocked in every group of yours; new posts stay hidden".into()
+                                }
+                            };
+                        }
+                        Some(Popup::Members(at))
+                    }
+                    KeyCode::Char('R') => match other {
+                        Some(who) => Some(Popup::ReportMember {
+                            who,
+                            input: Input::default(),
+                        }),
+                        None => Some(Popup::Members(at)),
+                    },
                     KeyCode::Char('h') if main => {
                         other.map(|k| Popup::Admin(AdminChange::HandOver, k))
                     }
@@ -4188,6 +4251,66 @@ impl Main {
                     self.status = e;
                 }
                 None
+            }
+            Popup::GroupCode => match k.code {
+                KeyCode::Char('c') => {
+                    if let Some(g) = self.group_index()
+                        && let Some((code, _)) = self.engine.group_join_code(g)
+                    {
+                        copy_to_clipboard(&code);
+                        self.status = "group code copied (if your terminal supports OSC 52)".into();
+                    }
+                    Some(Popup::GroupCode)
+                }
+                KeyCode::Char('r') => {
+                    if let Some(g) = self.group_index() {
+                        self.engine.revoke_group_code(g);
+                        self.status = "group code revoked".into();
+                    }
+                    None
+                }
+                _ => None,
+            },
+            Popup::JoinGroup { code, mut nick } if k.code != KeyCode::Esc => match nick.on_key(k) {
+                true => {
+                    if nick.trim().is_empty() {
+                        self.status = "the group needs a nickname for you".into();
+                        Some(Popup::JoinGroup { code, nick })
+                    } else {
+                        match self.engine.join_group_with_code(&code, nick.trim()) {
+                            Ok(()) => {
+                                self.status =
+                                    "asking to join; the group appears when the answer arrives"
+                                        .into();
+                                None
+                            }
+                            Err(e) => {
+                                self.status = e;
+                                Some(Popup::JoinGroup { code, nick })
+                            }
+                        }
+                    }
+                }
+                false => Some(Popup::JoinGroup { code, nick }),
+            },
+            Popup::ReportMember { who, mut input } if k.code != KeyCode::Esc => {
+                match input.on_key(k) {
+                    true => {
+                        if input.trim().is_empty() {
+                            self.status = "type what happened first".into();
+                            Some(Popup::ReportMember { who, input })
+                        } else {
+                            if let Some(g) = self.group_index() {
+                                self.engine
+                                    .report_in_group(g, who, input.trim().to_string());
+                                self.status =
+                                    "reported to the relay; blocked in your groups".into();
+                            }
+                            None
+                        }
+                    }
+                    false => Some(Popup::ReportMember { who, input }),
+                }
             }
             Popup::LinkCode(code) => match k.code {
                 KeyCode::Char('c') => {
@@ -4688,7 +4811,9 @@ impl Main {
             | Popup::SearchAll(_)
             | Popup::GroupProfile { .. }
             | Popup::SetStatus { .. }
-            | Popup::Bridges { .. } => None,
+            | Popup::Bridges { .. }
+            | Popup::JoinGroup { .. }
+            | Popup::ReportMember { .. } => None,
         };
         self.popup = keep;
     }
