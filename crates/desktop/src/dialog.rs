@@ -1,6 +1,7 @@
 //! Windows over the chat: contacts, invites, the safety number, settings,
 //! backup (ADR-018). The engine does the work; these only ask and show.
 
+use crate::synth::Raised;
 use eframe::egui::{self, RichText};
 use termchat_core::{fingerprint, safety_number};
 use termchat_engine::engine::{
@@ -370,13 +371,14 @@ impl Chat {
                     .show(ui, |ui| {
                         for i in 0..self.engine.data.people() {
                             let c = &self.engine.data.contacts[i];
-                            if !c.ai && ui.button(self.engine.name(c)).clicked() {
+                            if !c.ai && ui.button(self.engine.name(c)).raised().clicked() {
                                 target = Some(Ok(i));
                             }
                         }
                         for (g, group) in self.engine.data.groups.iter().enumerate() {
                             if ui
                                 .button(format!("# {}", termchat_engine::clean(group.name())))
+                                .raised()
                                 .clicked()
                             {
                                 target = Some(Err(g));
@@ -419,7 +421,7 @@ impl Chat {
                         }
                     });
                 if options.len() < termchat_core::proto::MAX_POLL_OPTIONS
-                    && ui.button("Add option").clicked()
+                    && ui.button("Add option").raised().clicked()
                 {
                     options.push(String::new());
                 }
@@ -577,7 +579,7 @@ impl Chat {
             }
             Dialog::Notice(text) => {
                 ui.label(text.as_str());
-                !actions(ui, |ui| ui.button("OK").clicked())
+                !actions(ui, |ui| ui.button("OK").raised().clicked())
             }
             Dialog::SendOnce { text, error } => {
                 let Some(i) = open else {
@@ -615,7 +617,7 @@ impl Chat {
                     egui::Label::new(RichText::new(shown.as_str()).monospace()).selectable(true),
                 );
                 ui.label(RichText::new("It cannot be opened again.").color(p.dim));
-                !actions(ui, |ui| ui.button("Close").clicked())
+                !actions(ui, |ui| ui.button("Close").raised().clicked())
             }
             Dialog::Jump { query, focus } => {
                 ui.heading("Go to a chat");
@@ -649,7 +651,12 @@ impl Chat {
                     ui.label(RichText::new("nothing matches").color(p.dim));
                 }
                 for (name, target) in found.iter().take(12) {
-                    if ui.button(RichText::new(name).monospace()).clicked() {
+                    if ui
+                        .button(RichText::new(name).monospace())
+                        .raised()
+                        .raised()
+                        .clicked()
+                    {
                         pick = Some(*target);
                     }
                 }
@@ -718,7 +725,12 @@ impl Chat {
                                 ),
                             };
                             let text = format!("{head}\n{}", hit.snippet);
-                            if ui.button(RichText::new(text).monospace()).clicked() {
+                            if ui
+                                .button(RichText::new(text).monospace())
+                                .raised()
+                                .raised()
+                                .clicked()
+                            {
                                 pick = Some(hit.clone());
                             }
                         }
@@ -947,7 +959,7 @@ impl Chat {
                 let mut keep = true;
                 actions(ui, |ui| {
                     keep = !close_clicked(ui);
-                    if ui.button(flip).clicked() {
+                    if ui.button(flip).raised().clicked() {
                         self.engine.edit(i, |c| c.verified = !c.verified);
                     }
                 });
@@ -1113,7 +1125,7 @@ impl Chat {
                             if c.ai {
                                 label.push_str(" — sent to the model provider");
                             }
-                            if ui.button(label).clicked() {
+                            if ui.button(label).raised().clicked() {
                                 if c.ai && file {
                                     match what {
                                         data::Forward::File(ref name, ref bytes) => {
@@ -1144,7 +1156,7 @@ impl Chat {
                         }
                         for (g, group) in self.engine.data.groups.iter().enumerate() {
                             let label = format!("# {}", termchat_engine::clean(group.name()));
-                            if ui.button(label).clicked() {
+                            if ui.button(label).raised().clicked() {
                                 to = Some(Err(g));
                             }
                         }
@@ -1174,13 +1186,13 @@ impl Chat {
                         {
                             to = Some(Ok(ai_index));
                         }
-                        if ui.button("Back").clicked() {
+                        if ui.button("Back").raised().clicked() {
                             *confirm_ai = None;
                         }
                     });
                 }
                 ui.add_space(10.0);
-                let stay = !actions(ui, |ui| ui.button("Cancel").clicked());
+                let stay = !actions(ui, |ui| ui.button("Cancel").raised().clicked());
                 let sent = match to {
                     None => return stay,
                     Some(Ok(i)) => self.engine.forward(i, what),
@@ -1227,7 +1239,7 @@ impl Chat {
                             ("OpenRouter", termchat_engine::ai::Preset::OpenRouter),
                             ("Gemini", termchat_engine::ai::Preset::Gemini),
                         ] {
-                            if ui.button(label).clicked() {
+                            if ui.button(label).raised().clicked() {
                                 *base_url = preset.base_url().into();
                             }
                         }
@@ -1348,13 +1360,13 @@ impl Chat {
                 );
                 ui.label("Separate labels with commas. Leave empty to clear.");
                 ui.text_edit_singleline(input);
-                if ui.button("Save").clicked() {
+                if ui.button("Save").raised().clicked() {
                     match self.engine.set_member_labels(g, who, input) {
                         Ok(()) => return false,
                         Err(e) => self.status = e,
                     }
                 }
-                !ui.button("Cancel").clicked()
+                !ui.button("Cancel").raised().clicked()
             }
             Dialog::MuteMember(who) => {
                 let Some(g) = self.open_group() else {
@@ -1390,11 +1402,11 @@ impl Chat {
                         ("1 day", termchat_core::proto::MUTE_DAY),
                         ("7 days", termchat_core::proto::MUTE_WEEK),
                     ] {
-                        if ui.button(label).clicked() {
+                        if ui.button(label).raised().clicked() {
                             choice = Some(seconds);
                         }
                     }
-                    if active.is_some() && ui.button("Unmute").clicked() {
+                    if active.is_some() && ui.button("Unmute").raised().clicked() {
                         unmute = true;
                     }
                     close
@@ -1520,7 +1532,7 @@ impl Chat {
                         Err(e) => *error = e,
                     }
                 }
-                if ui.button("Clear the status").clicked() {
+                if ui.button("Clear the status").raised().clicked() {
                     match self.engine.clear_my_status() {
                         Ok(()) => return false,
                         Err(e) => *error = e,
@@ -1645,7 +1657,7 @@ impl Chat {
                                 ui.label(format!("@{}", names.join(" @")));
                             }
                             if self.engine.can_edit_labels(g)
-                                && ui.button("Mention labels").clicked()
+                                && ui.button("Mention labels").raised().clicked()
                             {
                                 labels = Some(Dialog::MentionLabels(m.ed25519, names.join(", ")));
                             }
@@ -1654,10 +1666,10 @@ impl Chat {
                             // Right to left: the last one stands first.
                             let helper = admins.iter().skip(1).any(|k| *k == m.ed25519);
                             if main && m.ed25519 != me {
-                                if ui.button("Remove").clicked() {
+                                if ui.button("Remove").raised().clicked() {
                                     remove = Some(m.ed25519);
                                 }
-                                if ui.button("Hand over").clicked() {
+                                if ui.button("Hand over").raised().clicked() {
                                     change = Some((AdminChange::HandOver(false), m.ed25519));
                                 }
                                 let (label, what) = if helper {
@@ -1665,7 +1677,7 @@ impl Chat {
                                 } else {
                                     ("Make admin", AdminChange::Make)
                                 };
-                                if ui.button(label).clicked() {
+                                if ui.button(label).raised().clicked() {
                                     change = Some((what, m.ed25519));
                                 }
                                 if !admins.contains(&m.ed25519) {
@@ -1674,18 +1686,21 @@ impl Chat {
                                     } else {
                                         ("Make moderator", AdminChange::MakeModerator)
                                     };
-                                    if ui.button(label).clicked() {
+                                    if ui.button(label).raised().clicked() {
                                         change = Some((what, m.ed25519));
                                     }
                                 }
                             }
                             if m.ed25519 != me
                                 && self.engine.can_mute_member(g, &m.ed25519)
-                                && ui.button("Mute").clicked()
+                                && ui.button("Mute").raised().clicked()
                             {
                                 mute = Some(m.ed25519);
                             }
-                            if helper && m.ed25519 == me && ui.button("Step down").clicked() {
+                            if helper
+                                && m.ed25519 == me
+                                && ui.button("Step down").raised().clicked()
+                            {
                                 change = Some((AdminChange::StepDown, me));
                             }
                         });
@@ -1765,13 +1780,13 @@ impl Chat {
                 let mut remove = false;
                 let mut attach = None;
                 if attached.is_none() && main && self.engine.group_pack_not_kept(g) {
-                    remove = ui.button("Remove").clicked();
+                    remove = ui.button("Remove").raised().clicked();
                 }
                 if attached.is_some() {
                     ui.add_space(8.0);
-                    add = ui.button("Add to my packs").clicked();
+                    add = ui.button("Add to my packs").raised().clicked();
                     if main {
-                        remove = ui.button("Remove").clicked();
+                        remove = ui.button("Remove").raised().clicked();
                     }
                 }
                 if main {
@@ -1786,7 +1801,7 @@ impl Chat {
                                 info.sprites,
                                 info.short_hash
                             ));
-                            if ui.button("Attach").clicked() {
+                            if ui.button("Attach").raised().clicked() {
                                 attach = Some(info.hash);
                             }
                         });
@@ -1893,7 +1908,7 @@ impl Chat {
                                 return;
                             }
                             let b = egui::Button::new("Invite").min_size(egui::vec2(100.0, 28.0));
-                            if ui.add(b).clicked() {
+                            if ui.add(b).raised().clicked() {
                                 pick = Some(i);
                             }
                         });
@@ -2066,10 +2081,10 @@ impl Chat {
                             ui.label(RichText::new(under).monospace().small().color(p.dim));
                         });
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if main && k != me && ui.button("Remove").clicked() {
+                            if main && k != me && ui.button("Remove").raised().clicked() {
                                 remove = Some(k);
                             }
-                            if main && ui.button("Rename").clicked() {
+                            if main && ui.button("Rename").raised().clicked() {
                                 rename = Some((k, old));
                             }
                         });
@@ -2136,7 +2151,7 @@ impl Chat {
                 ui.label("Reaching the new device… Its screen shows the fingerprint in a moment (through Tor this takes up to half a minute). Then compare.");
                 ui.add_space(10.0);
                 ui.spinner();
-                if actions(ui, |ui| ui.button("Cancel").clicked()) {
+                if actions(ui, |ui| ui.button("Cancel").raised().clicked()) {
                     self.engine.delete(*i);
                     self.status = "linking cancelled".into();
                     return false;
@@ -2224,7 +2239,7 @@ impl Chat {
                             {
                                 continue;
                             }
-                            if ui.button(self.engine.name(c)).clicked() {
+                            if ui.button(self.engine.name(c)).raised().clicked() {
                                 picked = Some(k);
                             }
                         }
@@ -2235,7 +2250,7 @@ impl Chat {
                         Err(e) => self.status = e,
                     }
                 }
-                !actions(ui, |ui| ui.button("Cancel").clicked())
+                !actions(ui, |ui| ui.button("Cancel").raised().clicked())
             }
             Dialog::Reminders => {
                 let Some(at) = self.open_at() else {
@@ -2266,10 +2281,10 @@ impl Chat {
                         for (n, (line, rung, found)) in rows.iter().enumerate() {
                             ui.horizontal(|ui| {
                                 let label = if *rung { "Done" } else { "Cancel" };
-                                if ui.button(label).clicked() {
+                                if ui.button(label).raised().clicked() {
                                     drop = Some(n);
                                 }
-                                if *found && ui.button("Show").clicked() {
+                                if *found && ui.button("Show").raised().clicked() {
                                     show = Some(n);
                                 }
                                 ui.add(
@@ -2367,13 +2382,13 @@ impl Chat {
                             return;
                         };
                         let mute = termchat_engine::engine::mute_label(c.mute_until);
-                        if ui.button(format!("Mute: {mute}")).clicked() {
+                        if ui.button(format!("Mute: {mute}")).raised().clicked() {
                             result = Some(self.engine.cycle_channel_mute(g, id).map(|_| ()));
                         }
                         if !admin {
                             return;
                         }
-                        if ui.button("Rules").clicked() {
+                        if ui.button("Rules").raised().clicked() {
                             let rules = self.engine.data.groups[g].shown_rules(&id);
                             next = Some(Dialog::ChannelRules {
                                 channel: id,
@@ -2384,16 +2399,21 @@ impl Chat {
                         if n == 0 {
                             return;
                         }
-                        if ui.button("Rename").clicked() {
+                        if ui.button("Rename").raised().clicked() {
                             *editing = Some((id, c.name.clone(), c.admins_only));
                         }
-                        if n > 1 && ui.button("Up").clicked() {
+                        if n > 1 && ui.button("Up").raised().clicked() {
                             result = Some(self.engine.move_group_channel(g, id, n - 2));
                         }
-                        if n < customs && ui.button("Down").clicked() {
+                        if n < customs && ui.button("Down").raised().clicked() {
                             result = Some(self.engine.move_group_channel(g, id, n));
                         }
-                        if ui.button(RichText::new("Delete").color(p.danger)).clicked() {
+                        if ui
+                            .button(RichText::new("Delete").color(p.danger))
+                            .raised()
+                            .raised()
+                            .clicked()
+                        {
                             next = Some(Dialog::DeleteChannel(id));
                         }
                     });
@@ -2404,7 +2424,7 @@ impl Chat {
                     ui.horizontal(|ui| {
                         ui.label("New name");
                         ui.text_edit_singleline(new);
-                        if ui.button("Save").clicked() {
+                        if ui.button("Save").raised().clicked() {
                             result = Some(self.engine.update_channel(
                                 g,
                                 *id,
@@ -2424,7 +2444,7 @@ impl Chat {
                         );
                         // Beside the name: it is for the new channel, not the ones above.
                         ui.checkbox(admins_only, "Only admins can post");
-                        if ui.button("Create channel").clicked() {
+                        if ui.button("Create channel").raised().clicked() {
                             result = Some(
                                 self.engine
                                     .create_channel(g, name.trim(), *admins_only)
@@ -2451,7 +2471,7 @@ impl Chat {
                     return false;
                 }
                 ui.add_space(6.0);
-                !ui.button("Close").clicked()
+                !ui.button("Close").raised().clicked()
             }
             Dialog::ChannelRules {
                 channel,
@@ -2737,7 +2757,7 @@ impl Chat {
                                 ui.end_row();
                                 ui.label("");
                                 ui.horizontal(|ui| {
-                                    if ui.button("Choose sound").clicked()
+                                    if ui.button("Choose sound").raised().clicked()
                                         && let Some(path) = rfd::FileDialog::new()
                                             .add_filter(
                                                 "sound",
@@ -2752,10 +2772,10 @@ impl Chat {
                                             }
                                         }
                                     }
-                                    if ui.button("Default sound").clicked() {
+                                    if ui.button("Default sound").raised().clicked() {
                                         s.sound_file = None;
                                     }
-                                    if ui.button("Play").clicked() {
+                                    if ui.button("Play").raised().clicked() {
                                         let bad = s.sound_file.as_deref().and_then(|p| {
                                             termchat_engine::notify::validate_sound_file(p).err()
                                         });
@@ -2926,7 +2946,7 @@ impl Chat {
 
                     5 => {
                         ui.label("Emoji sprites are text grids coloured by the active theme. Installing a pack is always explicit.");
-                        if ui.button("Add pack").clicked()
+                        if ui.button("Add pack").raised().clicked()
                             && let Some(path) = rfd::FileDialog::new()
                                 .add_filter("emoji pack", &["txt"])
                                 .pick_file()
@@ -2977,6 +2997,7 @@ impl Chat {
                                                     pack.valid,
                                                     egui::Button::new("Forward"),
                                                 )
+                                                .raised()
                                                 .clicked()
                                             {
                                                 next =
@@ -2984,6 +3005,7 @@ impl Chat {
                                             }
                                             if ui
                                                 .add_enabled(pack.valid, egui::Button::new("Save"))
+                                                .raised()
                                                 .clicked()
                                                 && let Some(dir) =
                                                     rfd::FileDialog::new().pick_folder()
@@ -3008,7 +3030,7 @@ impl Chat {
                                                     };
                                                 }
                                             }
-                                            if ui.button("Delete").clicked() {
+                                            if ui.button("Delete").raised().clicked() {
                                                 self.status =
                                                     match self.engine.delete_emoji_pack(&pack.hash)
                                                     {
@@ -3042,7 +3064,7 @@ impl Chat {
                             p,
                             "Each AI contact has its own address, model and key. HTTPS is required except on localhost.",
                         );
-                        if ui.button("Add AI contact").clicked() {
+                        if ui.button("Add AI contact").raised().clicked() {
                             next = Some(Dialog::new_ai());
                         }
                         section(ui, p, "AI contacts");
@@ -3080,7 +3102,7 @@ impl Chat {
                                             ui.label(RichText::new("request running").color(p.warn));
                                         }
                                         ui.horizontal_wrapped(|ui| {
-                                            if ui.button("Edit").clicked() {
+                                            if ui.button("Edit").raised().clicked() {
                                                 next = Some(Dialog::AiConfig {
                                                     index: Some(index),
                                                     base_url: settings.base_url.clone(),
@@ -3089,7 +3111,7 @@ impl Chat {
                                                     error: String::new(),
                                                 });
                                             }
-                                            if ui.button("Replace API key").clicked() {
+                                            if ui.button("Replace API key").raised().clicked() {
                                                 next = Some(Dialog::AiKey {
                                                     index,
                                                     key: Zeroizing::default(),
@@ -3100,19 +3122,19 @@ impl Chat {
                                                 .add_enabled(
                                                     settings.key_stored,
                                                     egui::Button::new("Remove API key"),
-                                                )
+                                                ).raised()
                                                 .clicked()
                                                 && let Err(e) = self.engine.remove_ai_key_at(index)
                                             {
                                                 self.status = e;
                                             }
-                                            if ui.button("Clear memory").clicked() {
+                                            if ui.button("Clear memory").raised().clicked() {
                                                 self.status = match self.engine.clear_ai_memory_at(index) {
                                                     Ok(()) => "AI memory cleared; the provider may keep what was already sent".into(),
                                                     Err(e) => e,
                                                 };
                                             }
-                                            if ui.button(RichText::new("Delete AI contact").color(p.danger)).clicked() {
+                                            if ui.button(RichText::new("Delete AI contact").color(p.danger)).raised().clicked() {
                                                 next = Some(Dialog::DeleteAi(index));
                                             }
                                         });
@@ -3157,7 +3179,7 @@ impl Chat {
                 );
                 ui.horizontal(|ui| {
                     // The system's own Open dialog; the field stays for the keyboard.
-                    if ui.button("Choose").clicked()
+                    if ui.button("Choose").raised().clicked()
                         && let Some(file) = rfd::FileDialog::new().pick_file()
                     {
                         *path = file.display().to_string();
@@ -3250,7 +3272,7 @@ impl Chat {
                 ui.horizontal(|ui| {
                     ui.label("Into folder");
                     ui.text_edit_singleline(folder);
-                    if ui.button("Choose").clicked()
+                    if ui.button("Choose").raised().clicked()
                         && let Some(dir) = rfd::FileDialog::new()
                             .set_directory(data::expand(folder))
                             .pick_folder()
@@ -3261,7 +3283,7 @@ impl Chat {
                 error_line(ui, p, error);
                 let mut keep = true;
                 actions(ui, |ui| {
-                    if ui.button("Save").clicked() {
+                    if ui.button("Save").raised().clicked() {
                         let dir = data::expand(folder);
                         let saved = match (group, open) {
                             (Some(g), _) => self.engine.save_group_file(g, m, &dir),
@@ -3276,7 +3298,7 @@ impl Chat {
                             Err(e) => *error = e,
                         }
                     }
-                    if ui.button("Discard").clicked() {
+                    if ui.button("Discard").raised().clicked() {
                         match (group, open) {
                             (Some(g), _) => self.engine.discard_group_file(g, m),
                             (None, Some(i)) => self.engine.discard_file(i, m),
@@ -3284,7 +3306,7 @@ impl Chat {
                         }
                         keep = false;
                     }
-                    keep &= !ui.button("Later").clicked();
+                    keep &= !ui.button("Later").raised().clicked();
                 });
                 keep
             }
@@ -3366,13 +3388,13 @@ impl Chat {
                 let mut keep = true;
                 let mut lines = None;
                 actions(ui, |ui| {
-                    if ui.button("Use these").clicked() {
+                    if ui.button("Use these").raised().clicked() {
                         lines = Some(text.as_str().to_owned());
                     }
-                    if ui.button("No bridges").clicked() {
+                    if ui.button("No bridges").raised().clicked() {
                         lines = Some(String::new());
                     }
-                    keep = !ui.button("Cancel").clicked();
+                    keep = !ui.button("Cancel").raised().clicked();
                 });
                 if let Some(lines) = lines {
                     match self.engine.set_bridges(&lines) {
@@ -3586,6 +3608,8 @@ fn actions<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
 
 fn close_clicked(ui: &mut egui::Ui) -> bool {
     ui.add(egui::Button::new("Close").min_size(egui::vec2(110.0, 32.0)))
+        .raised()
+        .raised()
         .clicked()
 }
 
@@ -3604,7 +3628,9 @@ fn wide(ui: &mut egui::Ui, p: &Pal, text: &str) -> bool {
         .fill(p.theirs)
         .stroke(egui::Stroke::new(1.0, p.line))
         .corner_radius(p.round(4));
-    ui.add_sized([ui.available_width(), 36.0], button).clicked()
+    ui.add_sized([ui.available_width(), 36.0], button)
+        .raised()
+        .clicked()
 }
 
 /// ADR-068: the ends the form offers: the shared list, plus the current end
@@ -3635,6 +3661,7 @@ fn buttons(ui: &mut egui::Ui, p: &Pal, main: &str) -> (bool, bool) {
         let go = crate::synth::button(ui, p, main, egui::vec2(width.max(110.0), 32.0)).clicked();
         let cancel = ui
             .add(egui::Button::new("Cancel").min_size(egui::vec2(100.0, 32.0)))
+            .raised()
             .clicked();
         (go, !cancel)
     })

@@ -3,6 +3,7 @@
 //! into a texture and the decoded buffer is wiped. Nothing is written to
 //! disk or the clipboard.
 
+use crate::synth::Raised;
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 
 use eframe::egui::{self, Color32, ColorImage, Pos2, Rect, RichText, Sense, TextureOptions, Vec2};
@@ -79,8 +80,8 @@ impl Chat {
             ui.horizontal(|ui| {
                 ui.label(RichText::new(&v.name).monospace());
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    keep &= !ui.button("Close").clicked();
-                    if ui.button("Save").clicked() {
+                    keep &= !ui.button("Close").raised().clicked();
+                    if ui.button("Save").raised().clicked() {
                         self.dialog = Some(Dialog::save_file(v.id));
                         keep = false;
                     }

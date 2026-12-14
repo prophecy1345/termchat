@@ -1,6 +1,7 @@
 //! The unlocked window: contact list, chat, status bar (ADR-018). The look
 //! follows the Android app (ADR-011, section 5).
 
+use crate::synth::Raised;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
@@ -251,6 +252,8 @@ impl Pal {
             w.corner_radius = r;
         }
         ctx.set_visuals(v);
+        let classic = self.look == Look::Classic;
+        ctx.data_mut(|d| d.insert_temp(egui::Id::unique(crate::synth::CLASSIC_KEY), classic));
         // egui's default bar floats over the content and grows on hover,
         // covering message times and picker cells: give it its own column.
         ctx.all_styles_mut(|s| s.spacing.scroll = egui::style::ScrollStyle::solid());
@@ -1019,7 +1022,11 @@ impl Chat {
                                 });
                             ui.horizontal(|ui| {
                                 ui.add_space(16.0);
-                                if ui.add_sized([ui.available_width(), 24.0], button).clicked() {
+                                if ui
+                                    .add_sized([ui.available_width(), 24.0], button)
+                                    .raised()
+                                    .clicked()
+                                {
                                     picked_group = Some((g, feed));
                                 }
                             });
@@ -1038,19 +1045,20 @@ impl Chat {
         }
         ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
             ui.horizontal(|ui| {
-                let add = ui.button("Add");
+                let add = ui.button("Add").raised();
                 egui::Popup::menu(&add).show(|ui| {
-                    if ui.button("Contact from invite").clicked() {
+                    if ui.button("Contact from invite").raised().clicked() {
                         self.dialog = Some(Dialog::add());
                         ui.close();
                     }
-                    if self.engine.ai_shown() && ui.button("AI contact").clicked() {
+                    if self.engine.ai_shown() && ui.button("AI contact").raised().clicked() {
                         self.dialog = Some(Dialog::new_ai());
                         ui.close();
                     }
                 });
                 if ui
                     .button("Invite")
+                    .raised()
                     .on_hover_text("Your invite, to send to a friend")
                     .clicked()
                 {
@@ -1064,10 +1072,12 @@ impl Chat {
                         Err(e) => self.status = e,
                     }
                 }
-                if ui.button("Settings").clicked() {
+                if ui.button("Settings").raised().clicked() {
                     self.dialog = Some(Dialog::Settings(0));
                 }
                 ui.button("Lock")
+                    .raised()
+                    .raised()
                     .on_hover_text("Ask for the password again")
                     .clicked()
             })
@@ -1980,7 +1990,7 @@ impl Chat {
         let label = RichText::new(format!("Reminders ({})", list.len()))
             .monospace()
             .color(if due { p.accent } else { p.dim });
-        if ui.small_button(label).clicked() {
+        if ui.small_button(label).raised().clicked() {
             self.dialog = Some(Dialog::Reminders);
         }
     }
@@ -2117,11 +2127,14 @@ impl Chat {
                     .monospace()
                     .color(p.dim),
             );
-            let delete = ui.add_enabled(n > 0, egui::Button::new("Delete here"));
+            let delete = ui
+                .add_enabled(n > 0, egui::Button::new("Delete here"))
+                .raised()
+                .raised();
             if delete.clicked() {
                 self.dialog = Some(Dialog::DeletePicked);
             }
-            if ui.button("Cancel").clicked() {
+            if ui.button("Cancel").raised().clicked() {
                 self.picked = None;
             }
         });
@@ -2205,7 +2218,7 @@ impl Chat {
                             next = chat_menu(ui, p, c, request, self.engine.status_enabled())
                         });
                         if request {
-                            accept = ui.button("Accept").clicked();
+                            accept = ui.button("Accept").raised().clicked();
                             ui.label(RichText::new("contact request").color(p.warn));
                         }
                     });
@@ -2221,10 +2234,10 @@ impl Chat {
                             RichText::new(format!("invites you to the group \"{what}\""))
                                 .color(p.warn),
                         );
-                        if ui.button("Join").clicked() {
+                        if ui.button("Join").raised().clicked() {
                             join = Some((n, true));
                         }
-                        if ui.button("Decline").clicked() {
+                        if ui.button("Decline").raised().clicked() {
                             join = Some((n, false));
                         }
                     });
@@ -2243,17 +2256,18 @@ impl Chat {
                                 ))
                                 .color(p.warn),
                             );
-                            if ui.button("Allow").clicked() {
+                            if ui.button("Allow").raised().clicked() {
                                 intro = Some((id, Some(IntroAnswer::Allow), false));
                             }
                             if ui
                                 .button("Allow incognito")
+                                .raised()
                                 .on_hover_text("They meet a new identity of yours, not this one")
                                 .clicked()
                             {
                                 intro = Some((id, Some(IntroAnswer::AllowIncognito), false));
                             }
-                            if ui.button("Decline").clicked() {
+                            if ui.button("Decline").raised().clicked() {
                                 intro = Some((id, Some(IntroAnswer::Decline), false));
                             }
                         });
@@ -2268,10 +2282,10 @@ impl Chat {
                                 RichText::new(format!("introduces {nickname}·{fingerprint}"))
                                     .color(p.warn),
                             );
-                            if ui.button("Add").clicked() {
+                            if ui.button("Add").raised().clicked() {
                                 intro = Some((id, None, true));
                             }
-                            if ui.button("Ignore").clicked() {
+                            if ui.button("Ignore").raised().clicked() {
                                 intro = Some((id, None, false));
                             }
                         });
@@ -2405,10 +2419,12 @@ impl Chat {
                                                 ),
                                                 false => termchat_engine::emoji::tab_label(*pack),
                                             };
-                                            let r = ui.add_sized(
-                                                [64.0, 22.0],
-                                                egui::Button::selectable(tab == n, label),
-                                            );
+                                            let r = ui
+                                                .add_sized(
+                                                    [64.0, 22.0],
+                                                    egui::Button::selectable(tab == n, label),
+                                                )
+                                                .raised();
                                             let hover = match group {
                                                 true => format!(
                                                     "Group pack {}",
@@ -2667,7 +2683,7 @@ impl Chat {
                         let button = button.on_hover_text("Right-click: send later");
                         button.context_menu(|ui| {
                             for s in LATER {
-                                if ui.button(format!("Send in {}", span(s))).clicked() {
+                                if ui.button(format!("Send in {}", span(s))).raised().clicked() {
                                     later = Some(now() + s);
                                     ui.close();
                                 }
@@ -2675,7 +2691,7 @@ impl Chat {
                             // ADR-077: a secret, to a contact only.
                             if contact_chat {
                                 ui.separator();
-                                if ui.button("Send once").clicked() {
+                                if ui.button("Send once").raised().clicked() {
                                     once = true;
                                     ui.close();
                                 }
@@ -2687,6 +2703,7 @@ impl Chat {
                         ui.horizontal(|ui| {
                             let file = ui
                                 .add(egui::Button::new(file_text).corner_radius(p.round(2)))
+                                .raised()
                                 .on_hover_text(if ai {
                                     "A UTF-8 text file up to 256 KiB or an image up to 10 MiB"
                                 } else {
@@ -2704,6 +2721,7 @@ impl Chat {
                                         .corner_radius(p.round(2))
                                         .min_size(egui::vec2(timer_width, 0.0)),
                                 )
+                                .raised()
                                 .on_hover_text(match at {
                                     Open::Chat(_) => {
                                         "Disappearing messages: click for the next timer"
@@ -2969,7 +2987,7 @@ fn chat_menu(
     ui.set_min_width(180.0);
     let mut next = None;
     let mut pick = |ui: &mut egui::Ui, label: RichText, m: Menu| {
-        if ui.button(label).clicked() {
+        if ui.button(label).raised().clicked() {
             next = Some(m);
         }
     };
@@ -3060,7 +3078,7 @@ fn group_menu(
     ui.set_min_width(180.0);
     let mut next = None;
     let mut pick = |ui: &mut egui::Ui, label: RichText, m: Menu| {
-        if ui.button(label).clicked() {
+        if ui.button(label).raised().clicked() {
             next = Some(m);
         }
     };
@@ -3368,7 +3386,10 @@ fn messages(ui: &mut egui::Ui, p: &Pal, v: View) -> Option<Act> {
                             // No `horizontal`: in a bubble that sizes to its text it gets no width.
                             ui.label(RichText::new(text).monospace().italics());
                             let held = matches!(m.once, Some(termchat_engine::data::Once::Held(_)));
-                            if !m.mine && held && v.picked.is_none() && ui.button("Show").clicked()
+                            if !m.mine
+                                && held
+                                && v.picked.is_none()
+                                && ui.button("Show").raised().clicked()
                             {
                                 act = Some(Act::OpenOnce(n));
                             }
@@ -3418,13 +3439,13 @@ fn messages(ui: &mut egui::Ui, p: &Pal, v: View) -> Option<Act> {
                                 poll.voters,
                                 if poll.closed { " · closed" } else { "" }
                             ));
-                            if v.picked.is_none() && ui.button("Voters").clicked() {
+                            if v.picked.is_none() && ui.button("Voters").raised().clicked() {
                                 act = Some(Act::PollVoters(n));
                             }
                             if v.picked.is_none()
                                 && m.mine
                                 && poll.active
-                                && ui.button("Close poll").clicked()
+                                && ui.button("Close poll").raised().clicked()
                             {
                                 act = Some(Act::ClosePoll(n));
                             }
@@ -3478,7 +3499,7 @@ fn messages(ui: &mut egui::Ui, p: &Pal, v: View) -> Option<Act> {
                                 .max_height(150.0)
                                 .show(ui, |ui| {
                                     for block in blocks {
-                                        if ui.button(&block.label).clicked() {
+                                        if ui.button(&block.label).raised().clicked() {
                                             act = Some(Act::SaveBlock(block));
                                             ui.close();
                                         }
@@ -3486,7 +3507,10 @@ fn messages(ui: &mut egui::Ui, p: &Pal, v: View) -> Option<Act> {
                                 });
                         }
                     }
-                    if m.file.is_none() && m.once.is_none() && ui.button("Copy text").clicked() {
+                    if m.file.is_none()
+                        && m.once.is_none()
+                        && ui.button("Copy text").raised().clicked()
+                    {
                         ui.ctx().copy_text(clean_text(&m.text));
                         act = Some(Act::Copied("message copied"));
                         ui.close();
@@ -3506,13 +3530,13 @@ fn messages(ui: &mut egui::Ui, p: &Pal, v: View) -> Option<Act> {
                             }
                         });
                         ui.separator();
-                        if ui.button("Answer").clicked() {
+                        if ui.button("Answer").raised().clicked() {
                             act = Some(Act::Reply(n));
                             ui.close();
                         }
                         if !in_panel
                             && v.threads.and_then(|t| t.summary(n)).is_some()
-                            && ui.button("Open thread").clicked()
+                            && ui.button("Open thread").raised().clicked()
                         {
                             act = Some(Act::OpenThread(n));
                             ui.close();
@@ -3520,13 +3544,18 @@ fn messages(ui: &mut egui::Ui, p: &Pal, v: View) -> Option<Act> {
                         // ADR-064: the pinned message offers Unpin, any other Pin.
                         if v.can_pin {
                             let pinned = v.pinned == Some(MsgKey::of(m));
-                            if ui.button(if pinned { "Unpin" } else { "Pin" }).clicked() {
+                            if ui
+                                .button(if pinned { "Unpin" } else { "Pin" })
+                                .raised()
+                                .raised()
+                                .clicked()
+                            {
                                 act = Some(if pinned { Act::Unpin } else { Act::Pin(n) });
                                 ui.close();
                             }
                         }
                     }
-                    if m.forwardable().is_some() && ui.button("Forward").clicked() {
+                    if m.forwardable().is_some() && ui.button("Forward").raised().clicked() {
                         act = Some(Act::Forward(n));
                         ui.close();
                     }
@@ -3534,7 +3563,7 @@ fn messages(ui: &mut egui::Ui, p: &Pal, v: View) -> Option<Act> {
                         && m.file.is_none()
                         && termchat_engine::emoji::missing_pack_reference(&m.text, v.packs)
                             .is_some()
-                        && ui.button("Ask for pack").clicked()
+                        && ui.button("Ask for pack").raised().clicked()
                     {
                         act = Some(Act::AskPack(n));
                         ui.close();
@@ -3544,7 +3573,7 @@ fn messages(ui: &mut egui::Ui, p: &Pal, v: View) -> Option<Act> {
                     {
                         ui.menu_button("Remind me", |ui| {
                             for s in LATER {
-                                if ui.button(format!("In {}", span(s))).clicked() {
+                                if ui.button(format!("In {}", span(s))).raised().clicked() {
                                     act = Some(Act::Remind(id, now() + s));
                                     ui.close();
                                 }
@@ -3556,7 +3585,7 @@ fn messages(ui: &mut egui::Ui, p: &Pal, v: View) -> Option<Act> {
                         && m.poll.is_none()
                         && m.event.is_none()
                         && v.polls.is_none_or(|(e, g)| e.group_edit_allowed(g, n))
-                        && ui.button("Edit").clicked()
+                        && ui.button("Edit").raised().clicked()
                     {
                         act = Some(Act::Edit(n));
                         ui.close();
@@ -3566,18 +3595,18 @@ fn messages(ui: &mut egui::Ui, p: &Pal, v: View) -> Option<Act> {
                         None if note => "Delete",
                         None => "Delete for both",
                     };
-                    if m.mine && ui.button(delete).clicked() {
+                    if m.mine && ui.button(delete).raised().clicked() {
                         act = Some(Act::Delete(n));
                         ui.close();
                     }
                     if !m.mine
                         && v.polls.is_some_and(|(e, g)| e.can_mod_delete(g, n))
-                        && ui.button("Delete for everyone").clicked()
+                        && ui.button("Delete for everyone").raised().clicked()
                     {
                         act = Some(Act::Moderate(n));
                         ui.close();
                     }
-                    if ui.button("Select").clicked() {
+                    if ui.button("Select").raised().clicked() {
                         act = Some(Act::Pick(n));
                         ui.close();
                     }
@@ -3872,7 +3901,7 @@ fn event_card(
             .fill(Color32::TRANSPARENT)
             .stroke(Stroke::new(1.0, if on { p.accent } else { p.line }))
             .selected(on);
-        ui.add_enabled(enabled, button).clicked()
+        ui.add_enabled(enabled, button).raised().clicked()
     };
     let row = Layout::left_to_right(Align::Center).with_main_wrap(true);
     ui.add_space(4.0);
@@ -3904,10 +3933,10 @@ fn event_card(
         ui.add_space(2.0);
         ui.separator();
         ui.with_layout(row, |ui| {
-            if ui.button("Change time").clicked() {
+            if ui.button("Change time").raised().clicked() {
                 *act = Some(Act::ChangeEvent(n));
             }
-            if !event.cancelled && ui.button("Cancel event").clicked() {
+            if !event.cancelled && ui.button("Cancel event").raised().clicked() {
                 *act = Some(Act::CancelEvent(n));
             }
         });

@@ -136,21 +136,54 @@ pub fn button(ui: &mut egui::Ui, p: &Pal, text: &str, size: egui::Vec2) -> egui:
     response
 }
 
-/// A raised button face of the 2000s: light edges top and left, dark ones
-/// bottom and right; pressed, the other way round.
+/// A raised button face of the 2000s: a face, then [`edges`].
 fn bevel(painter: &egui::Painter, rect: Rect, face: Color32, pressed: bool) {
     painter.rect_filled(rect, 0, face);
-    let (light, dark) = (Color32::WHITE, Color32::from_gray(64));
-    let (tl, br) = match pressed {
-        true => (dark, light),
-        false => (light, dark),
-    };
-    let s = |c| Stroke::new(1.0, c);
-    let (a, b) = (rect.shrink(0.5).min, rect.shrink(0.5).max);
-    painter.line_segment([a, pos2(b.x, a.y)], s(tl));
-    painter.line_segment([a, pos2(a.x, b.y)], s(tl));
-    painter.line_segment([pos2(a.x, b.y), b], s(br));
-    painter.line_segment([pos2(b.x, a.y), b], s(br));
+    edges(painter, rect, pressed);
+}
+
+/// Two-pixel edges of the 2000s: white and light grey top and left, black
+/// and dark grey bottom and right; pressed, the other way round.
+fn edges(painter: &egui::Painter, rect: Rect, pressed: bool) {
+    let rings = [
+        (Color32::WHITE, Color32::from_gray(0x40)),
+        (Color32::from_gray(0xe8), Color32::from_gray(0x80)),
+    ];
+    for (i, (light, dark)) in rings.into_iter().enumerate() {
+        let (tl, br) = match pressed {
+            true => (dark, light),
+            false => (light, dark),
+        };
+        let s = |c| Stroke::new(1.0, c);
+        let r = rect.shrink(0.5 + i as f32);
+        let (a, b) = (r.min, r.max);
+        painter.line_segment([a, pos2(b.x, a.y)], s(tl));
+        painter.line_segment([a, pos2(a.x, b.y)], s(tl));
+        painter.line_segment([pos2(a.x, b.y), b], s(br));
+        painter.line_segment([pos2(b.x, a.y), b], s(br));
+    }
+}
+
+/// The key `Pal::apply` sets while the 2000s look is on.
+pub const CLASSIC_KEY: &str = "termchat-classic-look";
+
+/// Ordinary egui buttons raised in the 2000s look; nothing in the others.
+pub trait Raised {
+    fn raised(self) -> Self;
+}
+
+impl Raised for egui::Response {
+    fn raised(self) -> Self {
+        let on = self
+            .ctx
+            .data(|d| d.get_temp::<bool>(egui::Id::unique(CLASSIC_KEY)));
+        // Only a button wholly in view: the painter here has no clip of its own.
+        if on == Some(true) && self.interact_rect == self.rect {
+            let painter = self.ctx.layer_painter(self.layer_id);
+            edges(&painter, self.rect, self.is_pointer_button_down_on());
+        }
+        self
+    }
 }
 
 /// `text` as a QR code in a `size` square, black on white so phones read it

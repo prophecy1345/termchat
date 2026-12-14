@@ -12,6 +12,7 @@ mod synth;
 mod tray;
 mod viewer;
 
+use crate::synth::Raised;
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -394,7 +395,7 @@ fn restore(ui: &mut egui::Ui, f: &mut SetupForm, path: &std::path::Path) -> Opti
                     egui::TextEdit::singleline(&mut *f.backup_password)
                         .password(true),
                 );
-                if ui.button("Restore").clicked() {
+                if ui.button("Restore").raised().clicked() {
                     let result = termchat_engine::engine::restore(
                         path,
                         &data::expand(&f.backup),
@@ -466,6 +467,7 @@ fn setup(
             [width, 32.0],
             egui::Button::new("Link to my main device instead"),
         )
+        .raised()
         .on_hover_text(
             "Already use termchat.app elsewhere? Join that identity: no nickname needed.",
         )
