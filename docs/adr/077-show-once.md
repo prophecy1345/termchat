@@ -1,6 +1,6 @@
 # ADR-077: Show once, a secret a person opens one time
 
-Status: **proposed** (2026-12-15). Русская версия: [077-show-once.ru.md](077-show-once.ru.md). PLAN, item I14. Builds on [ADR-025](025-replies-edits-reactions.md) (messages), [ADR-030](030-keys-by-someones-word.md) (copies to own devices) and [ADR-051](051-ask-secret.md) (`ask-secret`, a secret for a script).
+Status: **accepted** (owner, 2026-12-15). Русская версия: [077-show-once.ru.md](077-show-once.ru.md). PLAN, item I14. Builds on [ADR-025](025-replies-edits-reactions.md) (messages), [ADR-030](030-keys-by-someones-word.md) (copies to own devices) and [ADR-051](051-ask-secret.md) (`ask-secret`, a secret for a script).
 
 ## Context
 
@@ -45,6 +45,9 @@ Each of the receiver's devices gets its own copy, as for any message (Olm is per
 - The guide says all of this, and that a secret someone must keep belongs in a password manager.
 
 ## Questions for the owner
+
+Answered 2026-12-15: Q1 A (encrypted state until opened), Q2 A (each device once), Q3 "Send once" / "Secret".
+
 
 - **Q1. Until it is opened, may the unopened text be in the state file?**
   - **A (recommended):** yes, in the encrypted state, as any message is, until it is opened or expires; after opening the state is saved again without it. A secret survives an app restart, which on Android happens often in the background.
