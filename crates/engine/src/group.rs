@@ -32,7 +32,10 @@ const TOO_MANY_DEVICES: &str = "a group holds at most 32 devices; one could not 
 const RELAY_BUSY: &str =
     "the relay is busy and could not add them to the group; invite them again later";
 const ON_ITS_WAY: &str = "the last change to the group is on its way; try again in a moment";
-const FULL: &str = "a group holds at most 32 devices, linked ones included";
+pub(super) const FULL: &str = "a group holds at most 32 devices, linked ones included";
+/// ADR-078: a goodbye can still arrive while the old queue lives (a day,
+/// ADR-042 amendment 3); an hour past that the wait is pointless.
+pub(super) const EVICT_WINDOW: u64 = 25 * 3600;
 const CUT_OFF: &str = "the relay no longer knows your place in this group: an admin may have cut you off; ask the main admin";
 const GROUP_SAVE_FAILED: &str = "could not save the group message before sending";
 const GROUP_ENCRYPT_FAILED: &str = "could not encrypt the group message";
@@ -274,7 +277,7 @@ impl Engine {
 
     /// Readers group `g` can still take: the relay holds 32, one per device
     /// (ADR-028, point 6), counting those invited and asked for.
-    fn reader_room(&self, g: usize) -> usize {
+    pub(super) fn reader_room(&self, g: usize) -> usize {
         let group = &self.data.groups[g];
         let used = group.devices().len() + group.invited.len() + group.asking.len();
         proto::MAX_GROUP_MEMBERS.saturating_sub(used)
@@ -284,7 +287,7 @@ impl Engine {
         !self.gone && !self.removed() && !self.data.groups[g].left
     }
 
-    fn group_moving(&self, g: usize) -> bool {
+    pub(super) fn group_moving(&self, g: usize) -> bool {
         let group = &self.data.groups[g];
         group.moving.is_some() || group.waiting_for_move
     }
@@ -1954,7 +1957,7 @@ impl Engine {
             .collect()
     }
 
-    fn remove_reader(&self, g: usize, recv_id: QueueId) {
+    pub(super) fn remove_reader(&self, g: usize, recv_id: QueueId) {
         if let Some((group_id, token)) = self.data.groups[g].admin {
             self.group_send(
                 g,
@@ -2558,6 +2561,24 @@ impl Engine {
                     // Our own linked devices join our new group (ADR-028).
                     self.group_devices_changed(who, &[]);
                 } else {
+                    // ADR-078: a code joiner is no contact; their answer is
+                    // built from the roster instead, in advance_admissions.
+                    if self
+                        .data
+                        .join_admissions
+                        .iter()
+                        .any(|a| a.applicant == who && a.grant.is_none())
+                    {
+                        self.admit_with_grant(who, grant);
+                        return;
+                    }
+                    // A reader nobody waits for any more (a lapsed join, a
+                    // since-removed invite): hand it back, tell nobody.
+                    if self.index(&who).is_none() && self.owner_of_device(&who).is_none() {
+                        self.data.groups[g].readers.retain(|(k, _)| *k != who);
+                        self.remove_reader(g, recv_id);
+                        return self.persist_unit();
+                    }
                     let person = self.person(&who);
                     if self.data.groups[g].refused.contains(&person) {
                         // One of their devices was refused: so is this one.
@@ -4417,6 +4438,12 @@ impl Engine {
             };
             self.group_tell_in(g, who, body, old_at(who));
         }
+        // ADR-078: the removed who have no chat read their goodbye through
+        // the old queue too, so it lives for them as for the others; their
+        // readers in it are cut only when it retires.
+        for who in moving.removed.iter().filter(|who| !self.has_chat(who)) {
+            through_reader.push(*who);
+        }
         for who in &moving.reinvite {
             let Some(grant) = reader_of(who) else {
                 continue;
@@ -4458,6 +4485,14 @@ impl Engine {
                 );
             }
         }
+        // ADR-078: their goodbyes are still on their way out, encrypted when
+        // the claimed keys arrive; what is left of them here goes once none
+        // of that waits any more (the tick sweep).
+        for who in &moving.removed {
+            if !self.data.evict_pending.iter().any(|(k, _)| k == who) {
+                self.data.evict_pending.push((*who, now() + EVICT_WINDOW));
+            }
+        }
         if let Some((group_id, token)) = moving.old {
             if through_reader.is_empty() {
                 self.group_send(g, ClientFrame::DeleteGroup { group_id, token });
@@ -4467,6 +4502,9 @@ impl Engine {
                 // their readers in it now.
                 let mut probe = false;
                 for who in &moving.removed {
+                    if through_reader.contains(who) {
+                        continue;
+                    }
                     if let Some(send_id) = old_at(who) {
                         let frame = ClientFrame::RemoveReaderAt {
                             group_id,
@@ -4531,6 +4569,14 @@ impl Engine {
     fn after_members_left(&mut self, g: usize, gone: &[Ed25519Key]) {
         self.reset_group_members(g, gone);
         self.share_key(g);
+        // ADR-078: a member who is no contact anywhere leaves no pairwise
+        // session behind either, once they are in no group of ours at all
+        // and no goodbye of theirs still waits for a key (the tick sweep).
+        for who in gone {
+            if !self.data.evict_pending.iter().any(|(k, _)| k == who) {
+                self.data.evict_pending.push((*who, now() + EVICT_WINDOW));
+            }
+        }
         self.persist();
     }
 
@@ -4542,10 +4588,12 @@ impl Engine {
                 core.group_forget_member(&gid, who);
             }
         }
-        let group = &mut self.data.groups[g];
-        group.since.retain(|(k, _)| !gone.contains(k));
-        group.shared.retain(|k| !gone.contains(k));
-        group.readers.retain(|(k, _)| !gone.contains(k));
+        {
+            let group = &mut self.data.groups[g];
+            group.since.retain(|(k, _)| !gone.contains(k));
+            group.shared.retain(|k| !gone.contains(k));
+            group.readers.retain(|(k, _)| !gone.contains(k));
+        }
         self.start_group_session(g);
     }
 
@@ -4586,7 +4634,7 @@ impl Engine {
 
     /// ADR-042, amendment 5: a companion heard outside its roster waits with
     /// its sender, one entry per sender.
-    fn hear_moderators(&mut self, g: usize, from: Ed25519Key, list: ModeratorList) {
+    pub(super) fn hear_moderators(&mut self, g: usize, from: Ed25519Key, list: ModeratorList) {
         if verify_moderators(&list).is_err() || list.moderators.len() > 32 {
             return;
         }
@@ -5464,7 +5512,7 @@ impl Engine {
         crate::engine::show_missed_in(&mut group.messages, &mut group.missed, missed, why);
     }
 
-    fn group_system(&mut self, g: usize, text: String) {
+    pub(super) fn group_system(&mut self, g: usize, text: String) {
         self.data.groups[g].messages.push(Msg {
             mine: false,
             text,
@@ -5530,6 +5578,7 @@ impl Engine {
             // A helper leaves the role first: the main admin moves the group.
             self.step_down(g)?;
         }
+        self.evict_group_keys(g);
         self.data.groups[g].left = true;
         self.erase_group_pack(g);
         self.data.groups[g].erase_registers();
@@ -5544,6 +5593,7 @@ impl Engine {
     pub(super) fn lose_group_access(&mut self, g: usize) {
         self.drop_pins_if_not_main(g);
         self.stop_group_writes(g, true);
+        self.evict_group_keys(g);
         let group = &mut self.data.groups[g];
         group.left = true;
         self.erase_group_pack(g);
@@ -5552,7 +5602,7 @@ impl Engine {
     }
 
     /// The admin puts `who` on the roster, signs it and tells the group.
-    fn add_to_roster(&mut self, g: usize, who: Ed25519Key, reader: QueueId) {
+    pub(super) fn add_to_roster(&mut self, g: usize, who: Ed25519Key, reader: QueueId) {
         // The name they chose, as every member's app shows names: not our
         // own petname for them.
         let theirs = self.core().nickname(&who).map(clean);

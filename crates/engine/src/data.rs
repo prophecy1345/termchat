@@ -94,6 +94,10 @@ pub struct Data {
     pub contacts: Vec<Contact>,
     /// Requests we turned down; their messages are dropped unread (ADR-007).
     pub rejected: Vec<Ed25519Key>,
+    /// ADR-078: keys blocked in groups: their join codes and contact
+    /// requests are refused. Blocking itself is a later slice's work.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub group_blocked: Vec<Ed25519Key>,
     /// The version whose "what's new" was opened; the status bar nags until then.
     pub news_seen: String,
     /// Where the relay wakes us for the main invite queue (UnifiedPush,
@@ -121,6 +125,24 @@ pub struct Data {
     pub groups: Vec<Group>,
     /// Invites into groups, waiting for an answer.
     pub group_invites: Vec<GroupInvite>,
+    /// ADR-078: live join codes we issued, in the encrypted state so they
+    /// survive a lock; stripped from backups with the conversations.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub group_join_codes: Vec<GroupJoinCode>,
+    /// ADR-078: when our latest codes were issued, for the rolling daily limit.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub group_code_issues: Vec<u64>,
+    /// ADR-078: joins being granted: the code spent, the answer on its way.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub join_admissions: Vec<JoinAdmission>,
+    /// ADR-078: a join we asked for with a code; one at a time.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub joining: Option<JoiningGroup>,
+    /// ADR-078: members gone from every group whose key material still
+    /// serves a goodbye on its way out; forgotten once nothing waits, or
+    /// once the day's window in which a goodbye could still arrive is over.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub evict_pending: Vec<(Ed25519Key, u64)>,
     /// Our identity's devices, signed by the primary (ADR-028); `None`: this
     /// device alone, never linked.
     pub devices: Option<DeviceList>,
@@ -491,6 +513,10 @@ pub struct Group {
     pub pending_keys: Vec<(Ed25519Key, SecretBytes)>,
     /// We left, or were removed: read-only.
     pub left: bool,
+    /// ADR-078, slice A: joined with a one-time code, so it is this device's
+    /// alone until slice B: never announced to our linked devices.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub joined_by_code: bool,
     /// Group messages missing, as last shown (ADR-030, section 6).
     pub missed: u64,
     /// ADR-030 amendment 1: unreadable group messages, as last shown.
@@ -847,6 +873,52 @@ pub struct GroupMoving {
     /// before anyone was dropped, to tell or cut them there.
     #[serde(default)]
     pub at: Vec<(Ed25519Key, QueueId)>,
+}
+
+/// ADR-078: a live group join code of ours. At most 24 hours, gone on a
+/// move, a lost admin role or a clock rollback; never synced to our devices.
+#[derive(Clone, Serialize, Deserialize)]
+pub struct GroupJoinCode {
+    pub group: GroupId,
+    pub code: InviteCode,
+    /// The invite queue the code names: replaced, the code is dead (ADR-078).
+    pub queue: QueueId,
+    pub issued_at: u64,
+    pub expires_at: u64,
+}
+
+/// ADR-078: a join being granted. The code is spent first; then the relay
+/// gives a reader (`grant`), the roster is signed, and the encrypted answer
+/// waits for the relay's acceptance. Every stage is persisted, so a restart
+/// anywhere in it resumes where it stopped.
+#[derive(Clone, Serialize, Deserialize)]
+pub struct JoinAdmission {
+    pub group: GroupId,
+    pub applicant: Ed25519Key,
+    pub reply_send_id: QueueId,
+    pub deadline: u64,
+    pub grant: Option<ReaderGrant>,
+    /// The encrypted answer and its client id, once built and sent.
+    pub answer: Option<(u64, proto::Envelope)>,
+}
+
+/// ADR-078: a join we asked for with a code. The reply queue is ours alone,
+/// made on the issuer's relay, erased once the answer is read or the join
+/// times out. Slice A: the primary device alone joins, nothing is synced.
+#[derive(Clone, Serialize, Deserialize)]
+pub struct JoiningGroup {
+    pub issuer: Ed25519Key,
+    pub relay_url: String,
+    pub onion_url: Option<String>,
+    pub invite_send_id: QueueId,
+    /// The secret, kept until the request is sent; stripped from backups
+    /// with the rest of the joining state.
+    pub code: proto::InviteCode,
+    pub reply: Option<Queue>,
+    /// The request is written to the issuer's invite queue.
+    pub asked: bool,
+    pub nickname: String,
+    pub deadline: u64,
 }
 
 /// An invite into a group, from the contact who is its admin.
@@ -2177,6 +2249,7 @@ impl Data {
             g.channel_drafts.clear();
             g.later.clear();
             g.outbox.clear();
+            g.reader_outbox.clear();
             g.modlog.clear();
             g.modlog_dropped = 0;
             g.unreadable = 0;
@@ -2192,6 +2265,19 @@ impl Data {
                 .retain(|m| m.channel == proto::GENERAL_CHANNEL || active.contains(&m.channel));
             g.pack_undo = None;
         }
+        // ADR-078: join codes never leave this device in a backup, and are
+        // zeroized where they are dropped, here as everywhere.
+        use zeroize::Zeroize;
+        for c in &mut self.group_join_codes {
+            c.code.zeroize();
+        }
+        self.group_join_codes.clear();
+        self.group_code_issues.clear();
+        self.join_admissions.clear();
+        if let Some(j) = &mut self.joining {
+            j.code.zeroize();
+        }
+        self.joining = None;
         // ADR-030 amendment 1: facts about this device alone.
         self.synced_at.clear();
         self.away = None;

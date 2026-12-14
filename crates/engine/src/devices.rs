@@ -271,7 +271,13 @@ impl Engine {
         self.tell_own_devices();
         self.hand_over(i);
         // Our groups: the new device takes its invite to each when it comes.
-        for g in self.data.groups.iter().filter(|g| !g.left) {
+        // ADR-078, slice A: a group joined with a code is this device's alone.
+        for g in self
+            .data
+            .groups
+            .iter()
+            .filter(|g| !g.left && !g.joined_by_code)
+        {
             self.data.contacts[i]
                 .outbox
                 .push(Body::OwnGroupJoin { group: g.id });

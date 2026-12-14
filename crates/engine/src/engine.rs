@@ -58,6 +58,8 @@ mod receipts;
 #[path = "status.rs"]
 mod status;
 pub use status::{STATUS_DURATIONS, status_label, status_text};
+#[path = "join.rs"]
+mod join;
 #[path = "search.rs"]
 mod search;
 #[path = "threads.rs"]
@@ -371,6 +373,8 @@ pub struct Engine {
     /// (ADR-023, section 7), and per other relay a contact's queue is on.
     links: BTreeMap<Link, Live>,
     group_writes: BTreeMap<proto::GroupId, Arc<AtomicBool>>,
+    /// ADR-078: when an unaccepted join answer was last resent.
+    admissions_resent: Option<Instant>,
     group_move_retries: BTreeMap<proto::GroupId, Instant>,
     /// Groups whose reader's backlog came in since the link came up: only
     /// then do we write to them (ADR-042, amendment 3).
@@ -1193,6 +1197,7 @@ impl Engine {
             cores,
             links: BTreeMap::new(),
             group_writes: BTreeMap::new(),
+            admissions_resent: None,
             group_move_retries: BTreeMap::new(),
             group_read: BTreeSet::new(),
             group_subscribing: BTreeSet::new(),
@@ -1470,6 +1475,7 @@ impl Engine {
             }
         }
         want.extend(self.group_links());
+        want.extend(self.join_links());
         self.links.retain(|l, _| want.contains_key(l));
         // Review 2026-11c, finding 3: an address that cannot be dialled (from a
         // peer, or with Tor on and no onion) skips its link; it must never
@@ -2304,6 +2310,9 @@ impl Engine {
                 if let Some(g) = self.group_of_link(&link) {
                     self.group_connected(g);
                 }
+                if self.join_of_link(&link) {
+                    self.join_connected(&link);
+                }
             }
             Event::Disconnected => {
                 live.connected = false;
@@ -2327,6 +2336,23 @@ impl Engine {
     ) {
         if let Some(g) = self.group_of_link(link) {
             return self.on_group_frame(g, frame);
+        }
+        if self.join_of_link(link) {
+            return self.on_join_frame(link, frame);
+        }
+        // ADR-078: an admission's answer, accepted or refused by the relay.
+        let answer = match &frame {
+            ServerFrame::Accepted { client_id } => Some((*client_id, None)),
+            ServerFrame::Error {
+                client_id: Some(client_id),
+                code,
+            } => Some((*client_id, Some(why(*code)))),
+            _ => None,
+        };
+        if let Some((client_id, failed)) = answer
+            && self.admission_answered(client_id, failed)
+        {
+            return;
         }
         if let ServerFrame::Accepted { client_id }
         | ServerFrame::Error {
@@ -2927,6 +2953,28 @@ impl Engine {
             self.persist();
             return true;
         }
+        // ADR-078: a join request on the invite queue is answered or dropped
+        // here; it is never a contact, a request row or a message anywhere.
+        if from.is_none()
+            && let Body::GroupJoinRequest {
+                identity,
+                code,
+                level,
+                reply_send_id,
+                ..
+            } = &got.body
+        {
+            self.join_request(
+                slot,
+                sender,
+                identity.clone(),
+                *code,
+                *level,
+                *reply_send_id,
+            );
+            self.persist();
+            return true;
+        }
         let i = match known {
             Some(i) => i,
             // Silently: they cannot tell a refusal from a request not yet seen.
@@ -3250,8 +3298,8 @@ impl Engine {
             Body::ModDelete { .. } | Body::ModMute { .. } => return self.persist(),
             // ADR-075: a channel post is group traffic only.
             Body::InChannel { .. } => return self.persist(),
-            // ADR-078: join traffic has meaning only in the join flow, which
-            // the engine does not have yet; anywhere it lands, drop it.
+            // ADR-078: join traffic is handled before the dispatch (a join
+            // request) and on the join link (a result); anywhere else, drop.
             Body::GroupJoinRequest { .. } | Body::GroupJoinResult { .. } => {
                 return self.persist();
             }
@@ -3500,6 +3548,10 @@ impl Engine {
             self.ack_saved();
         }
         self.retry_group_moves();
+        self.sweep_group_codes();
+        self.sweep_joining();
+        self.sweep_evictions();
+        self.advance_admissions();
         self.retire_old_queues();
         self.hurry_open_links();
         self.create_refused();
