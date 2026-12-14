@@ -572,7 +572,10 @@ async fn a_report_reaches_the_journal_and_blocks_the_author() {
     let log = std::fs::read_to_string(&journal).unwrap();
     assert!(log.contains("the exact words selected"), "journal: {log}");
     // Nothing about the reporter or the reported is in it.
-    assert!(!log.contains(&hex(&e[0].me())), "journal names the reporter");
+    assert!(
+        !log.contains(&hex(&e[0].me())),
+        "journal names the reporter"
+    );
     assert!(!log.contains(&hex(&bob)), "journal names the reported");
 }
 
