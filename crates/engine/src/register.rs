@@ -215,6 +215,20 @@ macro_rules! register {
                     ) {
                         continue;
                     }
+                    // ADR-074 amendment 3: a device that read our broadcast as
+                    // unknown takes no copy over it; say the same write again.
+                    let member = e.data.groups[g].devices().iter().any(|m| {
+                        (own && m.ed25519 == key) || e.data.groups[g].owner(&m.ed25519) == Some(key)
+                    });
+                    let group = &e.data.groups[g];
+                    if member
+                        && !group.outbox.iter().any(Self::queued)
+                        && let Some(w) = group.$heard.as_ref().filter(|w| w.device == e.me())
+                    {
+                        let body = w.body(group.id);
+                        e.data.groups[g].outbox.push(body);
+                        e.flush_group(g);
+                    }
                     for m in e.data.groups[g].devices() {
                         let who = m.ed25519;
                         // Contact `i` owns `who`, or is our own linked device `who`.

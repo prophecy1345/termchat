@@ -339,6 +339,26 @@ impl Engine {
             if !self.can_edit_register(g) || self.data.groups[g].channel_rules_heard.is_empty() {
                 continue;
             }
+            // ADR-074 amendment 3: our broadcasts again, for a device that
+            // read them as unknown and takes no copy over them.
+            let me = self.me();
+            let group = &self.data.groups[g];
+            let member = group
+                .devices()
+                .iter()
+                .any(|m| (own && m.ed25519 == key) || group.owner(&m.ed25519) == Some(key));
+            let again: Vec<Body> = group
+                .channel_rules_heard
+                .iter()
+                .filter(|r| {
+                    member && r.device == me && !group.outbox.iter().any(|b| queued(b, &r.channel))
+                })
+                .map(|r| r.body(group.id))
+                .collect();
+            if !again.is_empty() {
+                self.data.groups[g].outbox.extend(again);
+                self.flush_group(g);
+            }
             for m in self.data.groups[g].devices() {
                 let who = m.ed25519;
                 if who == self.me()

@@ -3463,4 +3463,71 @@ mod tests {
         drop(e);
         std::fs::remove_dir_all(dir).unwrap();
     }
+
+    #[tokio::test]
+    async fn an_upgrade_repeats_our_broadcast_once_and_only_ours() {
+        let (mut e, dir) = offline("announce-repeat");
+        let (g, _, _, _, member) = channel_group(&mut e);
+        let me = e.me();
+        e.data.groups[g].admins[0].admins = vec![me];
+        e.create_channel(g, "news", true).unwrap();
+        let write = e.data.groups[g].outbox.pop().unwrap();
+        e.data.groups[g].channels_undo = None;
+        e.group_body(g, me, write.clone());
+        let i = e.data.push_person(data::Contact {
+            key: member,
+            verified: true,
+            ..Default::default()
+        });
+        // ADR-074 amendment 3: it read V2 as unknown, then upgrades.
+        let old = proto::GROUP_CHANNELS_LEVEL;
+        e.data.contacts[i].understands = proto::ANNOUNCEMENTS_LEVEL;
+        e.catch_up_registers(i, old);
+        let repeats = |e: &Engine| {
+            e.data.groups[g]
+                .outbox
+                .iter()
+                .filter(|b| **b == write)
+                .count()
+        };
+        assert_eq!(repeats(&e), 1, "the same write, same seq and device");
+        e.catch_up_registers(i, old);
+        assert_eq!(repeats(&e), 1, "queued once");
+        // Already on the level: nothing to repeat.
+        e.data.groups[g].outbox.clear();
+        e.catch_up_registers(i, proto::ANNOUNCEMENTS_LEVEL);
+        assert_eq!(repeats(&e), 0);
+        // Another device of ours wrote it: only the writer may say it again.
+        e.data.groups[g].channels_heard.as_mut().unwrap().device = member;
+        e.catch_up_registers(i, old);
+        assert_eq!(repeats(&e), 0);
+        drop(e);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn an_upgrade_repeats_our_channel_rules() {
+        let (mut e, dir) = offline("rules-repeat");
+        let (g, _, _, _, member) = channel_group(&mut e);
+        let me = e.me();
+        e.data.groups[g].admins[0].admins = vec![me];
+        let id = e.create_channel(g, "news", true).unwrap();
+        let list = e.data.groups[g].outbox.pop().unwrap();
+        e.data.groups[g].channels_undo = None;
+        e.group_body(g, me, list);
+        e.set_channel_rules(g, id, 10, Vec::new()).unwrap();
+        let rules = e.data.groups[g].outbox.pop().unwrap();
+        assert!(matches!(rules, Body::ChannelRules { .. }));
+        e.group_body(g, me, rules.clone());
+        let i = e.data.push_person(data::Contact {
+            key: member,
+            verified: true,
+            ..Default::default()
+        });
+        e.data.contacts[i].understands = proto::CHANNEL_RULES_LEVEL;
+        e.catch_up_registers(i, proto::ANNOUNCEMENTS_LEVEL);
+        assert_eq!(e.data.groups[g].outbox, vec![rules]);
+        drop(e);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 }

@@ -518,7 +518,8 @@ async fn channel_copy_waits_for_the_level_update() {
             .groups
             .first()
             .and_then(|g| g.channels.as_ref())
-            .is_some_and(|w| !w.broadcast)
+            // ADR-074 amendment 3: the repeat broadcast may win over the copy.
+            .is_some()
     })
     .await;
     assert_eq!(

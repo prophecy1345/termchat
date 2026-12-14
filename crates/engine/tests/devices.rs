@@ -1536,3 +1536,62 @@ async fn a_secret_shown_once_opens_once_and_leaves_lines() {
     assert!(e[0].send_once(i, "no").is_err());
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Alice makes a group on her phone and invites bob; her laptop follows.
+async fn alice_admin_on_two_devices(e: &mut [Box<Engine>]) -> usize {
+    let bob = e[2].me();
+    let g = e[0].create_group("crew").unwrap();
+    pump(e, |e| e[0].data.groups[0].reader.is_some()).await;
+    let i = e[0].index(&bob).unwrap();
+    e[0].invite_to_group(g, i).unwrap();
+    pump(e, |e| e[2].data.group_invites.len() == 1).await;
+    e[2].accept_group(0).unwrap();
+    pump(e, |e| {
+        e[1].data.groups.first().is_some_and(|g| g.reader.is_some())
+            && e[2].data.groups.first().is_some_and(|g| g.reader.is_some())
+    })
+    .await;
+    g
+}
+
+fn channel_names(e: &Engine) -> Vec<String> {
+    e.group_channel_infos(0)
+        .unwrap_or_default()
+        .into_iter()
+        .map(|c| c.name)
+        .collect()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_announcement_channel_from_the_laptop_reaches_the_phone() {
+    let url = start_relay().await;
+    let dir = std::env::temp_dir().join(format!("termchat-devices-ann-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut e = linked_with_bob(&dir, &url).await;
+    alice_admin_on_two_devices(&mut e).await;
+    let has = |x: &Engine, n: &str| channel_names(x).iter().any(|c| c == n);
+
+    let alice = e[0].me();
+    pump(&mut e, |e| {
+        e[1].data.groups[0]
+            .messages
+            .iter()
+            .any(|m| m.text == "bob joined the group")
+            && e[1].data.groups[0].shared.len() == 2
+    })
+    .await;
+    e[1].send_group(0, "from the laptop").unwrap();
+    pump(&mut e, |e| {
+        in_group(&e[2], "from the laptop", false, Some(alice))
+    })
+    .await;
+    e[1].create_channel(0, "dev", false).unwrap();
+    pump(&mut e, |e| has(&e[0], "dev") && has(&e[2], "dev")).await;
+
+    e[1].create_channel(0, "announcements", true).unwrap();
+    pump(&mut e, |e| {
+        has(&e[0], "announcements") && has(&e[2], "announcements")
+    })
+    .await;
+    std::fs::remove_dir_all(&dir).unwrap();
+}
