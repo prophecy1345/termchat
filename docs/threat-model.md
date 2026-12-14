@@ -362,6 +362,10 @@ A public signature permanently links the signed bytes to your main public key. A
 
 With `termchat daemon --allow-sign`, any process running as you can request these signatures without a password. The daemon refuses by default.
 
+## Secrets shown once (ADR-077)
+
+Show once keeps a secret out of the sender's history, its other devices, search, exports and backups, and wipes it on the receiver's side when it is opened. It does not stop the person who opens it: they can read it aloud, photograph the screen (Android blocks screenshots in release builds; the desktop and the terminal cannot) or run a modified app that keeps it. Until it is opened, it sits in the receiver's encrypted state file like any message, so an unlocked stolen device opens it. Each of the receiver's devices opens its own copy once. To the relay it is an ordinary message.
+
 ## Assumptions
 
 - The cryptography of vodozemac and RustCrypto is correct. vodozemac had an

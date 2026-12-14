@@ -151,6 +151,16 @@ Apart from that, termchat.app never opens, previews or renders a file, and never
 - **Disappearing messages** (**Ctrl+T** in the terminal, the timer button next to the field in the apps): off → 5 minutes → 1 hour → 1 day → 1 week. It applies to what you send from then on, and the message disappears on both sides when its time is up. The chat title shows `⏱`.
 - **No history** (**Ctrl+E** in the terminal, ⋮ → **No history** in the apps): this chat's history is never written to disk. It is gone when you lock or quit. A large document still passes through the encrypted spool folder while it arrives, and is cleared from it at the next start.
 
+## Send once
+
+For a Wi-Fi password, a door code or a one-time login. In a contact's chat: **Send once** in the chat menu (Android), in the right-click menu of **Send** (desktop), or `/once` (terminal). The field is masked. Up to 1024 bytes. Your chat keeps only the line **Secret sent** once the relay has it, and your other devices get nothing.
+
+The contact sees **Secret** with **Show** (in the terminal: pick the line with Shift+Up, then Enter). The secret opens in its own window; when the window closes, or the app leaves the screen, the line becomes **Secret opened** and it cannot be opened again. **Copy** on Android marks the clipboard sensitive and clears it after 30 seconds; on the desktop the text can be selected. A secret no one opens goes after 7 days, or sooner with the chat's disappearing timer. Each of the contact's devices can open its own copy once.
+
+A secret cannot be answered, edited, forwarded, pinned, reacted to or found by search, and it is not in exports or backups. It goes only to contacts, not to groups or Notes. Both of you need 0.81.0 or later; an older app on their side gets nothing, and you see why.
+
+Show once is a courtesy, not a lock: whoever opens it can read it aloud, photograph the screen or run a modified app that keeps it. Until it is opened, the secret sits in the contact's state file, encrypted with their password, as every message does. A secret someone must keep belongs in a password manager.
+
 ## Pin and archive chats
 
 Archived chats sit above the others, under their own heading; pin a chat to keep it at the top of your contacts. In the desktop app and on Android the Archived, Contacts and Groups headings fold: click or tap one to hide or show its chats. An archived chat still receives messages and counts them as unread; mute it as well to keep it quiet. In the terminal: **Ctrl+P**, then **i** pin or **z** archive, or right-click the contact; in the desktop app and on Android, the chat menu → **Pin** or **Archive**. Groups keep their own place below the chats.

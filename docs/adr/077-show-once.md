@@ -69,3 +69,9 @@ Answered 2026-12-15: Q1 A (encrypted state until opened), Q2 A (each device once
 - Proto: `Once` round-trips, and a text over 1024 bytes is refused on decode; fuzz corpus gets one sample.
 - Android, desktop, terminal: send, show once, the line after Close, Copy clears the clipboard after 30 seconds (Android, desktop).
 - Guide (en, ru) and the threat model: section 1 and the threat model above.
+
+## Implementation notes (2026-12-15)
+
+- **Send once** sits in the chat menu on Android, in the right-click menu of **Send** on the desktop, and is `/once` in the terminal, which opens a masked field.
+- **The desktop has no Copy**: egui cannot read the clipboard, so it could not clear it only when it still holds the secret. The text is selectable instead. Android has Copy as decided.
+- **The terminal** shows the line "Secret · pick it, Enter to open once" until it is opened; the secret's text passes through `clean_text` before it reaches the screen.
