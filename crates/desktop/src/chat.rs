@@ -3277,18 +3277,13 @@ fn messages(ui: &mut egui::Ui, p: &Pal, v: View) -> Option<Act> {
                     match () {
                         // ADR-077: a line, and for their unopened secret a Show button.
                         _ if m.once.is_some() => {
-                            ui.horizontal(|ui| {
-                                ui.label(RichText::new(text).monospace().italics());
-                                let held =
-                                    matches!(m.once, Some(termchat_engine::data::Once::Held(_)));
-                                if !m.mine
-                                    && held
-                                    && v.picked.is_none()
-                                    && ui.button("Show").clicked()
-                                {
-                                    act = Some(Act::OpenOnce(n));
-                                }
-                            });
+                            // No `horizontal`: in a bubble that sizes to its text it gets no width.
+                            ui.label(RichText::new(text).monospace().italics());
+                            let held = matches!(m.once, Some(termchat_engine::data::Once::Held(_)));
+                            if !m.mine && held && v.picked.is_none() && ui.button("Show").clicked()
+                            {
+                                act = Some(Act::OpenOnce(n));
+                            }
                         }
                         _ if m.deleted => {
                             let removed = m.removed_by.map(|key| {

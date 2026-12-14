@@ -1524,6 +1524,7 @@ async fn a_secret_shown_once_opens_once_and_leaves_lines() {
         row.expires_at.is_some(),
         "an unopened secret goes in a week"
     );
+    assert!(!row.unfetched, "`termchat recv` gets no line for a secret");
     assert!(row.forwardable().is_none());
     assert!(e[2].reply(j, m, "thanks").is_err());
     assert!(e[2].react(j, m, Some(0)).is_err());

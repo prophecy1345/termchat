@@ -3359,7 +3359,8 @@ impl Engine {
                     at,
                     expires_at: Some(at + u64::from(ttl)),
                     status: Status::Received,
-                    unfetched: true,
+                    // Not for `termchat recv`: a script would only get the word "Secret".
+                    unfetched: false,
                     id: Some(id),
                     once: Some(data::Once::Held(std::mem::take(&mut text))),
                     file: None,
