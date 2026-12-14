@@ -467,9 +467,12 @@ impl Client {
             // A stranger may only send a contact request whose identity binds
             // its key to the Curve25519 key of this session.
             // Or a primary answering a new device's link code (ADR-028).
+            // Or a group join request (ADR-078): the same binding, and the
+            // caller drops the session at once unless a live code matches.
             let (Body::ContactRequest { identity, .. }
             | Body::ContactRequestV2 { identity, .. }
-            | Body::DeviceLink { identity, .. }) = &inner.body
+            | Body::DeviceLink { identity, .. }
+            | Body::GroupJoinRequest { identity, .. }) = &inner.body
             else {
                 return Err(Error::UnknownSender);
             };
@@ -1062,6 +1065,8 @@ fn remember_nickname(c: &mut Contact, body: &Body) {
         {
             nickname
         }
+        // ADR-078: the name a joiner picked, for the roster that names them.
+        Body::GroupJoinRequest { nickname, .. } if c.nickname.is_none() => nickname,
         Body::ContactAccept { nickname } if c.nickname.is_none() => nickname,
         _ => return,
     };
@@ -1287,6 +1292,53 @@ mod tests {
         let next = alice.encrypt(&b, Body::Delete { id: 4 }).unwrap();
         let got = bob.decrypt(Some(&a), &next).unwrap();
         assert_eq!((got.missed, got.unreadable), (1, 1));
+    }
+
+    /// ADR-078: a stranger's join request reads on the invite queue like a
+    /// contact request, with the same key binding; anything else from a
+    /// stranger is still refused.
+    #[test]
+    fn a_group_join_request_reads_on_the_invite_queue() {
+        let mut host = Client::default();
+        let mut stranger = Client::default();
+        let otk = host.prekeys(0, true).one_time.remove(0);
+        let (h, x) = (host.identity().ed25519, key(&stranger));
+        stranger.add_contact(&host.identity()).unwrap();
+        stranger.start_session(&h, &otk).unwrap();
+        let request = |identity: Identity, nickname: &str| Body::GroupJoinRequest {
+            identity,
+            code: [7; 16],
+            nickname: nickname.into(),
+            level: proto::GROUP_JOIN_LEVEL,
+            reply_send_id: [3; 16],
+        };
+        let first = stranger
+            .encrypt(&h, request(stranger.identity(), "anna"))
+            .unwrap();
+        let got = host.decrypt(None, &first).unwrap();
+        assert_eq!(got.sender, x);
+        assert!(got.request);
+        let Body::GroupJoinRequest { identity, code, .. } = got.body else {
+            panic!("wrong body");
+        };
+        assert_eq!(identity, stranger.identity());
+        assert_eq!(code, [7; 16]);
+
+        // A text first, or a planted identity, is refused as before.
+        let mut other = Client::default();
+        other.add_contact(&host.identity()).unwrap();
+        let otk = host.prekeys(0, true).one_time.remove(0);
+        other.start_session(&h, &otk).unwrap();
+        let text = other.encrypt(&h, Body::Delete { id: 1 }).unwrap();
+        assert_eq!(host.decrypt(None, &text), Err(Error::UnknownSender));
+        let mut faker = Client::default();
+        faker.add_contact(&host.identity()).unwrap();
+        let otk = host.prekeys(0, true).one_time.remove(0);
+        faker.start_session(&h, &otk).unwrap();
+        let mut planted = stranger.identity();
+        planted.ed25519 = [9; 32];
+        let forged = faker.encrypt(&h, request(planted, "anna")).unwrap();
+        assert!(host.decrypt(None, &forged).is_err());
     }
 
     #[test]
