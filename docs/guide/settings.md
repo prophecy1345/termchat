@@ -13,7 +13,7 @@ description: "termchat.app settings in the terminal, desktop and Android apps: c
 - **Desktop:** **Settings** under the contact list, in tabs: **Appearance**, **Notifications**, **Contacts and devices**, **Security**, **AI**.
 - **Android:** ⋮ → **Settings**, in tabs: **Appearance**, **Notifications**, **Security**, **About**, **AI**.
 
-The security settings (backup, passwords, Tor, bridges, connections, lock time, wipe) are described in [Backups, locking, wiping](safety.md) and [Tor and bridges](tor.md). The optional AI pseudo-contact is described in [AI contact](ai.md).
+The security settings (backup, passwords, Tor, bridges, connections, lock time, wipe, and on Android the app icon and panic wipe) are described in [Backups, locking, wiping](safety.md) and [Tor and bridges](tor.md). The optional AI pseudo-contact is described in [AI contact](ai.md).
 
 ## Themes
 

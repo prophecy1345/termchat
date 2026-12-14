@@ -64,7 +64,7 @@ const en = {
       ["Phone and laptop, one identity", "Link up to four devices with a code and a fingerprint check on both screens. Contacts write to each of them; each device has keys of its own, and a lost one is removed from the main device. Groups, documents and what you send reach all of them."],
     ]],
     ["Device in wrong hands", [
-      ["Duress password", "A second password that silently erases everything and shows a fresh install."],
+      ["Duress password and panic wipe", "A second password that silently erases everything and shows a fresh install. On Android you can also erase the phone by holding the chat list title for 3 seconds, and give the app the icon of a calculator or notes."],
       ["Auto-lock and disappearing messages", "Keys leave memory after 1 to 30 idle minutes, or at once with Ctrl+K. Messages can vanish after 5 minutes to a week, or never touch the disk. Send once passes a password or a door code your contact opens one time; your chat keeps only \"Secret sent\"."],
       ["Backups and moving", "Back up your identity and restore it on a new device; the old one is wiped without telling anyone. Restore asks for the backup's password first, and a backup can have a duress password of its own that erases it when typed."],
     ]],
@@ -231,7 +231,7 @@ const ru: typeof en = {
       ["Телефон и ноутбук, одна личность", "Привяжите до четырёх устройств кодом со сверкой отпечатка на обоих экранах. Контакты пишут на каждое; у каждого устройства свои ключи, а потерянное удаляется с основного. Группы, документы и отправленное вами доходят до всех."],
     ]],
     ["Устройство в чужих руках", [
-      ["Пароль под принуждением", "Второй пароль, который молча стирает всё и показывает чистую установку."],
+      ["Пароль под принуждением и тревожное стирание", "Второй пароль, который молча стирает всё и показывает чистую установку. На Android телефон можно стереть, удержав заголовок списка чатов 3 секунды, а приложению дать иконку калькулятора или заметок."],
       ["Автоблокировка и исчезающие сообщения", "Ключи уходят из памяти после 1–30 минут бездействия или сразу по Ctrl+K. Сообщения исчезают через 5 минут – неделю или вовсе не попадают на диск. Send once передаёт пароль или код от двери, который контакт откроет один раз; в вашем чате остаётся только «Secret sent»."],
       ["Копия и переезд", "Сохраните личность и восстановите её на новом устройстве; старое стирается, никого не оповещая. Восстановление сначала спрашивает пароль копии, а у копии может быть свой пароль под принуждением, который её стирает."],
     ]],

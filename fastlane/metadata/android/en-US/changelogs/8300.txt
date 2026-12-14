@@ -1,0 +1,1 @@
+App icon and panic wipe, in Settings, Security. App icon shows the app on the home screen as Calculator or Notes, and notifications take that name. Panic wipe erases the phone when you hold the chat list title for 3 seconds, without telling your contacts. Both are off until you turn them on.

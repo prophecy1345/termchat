@@ -3,6 +3,16 @@
 Shown inside termchat.app: Ctrl+P, n in the terminal, Settings → What's new in
 the desktop app.
 
+## 0.83.0
+
+- **Android: app icon and panic wipe.** In **Settings → Security**, **App
+  icon** shows termchat.app on the home screen as **Calculator** or
+  **Notes**, and notifications take that name as their title. Android's app
+  list and the top of each notification still say termchat.app. **Panic
+  wipe** erases the phone when you hold the chat list title for 3 seconds,
+  without a question and without telling your contacts; letting go earlier
+  cancels. Both are off until you turn them on.
+
 ## 0.82.0
 
 - **Three looks to pick from.** In the desktop app **Settings → Appearance →
