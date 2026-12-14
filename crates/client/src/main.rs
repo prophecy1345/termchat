@@ -21,8 +21,8 @@ async fn main() -> std::io::Result<()> {
     termchat::no_core_dumps();
     // Scriptable mode (ADR-024): a command runs without the TUI and exits.
     let args: Vec<String> = std::env::args().skip(1).collect();
-    // The TUI takes no arguments: anything else is a command, or a typo of one.
-    if !args.is_empty() {
+    let plain = args == ["--plain"];
+    if !plain && !args.is_empty() {
         std::process::exit(termchat::cli::run(&args).await);
     }
     let path = data::home().join("state");
@@ -35,6 +35,11 @@ async fn main() -> std::io::Result<()> {
         Ok(Some(file)) => Some(file),
         Err(_) => None,
     };
+    if plain {
+        let mut app = App::new(path);
+        termchat::app::plain::run(&mut app).await?;
+        return drain(app).await;
+    }
     // Alternate screen, raw mode, and a panic hook that restores the terminal.
     let mut terminal = ratatui::init();
     // Pasted text arrives as one event instead of key presses: otherwise control
@@ -97,6 +102,10 @@ async fn run(terminal: &mut ratatui::DefaultTerminal, mut app: App) -> std::io::
             _ = tick.tick() => app.on_tick(),
         }
     }
+    drain(app).await
+}
+
+async fn drain(mut app: App) -> std::io::Result<()> {
     // A request or an accept sent just before Ctrl+Q must still reach the
     // relay: the ratchet has moved on, a lost frame stays lost.
     let until = tokio::time::Instant::now() + QUIT_WAIT;

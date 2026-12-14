@@ -1,6 +1,7 @@
 //! TUI state and event handling, without any drawing.
 
 pub(crate) mod commands;
+pub mod plain;
 
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
@@ -5613,7 +5614,7 @@ mod tests {
         }
     }
 
-    fn vim_main(name: &str) -> (std::path::PathBuf, Box<Main>) {
+    pub(super) fn vim_main(name: &str) -> (std::path::PathBuf, Box<Main>) {
         let dir = std::env::temp_dir().join(format!("termchat-vim-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap_or_default();
