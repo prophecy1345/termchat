@@ -3,6 +3,14 @@
 Shown inside termchat.app: Ctrl+P, n in the terminal, Settings → What's new in
 the desktop app.
 
+## Unreleased
+
+- **Linked devices follow a code join.** After joining a group with a code,
+  your other devices get the group too, through the group's main admin and
+  still without a contact between you. A device linked later follows, and
+  one you remove leaves the group when it next moves. The main admin needs
+  this version as well; until then only your primary device is in.
+
 ## 0.84.1
 
 - **Linked devices enter groups after a code join.** Once someone had
