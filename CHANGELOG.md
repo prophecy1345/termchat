@@ -3,6 +3,18 @@
 Shown inside termchat.app: Ctrl+P, n in the terminal, Settings → What's new in
 the desktop app.
 
+## 0.86.0
+
+- **SSH keys from verified contacts.** When a verified contact sends an SSH
+  public key or a server's host key, each on a line of its own, the
+  terminal app (pick the message, K) and the desktop app (right-click, Add
+  SSH key) offer to put it in `~/.ssh/authorized_keys` or
+  `~/.ssh/known_hosts`. You see the exact line, its SHA256 fingerprint and
+  the file first. A changed host key is replaced only when you press
+  Replace, with the old and new fingerprints side by side. From a contact
+  you have not verified, the app opens the safety number instead. See
+  docs/guide/ssh-keys.md.
+
 ## 0.85.1
 
 - **Typing on the desktop unlock screen no longer lags on Wayland.** The

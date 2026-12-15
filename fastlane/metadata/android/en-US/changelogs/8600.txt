@@ -1,0 +1,1 @@
+New in the terminal and desktop apps: add an SSH key or a server host key from a verified contact to ~/.ssh with one confirmation. The Android app shows such keys as ordinary text.
