@@ -220,3 +220,7 @@ scrape_configs:
   starting relay 0.48.2 or later finishes it.
 - **Shutting down for good.** `systemctl stop termchat-relay`, then delete the
   data folder. With Docker: `docker compose down -v`.
+
+## A warrant canary
+
+relay.termchat.app has a monthly signed canary: [docs/canary.md](https://github.com/prophecy1345/termchat.app/blob/main/docs/canary.md). Its key's fingerprint is `10422 63112 96412 43123 36994 56792`. For your own relay you can do the same with `termchat sign`; `scripts/canary.sh` names relay.termchat.app, so change the name and the URL in it.

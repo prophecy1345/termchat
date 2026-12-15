@@ -224,3 +224,7 @@ scrape_configs:
   relay 0.48.2 или новее завершит обновление.
 - **Закрыть навсегда.** `systemctl stop termchat-relay`, затем удалить папку
   данных. С Docker: `docker compose down -v`.
+
+## Warrant canary
+
+У relay.termchat.app есть ежемесячный подписанный canary: [docs/canary.ru.md](https://github.com/prophecy1345/termchat.app/blob/main/docs/canary.ru.md). Отпечаток его ключа `10422 63112 96412 43123 36994 56792`. Для своего relay можно сделать так же через `termchat sign`; в `scripts/canary.sh` записан relay.termchat.app, поменяйте в нём имя и адрес.
