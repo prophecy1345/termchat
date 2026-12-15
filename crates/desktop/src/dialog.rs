@@ -41,6 +41,13 @@ pub enum Dialog {
     },
     /// ADR-077: their secret, opened; gone when this closes.
     ShowOnce(zeroize::Zeroizing<String>),
+    /// ADR-082: SSH keys from a verified contact (`from`) or Notes (empty).
+    SshKey {
+        from: String,
+        keys: Vec<termchat_engine::ssh::SshKey>,
+        at: usize,
+        plan: Result<termchat_engine::ssh::Change, String>,
+    },
     NewPoll {
         group: [u8; 16],
         question: String,
@@ -274,6 +281,21 @@ pub struct Passwords {
 }
 
 impl Dialog {
+    /// ADR-082: key `at` with what adding it would do to its file now.
+    pub(crate) fn ssh_key(
+        from: String,
+        keys: Vec<termchat_engine::ssh::SshKey>,
+        at: usize,
+    ) -> Self {
+        let plan = keys.get(at).map_or_else(|| Err("no key".into()), ssh_plan);
+        Dialog::SshKey {
+            from,
+            keys,
+            at,
+            plan,
+        }
+    }
+
     /// The form for a new AI contact, empty.
     pub(crate) fn new_ai() -> Self {
         Dialog::AiConfig {
@@ -620,6 +642,96 @@ impl Chat {
                         Ok(()) => return false,
                         Err(e) => *error = e,
                     }
+                }
+                stay
+            }
+            Dialog::SshKey {
+                from,
+                keys,
+                at,
+                plan,
+            } => {
+                use termchat_engine::ssh::{Change, File};
+                let Some(k) = keys.get(*at) else {
+                    return false;
+                };
+                let file = k.file().name();
+                ui.heading("SSH key");
+                ui.label(match from.as_str() {
+                    "" => "From your Notes.".to_string(),
+                    name => format!("From {name}, a verified contact."),
+                });
+                if keys.len() > 1 {
+                    ui.label(
+                        RichText::new(format!("Key {} of {}", *at + 1, keys.len())).color(p.dim),
+                    );
+                }
+                ui.add(
+                    egui::Label::new(RichText::new(k.line()).monospace())
+                        .wrap()
+                        .selectable(true),
+                );
+                ui.label(RichText::new(k.fingerprint()).monospace());
+                let mut go = false;
+                let stay = match plan {
+                    Ok(Change::Append(_)) => {
+                        ui.label(format!("Adds this line to ~/.ssh/{file}."));
+                        if k.file() == File::AuthorizedKeys {
+                            ui.label(
+                                "This lets whoever holds the private key log in to this account.",
+                            );
+                        }
+                        let (add, stay) = buttons(ui, p, "Add");
+                        go = add;
+                        stay
+                    }
+                    Ok(Change::Replace { old, .. }) => {
+                        ui.label(RichText::new("The host key changed. If you did not expect this, someone may be in the middle.").color(p.danger));
+                        for fp in old.iter() {
+                            ui.label(RichText::new(format!("Old: {fp}")).monospace());
+                        }
+                        ui.label(format!("Replace puts the new line in ~/.ssh/{file} instead. Hashed lines stay: ssh-keygen -R HOST removes them."));
+                        ui.add_space(10.0);
+                        actions(ui, |ui| {
+                            let cancel =
+                                crate::synth::button(ui, p, "Cancel", egui::vec2(110.0, 32.0))
+                                    .clicked();
+                            go = ui
+                                .add(egui::Button::new("Replace").min_size(egui::vec2(100.0, 32.0)))
+                                .raised()
+                                .clicked();
+                            !cancel
+                        })
+                    }
+                    Ok(Change::Already) => {
+                        ui.label(format!("Already in ~/.ssh/{file}."));
+                        !actions(ui, |ui| ui.button("Close").raised().clicked())
+                    }
+                    Err(e) => {
+                        ui.label(e.as_str());
+                        !actions(ui, |ui| ui.button("Close").raised().clicked())
+                    }
+                };
+                if keys.len() > 1 && ui.button("Next key").raised().clicked() {
+                    *at = (*at + 1) % keys.len();
+                    *plan = keys.get(*at).map_or_else(|| Err("no key".into()), ssh_plan);
+                    return true;
+                }
+                if go {
+                    // Read again: write only what the dialog showed.
+                    let shown = plan.as_ref().ok().map(std::mem::discriminant);
+                    self.status = match ssh_plan(k) {
+                        Ok(fresh) if Some(std::mem::discriminant(&fresh)) == shown => {
+                            let dir = termchat_engine::ssh::ssh_dir().unwrap_or_default();
+                            match termchat_engine::ssh::write(&dir, k.file(), &fresh) {
+                                Ok(()) => format!("added to ~/.ssh/{file}"),
+                                Err(e) => e,
+                            }
+                        }
+                        Ok(_) => format!("~/.ssh/{file} changed meanwhile: open the key again"),
+                        Err(e) => e,
+                    };
+                    return false;
                 }
                 stay
             }
@@ -4037,4 +4149,10 @@ fn markdown(ui: &mut egui::Ui, p: &Pal, src: &str) {
             ui.add_space(3.0);
         }
     }
+}
+
+/// ADR-082: what adding `key` would do to its file now.
+fn ssh_plan(key: &termchat_engine::ssh::SshKey) -> Result<termchat_engine::ssh::Change, String> {
+    let dir = termchat_engine::ssh::ssh_dir().ok_or("no home folder to find ~/.ssh in")?;
+    termchat_engine::ssh::read(&dir, key.file()).map(|now| termchat_engine::ssh::change(&now, key))
 }

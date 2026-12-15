@@ -268,6 +268,89 @@ pub fn change(existing: &str, key: &SshKey) -> Change {
     Change::Replace { old, content: kept }
 }
 
+/// `~/.ssh` of the person running the app.
+pub fn ssh_dir() -> Option<std::path::PathBuf> {
+    std::env::var_os("HOME")
+        .or_else(|| std::env::var_os("USERPROFILE"))
+        .filter(|h| !h.is_empty())
+        .map(|h| std::path::Path::new(&h).join(".ssh"))
+}
+
+const MAX_FILE: u64 = 4 << 20;
+
+/// The file's content; empty if it is not there yet. Only a regular file,
+/// or a link to one, is read.
+pub fn read(dir: &std::path::Path, file: File) -> Result<String, String> {
+    let path = dir.join(file.name());
+    let meta = match std::fs::metadata(&path) {
+        Ok(meta) => meta,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(String::new()),
+        Err(e) => return Err(format!("cannot read {}: {e}", path.display())),
+    };
+    if !meta.is_file() || meta.len() > MAX_FILE {
+        return Err(format!(
+            "{} is not a regular file of a sane size",
+            path.display()
+        ));
+    }
+    // A link may lead only to a file of the folder's owner (ADR-082).
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt as _;
+        if std::fs::metadata(dir).map(|d| d.uid()).ok() != Some(meta.uid()) {
+            return Err(format!("{} belongs to another user", path.display()));
+        }
+    }
+    std::fs::read_to_string(&path).map_err(|e| format!("cannot read {}: {e}", path.display()))
+}
+
+/// Writes `change` as planned from what `read` gave: appends one line, or
+/// replaces the whole file through a temporary file and a rename.
+pub fn write(dir: &std::path::Path, file: File, change: &Change) -> Result<(), String> {
+    use std::io::Write as _;
+    let fail = |e: std::io::Error| format!("cannot write {}: {e}", dir.join(file.name()).display());
+    let mut builder = std::fs::DirBuilder::new();
+    builder.recursive(true);
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+    if !dir.is_dir() {
+        builder.create(dir).map_err(fail)?;
+    }
+    let path = dir.join(file.name());
+    let mut open = std::fs::OpenOptions::new();
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut open, 0o600);
+    match change {
+        Change::Already => Ok(()),
+        Change::Append(more) => {
+            let mut f = open.append(true).create(true).open(&path).map_err(fail)?;
+            f.write_all(more.as_bytes())
+                .and_then(|()| f.sync_all())
+                .map_err(fail)
+        }
+        Change::Replace { content, .. } => {
+            // The real file, so a link to it stays a link.
+            let real = std::fs::canonicalize(&path).map_err(fail)?;
+            let temp =
+                real.with_file_name(format!(".{}.termchat-{}", file.name(), std::process::id()));
+            let mut f = open
+                .write(true)
+                .create_new(true)
+                .open(&temp)
+                .map_err(fail)?;
+            let done = std::fs::metadata(&real)
+                .and_then(|m| f.set_permissions(m.permissions()))
+                .and_then(|()| f.write_all(content.as_bytes()))
+                .and_then(|()| f.sync_all())
+                .and_then(|()| std::fs::rename(&temp, &real));
+            if done.is_err() {
+                let _ = std::fs::remove_file(&temp);
+            }
+            done.map_err(fail)
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -364,6 +447,52 @@ mod tests {
             change(&format!("# {ED} off\n"), &k),
             Change::Append(_)
         ));
+    }
+
+    #[test]
+    fn writes_append_and_replace_on_disk() {
+        let dir = std::env::temp_dir().join(format!("termchat-ssh-io-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let ssh = dir.join(".ssh");
+        let user = one(&format!("{ED} alice@laptop"));
+        assert_eq!(read(&ssh, File::AuthorizedKeys).unwrap(), "");
+        let plan = change("", &user);
+        write(&ssh, File::AuthorizedKeys, &plan).unwrap();
+        let now = read(&ssh, File::AuthorizedKeys).unwrap();
+        assert_eq!(now, format!("{ED} alice@laptop\n"));
+        assert_eq!(change(&now, &user), Change::Already);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            let mode =
+                |p: &std::path::Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode(&ssh), 0o700);
+            assert_eq!(mode(&ssh.join("authorized_keys")), 0o600);
+        }
+        let host = one(&format!("a.example {EC}"));
+        std::fs::write(
+            ssh.join("known_hosts"),
+            "# x\na.example ecdsa-sha2-nistp256 AAAA\n",
+        )
+        .unwrap();
+        let before = read(&ssh, File::KnownHosts).unwrap();
+        let plan = change(&before, &host);
+        assert!(matches!(plan, Change::Replace { .. }));
+        write(&ssh, File::KnownHosts, &plan).unwrap();
+        assert_eq!(
+            read(&ssh, File::KnownHosts).unwrap(),
+            format!("# x\na.example {EC}\n")
+        );
+        assert_eq!(
+            std::fs::read_dir(&ssh).unwrap().count(),
+            2,
+            "no temporary file left"
+        );
+        std::fs::create_dir(ssh.join("dir")).unwrap();
+        assert!(read(&ssh.join("dir"), File::KnownHosts).unwrap().is_empty());
+        std::fs::create_dir(ssh.join("dir").join("known_hosts")).unwrap();
+        assert!(read(&ssh.join("dir"), File::KnownHosts).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

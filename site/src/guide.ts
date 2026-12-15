@@ -23,6 +23,7 @@ export const sections: Section[] = [
   { slug: "settings", title: { en: "Settings and data", ru: "Настройки и данные" } },
   { slug: "ai", title: { en: "AI contact", ru: "AI-контакт" } },
   { slug: "scripts", title: { en: "Scripts and servers", ru: "Скрипты и серверы" } },
+  { slug: "ssh-keys", title: { en: "SSH keys", ru: "SSH-ключи" } },
   {
     slug: "relay",
     title: { en: "Run a relay", ru: "Свой relay" },

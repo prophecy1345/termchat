@@ -271,6 +271,14 @@ pub enum Popup {
     MentionLabels(Ed25519Key, Input),
     /// ADR-042, amendment 5: remove another member's message for everyone?
     RemoveForEveryone(MsgKey),
+    /// ADR-082: SSH keys from a verified contact or Notes, one shown at a
+    /// time with what adding it would do.
+    SshKey {
+        from: String,
+        keys: Vec<crate::ssh::SshKey>,
+        at: usize,
+        plan: Result<crate::ssh::Change, String>,
+    },
     /// ADR-042: a change of admins in the open group, to confirm.
     Admin(AdminChange, Ed25519Key),
     /// Leave the open group?
@@ -2244,6 +2252,26 @@ impl Main {
                     self.status = e;
                 }
             }
+            // ADR-082: a verified contact's SSH key into ~/.ssh.
+            KeyCode::Char('K') if group.is_none() => match self.engine.ssh_offer(i, at) {
+                crate::ssh::Offer::Keys(keys) => {
+                    let c = &self.engine.data.contacts[i];
+                    // Empty: the Notes chat, our own devices.
+                    let from = if c.notes {
+                        String::new()
+                    } else {
+                        self.engine.name(c)
+                    };
+                    self.popup = Some(ssh_popup(from, keys, 0));
+                }
+                crate::ssh::Offer::Verify => {
+                    self.status = "verify this contact to add the key".into();
+                    self.popup = Some(Popup::Verify);
+                }
+                crate::ssh::Offer::None => {
+                    self.status = "no SSH key from a verified contact here".into();
+                }
+            },
             KeyCode::Char('b') if msg.file.is_none() && !msg.deleted => {
                 let blocks = crate::markdown::save_blocks(&msg.text);
                 if !blocks.is_empty() {
@@ -4584,6 +4612,53 @@ impl Main {
                 }
                 None
             }
+            Popup::SshKey {
+                from,
+                keys,
+                at,
+                plan,
+            } => {
+                use crate::ssh::Change;
+                let shown = plan.as_ref().ok().map(std::mem::discriminant);
+                let go = matches!(
+                    (k.code, &plan),
+                    (KeyCode::Char('y'), Ok(Change::Append(_)))
+                        | (KeyCode::Char('r'), Ok(Change::Replace { .. }))
+                );
+                match k.code {
+                    KeyCode::Tab if keys.len() > 1 => {
+                        let next = (at + 1) % keys.len();
+                        Some(ssh_popup(from, keys, next))
+                    }
+                    _ if go => {
+                        // Read again: write only what the window showed.
+                        let key = &keys[at];
+                        let fresh = ssh_plan(key);
+                        self.status = match fresh {
+                            Ok(fresh) if Some(std::mem::discriminant(&fresh)) == shown => {
+                                let dir = crate::ssh::ssh_dir().unwrap_or_default();
+                                match crate::ssh::write(&dir, key.file(), &fresh) {
+                                    Ok(()) => format!("added to ~/.ssh/{}", key.file().name()),
+                                    Err(e) => e,
+                                }
+                            }
+                            Ok(_) => format!(
+                                "~/.ssh/{} changed meanwhile: open the key again",
+                                key.file().name()
+                            ),
+                            Err(e) => e,
+                        };
+                        None
+                    }
+                    KeyCode::Esc | KeyCode::Char('q') => None,
+                    _ => Some(Popup::SshKey {
+                        from,
+                        keys,
+                        at,
+                        plan,
+                    }),
+                }
+            }
             Popup::RemoveForEveryone(key) => {
                 if k.code == KeyCode::Char('y') {
                     let at = key
@@ -5052,6 +5127,22 @@ fn copy_to_clipboard(text: &str) {
     let mut out = std::io::stdout();
     let _ = write!(out, "\x1b]52;c;{b64}\x07");
     let _ = out.flush();
+}
+
+/// ADR-082: what adding `key` would do to its file now.
+fn ssh_plan(key: &crate::ssh::SshKey) -> Result<crate::ssh::Change, String> {
+    let dir = crate::ssh::ssh_dir().ok_or("no home folder to find ~/.ssh in")?;
+    crate::ssh::read(&dir, key.file()).map(|now| crate::ssh::change(&now, key))
+}
+
+fn ssh_popup(from: String, keys: Vec<crate::ssh::SshKey>, at: usize) -> Popup {
+    let plan = keys.get(at).map_or_else(|| Err("no key".into()), ssh_plan);
+    Popup::SshKey {
+        from,
+        keys,
+        at,
+        plan,
+    }
 }
 
 #[cfg(test)]

@@ -375,6 +375,8 @@ enum Act {
     /// PLAN Q4: remind us of message `id` then (Unix seconds).
     Remind(u64, u64),
     SaveBlock(termchat_engine::markdown::SavedBlock),
+    /// ADR-082: the SSH keys of message `n`.
+    SshKey(usize),
     Copied(&'static str),
     /// ADR-061: install a received `.emoji.txt`, or ask its author for one.
     AddPack(usize),
@@ -1269,6 +1271,10 @@ impl Chat {
                             threads: self.threads.as_ref(),
                             rows: None,
                             can_pin,
+                            ssh: match at {
+                                Open::Chat(i) => Some((&self.engine, i)),
+                                Open::Group(_) => None,
+                            },
                             feed: matches!(at, Open::Group(_)).then_some(self.feed),
                             pinned,
                             jump,
@@ -1621,6 +1627,7 @@ impl Chat {
                     threads: self.threads.as_ref(),
                     rows: Some(&rows),
                     can_pin: self.engine.can_pin_group(g),
+                    ssh: None,
                     feed: None,
                     pinned: self.engine.group_pin_view(g),
                     jump: self.pin_jump,
@@ -1706,6 +1713,23 @@ impl Chat {
                     self.status = match data::save_new_at(&path, block.text.as_bytes()) {
                         Ok(()) => format!("saved to {}", path.display()),
                         Err(e) => format!("cannot save: {e}"),
+                    };
+                }
+            }
+            Act::SshKey(n) => {
+                if let Open::Chat(i) = at {
+                    self.dialog = match self.engine.ssh_offer(i, n) {
+                        termchat_engine::ssh::Offer::Keys(keys) => {
+                            let c = &self.engine.data.contacts[i];
+                            let from = if c.notes {
+                                String::new()
+                            } else {
+                                self.engine.name(c)
+                            };
+                            Some(Dialog::ssh_key(from, keys, 0))
+                        }
+                        termchat_engine::ssh::Offer::Verify => Some(Dialog::Verify),
+                        termchat_engine::ssh::Offer::None => None,
                     };
                 }
             }
@@ -3194,6 +3218,8 @@ struct View<'a> {
     rows: Option<&'a [usize]>,
     /// ADR-064: the menu offers Pin, and Unpin on the pinned message.
     can_pin: bool,
+    /// ADR-082: a 1:1 chat or Notes, where an SSH key may be offered.
+    ssh: Option<(&'a Engine, usize)>,
     /// ADR-074: the group feed on screen; `None` outside groups.
     feed: Option<GroupFeed>,
     pinned: Option<MsgKey>,
@@ -3506,6 +3532,20 @@ fn messages(ui: &mut egui::Ui, p: &Pal, v: View) -> Option<Act> {
                                     }
                                 });
                         }
+                    }
+                    let offer = v.ssh.map(|(engine, i)| engine.ssh_offer(i, n));
+                    let label = match offer {
+                        Some(termchat_engine::ssh::Offer::Keys(_)) => Some("Add SSH key"),
+                        Some(termchat_engine::ssh::Offer::Verify) => {
+                            Some("Verify this contact to add the key")
+                        }
+                        _ => None,
+                    };
+                    if let Some(label) = label
+                        && ui.button(label).raised().clicked()
+                    {
+                        act = Some(Act::SshKey(n));
+                        ui.close();
                     }
                     if m.file.is_none()
                         && m.once.is_none()

@@ -1461,6 +1461,14 @@ fn chat_pane(
         } else {
             hint
         };
+        // ADR-082: only where K does something.
+        let hint = if m.group_index().is_none()
+            && m.engine.ssh_offer(m.selected, at) != crate::ssh::Offer::None
+        {
+            format!(" K SSH key ·{hint}")
+        } else {
+            hint
+        };
         let hint = Span::styled(hint, Style::new().bg(t.panel_bg).fg(t.accent));
         let row = Rect::new(pane.x, pane.bottom().saturating_sub(1), pane.width, 1);
         f.render_widget(Paragraph::new(hint), row);
@@ -3498,6 +3506,61 @@ no keys, no names. They get blocked in your groups either way.
             }
             buttons.push(("esc cancel", false, esc));
             window(f, t, h, "mute a member", lines, &buttons, 66, true);
+        }
+        Popup::SshKey {
+            from,
+            keys,
+            at,
+            plan,
+        } => {
+            use crate::ssh::{Change, File};
+            let Some(k) = keys.get(*at) else { return };
+            let file = k.file().name();
+            let mut text = match from.as_str() {
+                "" => "From your Notes.".to_string(),
+                name => format!("From {name}, a verified contact."),
+            };
+            if keys.len() > 1 {
+                text += &format!(" Key {} of {}.", at + 1, keys.len());
+            }
+            text += &format!("\n\n{}\n{}\n\n", k.line(), k.fingerprint());
+            let mut buttons = Vec::new();
+            match plan {
+                Ok(Change::Append(_)) => {
+                    text += &format!("Adds this line to ~/.ssh/{file}.");
+                    if k.file() == File::AuthorizedKeys {
+                        text += "\nThis lets whoever holds the private key log in to this account.";
+                    }
+                    buttons.push(("y add", true, key(KeyCode::Char('y'))));
+                }
+                Ok(Change::Already) => text += &format!("Already in ~/.ssh/{file}."),
+                Ok(Change::Replace { old, .. }) => {
+                    text += "The host key changed. If you did not expect this, someone may be in the middle.\nOld:";
+                    for fp in old {
+                        text += &format!("\n  {fp}");
+                    }
+                    text += &format!(
+                        "\nReplace puts the new line in ~/.ssh/{file} instead. Hashed lines stay: ssh-keygen -R HOST removes them."
+                    );
+                    buttons.push(("r replace", false, key(KeyCode::Char('r'))));
+                }
+                Err(e) => text += e,
+            }
+            if keys.len() > 1 {
+                buttons.push(("tab next", false, key(KeyCode::Tab)));
+            }
+            buttons.push(("esc cancel", !matches!(plan, Ok(Change::Append(_))), esc));
+            let lines = plain(&text);
+            window(
+                f,
+                t,
+                h,
+                "SSH key",
+                lines,
+                &buttons,
+                76,
+                matches!(plan, Ok(Change::Replace { .. })),
+            );
         }
         Popup::RemoveForEveryone(_) => {
             let lines = plain(
