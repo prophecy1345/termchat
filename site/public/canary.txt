@@ -1,0 +1,24 @@
+-----BEGIN TERMCHAT SIGNED MESSAGE-----
+relay.termchat.app warrant canary
+
+Date: 2026-12-15
+Next update: by 2027-01-07
+
+As of the date above, the operator of relay.termchat.app has not received:
+1. a warrant, subpoena or court order for data of relay.termchat.app or its users;
+2. a gag order or national security letter about relay.termchat.app;
+3. a request or order to change the relay's code, its builds or the apps' builds;
+4. a request to hand over a signing key or a server key.
+
+The relay runs termchat.app 0.85.1, built from tag v0.85.1.
+Latest release commit: 2a16c5b1e051107b62a53277c5adce318c703256
+
+If this file is older than its "Next update" date, or the signature does not
+verify, assume one of the above has happened.
+
+-----BEGIN TERMCHAT SIGNATURE-----
+Version: 1
+Key: exbnoQDV+w/N6s0gBNys1VgS6063poT6BGQ9WJ0ExHI
+Fingerprint: 10422 63112 96412 43123 36994 56792
+Signature: sQsHA7u6Gd0+I7jbHr+sXtDsV/rktCtH0MzuJgZwinbyJY+tU80npXTB1f3gSa+DcNOJwKPVzumOQXwstj9DBQ
+-----END TERMCHAT SIGNATURE-----
