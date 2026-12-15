@@ -15,9 +15,9 @@ Binaries:
   https://github.com/prophecy1345/termchat.app/releases/download/v%v/termchat-v%v-android-arm64.apk
 
 Builds:
-  - versionName: 0.85.1
-    versionCode: 8501
-    commit: 2a16c5b1e051107b62a53277c5adce318c703256
+  - versionName: 0.86.0
+    versionCode: 8600
+    commit: 3fa8e808c753048a3b4bcced693c9b9fdea76307
     subdir: android/app
     submodules: true
     sudo:
@@ -38,5 +38,5 @@ AllowedAPKSigningKeys: 9ffb611cdd1b3aae63303fb7120b85f7670d08bdb824d67c7c8537098
 
 AutoUpdateMode: Version
 UpdateCheckMode: Tags ^v[0-9.]+$
-CurrentVersion: 0.85.1
-CurrentVersionCode: 8501
+CurrentVersion: 0.86.0
+CurrentVersionCode: 8600
