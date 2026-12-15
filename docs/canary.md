@@ -27,9 +27,9 @@ The four statements are about the operator of relay.termchat.app: no warrant or 
 
 ## For the operator: how renewal works
 
-Everything runs on the operator's Mac, with tools that are already there: a termchat daemon for a separate canary identity, `scripts/canary.sh`, and launchd to start it once a day.
+Everything runs on the operator's own computer, never on the relay server (a seized server must not hold the canary key), with tools that are already there: a termchat daemon for a separate canary identity, `scripts/canary.sh`, and the system's scheduler to start it once a day: launchd on macOS, a systemd timer on Linux.
 
-1. Every day at 10:00 launchd starts `scripts/canary.sh`. If the Mac was asleep, it runs once on wake.
+1. Every day at 10:00 the scheduler starts `scripts/canary.sh`. If the computer was asleep or off, it runs once when it is back.
 2. If this month's canary is already signed, or you said no this month, the script stops there.
 3. Otherwise it reads the relay's version from the relay itself (the `x-termchat-version` header of ADR-010), finds that tag's commit, and builds this month's text.
 4. The canary identity sends you the whole text in your chat with it, with `termchat ask`. You see something like:
@@ -60,7 +60,7 @@ The code changes with every question. A reply with an old code does nothing.
 
 ## Setting it up
 
-Do this once, on the Mac that will hold the canary key, in this order: the terminal app in step 2 and the daemon in step 4 cannot hold the identity at the same time. Replace `you` with your username and `Owner` with how the canary identity names your contact.
+Do this once, on the computer that will hold the canary key, in this order: the terminal app in step 2 and the daemon in step 4 cannot hold the identity at the same time. Steps 1–3 are the same everywhere; step 4 depends on the system. Replace `Owner` with how the canary identity names your contact (`TERMCHAT_HOME=~/.termchat-canary termchat contacts --password-file ~/.termchat-canary/pw`).
 
 ### 1. The canary identity
 
@@ -97,7 +97,13 @@ git clone git@github.com:prophecy1345/termchat.app.git ~/.termchat-canary/repo
 
 A clone of its own, so the script never touches a working copy you are editing.
 
-### 4. The daemon
+### 4. The daemon and the daily run
+
+Two services: the daemon of the canary identity, always on, and the daily run of the script. The daemon runs with `--allow-sign`: any process of your user can get signatures from this identity without a password. The password file next to it gives the same, so it adds nothing new; it is why this identity signs canaries and nothing else.
+
+#### macOS: launchd
+
+Replace `you` with your username. `/opt/homebrew/bin/termchat` is where Homebrew puts it; check with `command -v termchat`.
 
 `~/Library/LaunchAgents/app.termchat.canary-daemon.plist`:
 
@@ -123,10 +129,6 @@ A clone of its own, so the script never touches a working copy you are editing.
 </dict>
 </plist>
 ```
-
-`--allow-sign` lets any process of your user get signatures from this identity without a password. The password file next to it gives the same, so it adds nothing new; it is why this identity signs canaries and nothing else.
-
-### 5. The daily run
 
 `~/Library/LaunchAgents/app.termchat.canary.plist`:
 
@@ -154,18 +156,82 @@ A clone of its own, so the script never touches a working copy you are editing.
 </plist>
 ```
 
-Load both:
+Load both, then ask for the first canary right away:
 
 ```sh
 launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/app.termchat.canary-daemon.plist
 launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/app.termchat.canary.plist
+launchctl kickstart gui/$(id -u)/app.termchat.canary
 ```
 
-The first canary: `launchctl kickstart gui/$(id -u)/app.termchat.canary` asks right away.
+#### Linux: systemd user units
+
+`%h` is your home folder. `%h/.local/bin/termchat` is where `scripts/install.sh` puts it; a distribution package puts it in `/usr/bin`. Check with `command -v termchat`.
+
+`~/.config/systemd/user/termchat-canary-daemon.service`:
+
+```ini
+[Unit]
+Description=termchat daemon for the relay canary
+
+[Service]
+Environment=TERMCHAT_HOME=%h/.termchat-canary
+ExecStart=%h/.local/bin/termchat daemon --allow-sign --password-file %h/.termchat-canary/pw
+Restart=on-failure
+RestartSec=30
+
+[Install]
+WantedBy=default.target
+```
+
+`~/.config/systemd/user/termchat-canary.service`:
+
+```ini
+[Unit]
+Description=Ask to renew the relay canary
+Requires=termchat-canary-daemon.service
+After=termchat-canary-daemon.service
+
+[Service]
+Type=oneshot
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+Environment=TERMCHAT_HOME=%h/.termchat-canary
+Environment=CANARY_TO=Owner
+Environment=CANARY_REPO=%h/.termchat-canary/repo
+ExecStart=/bin/sh %h/.termchat-canary/repo/scripts/canary.sh
+```
+
+`~/.config/systemd/user/termchat-canary.timer`:
+
+```ini
+[Unit]
+Description=Daily relay canary check
+
+[Timer]
+OnCalendar=*-*-* 10:00:00
+Persistent=true
+
+[Install]
+WantedBy=timers.target
+```
+
+`Persistent=true` runs a missed check once the computer is on again. A `oneshot` service has no start timeout by default, so the script can wait the 23 hours for your answer. Enable both, then ask for the first canary right away:
+
+```sh
+systemctl --user daemon-reload
+systemctl --user enable --now termchat-canary-daemon.service termchat-canary.timer
+systemctl --user start --no-block termchat-canary.service
+```
+
+User units run while you are logged in. To keep them running after logout and start them at boot, run `loginctl enable-linger $USER` once.
+
+#### Windows
+
+`termchat daemon` needs a Unix socket and does not run on Windows. Use the Linux steps inside WSL 2 with systemd turned on (`[boot] systemd=true` in `/etc/wsl.conf`). WSL may stop when no terminal is open; `Persistent=true` makes the timer catch up the next time it starts.
 
 ### Troubleshooting
 
-- **No question arrives.** `pgrep -fl "termchat daemon"` should show the canary daemon; `~/.termchat-canary/canary.log` has the script's errors. After `brew upgrade` restart the daemon: `launchctl kickstart -k gui/$(id -u)/app.termchat.canary-daemon`.
+- **No question arrives.** `pgrep -fl "termchat daemon"` should show the canary daemon. The script's errors are in `~/.termchat-canary/canary.log` on macOS and in `journalctl --user -u termchat-canary` on Linux. After an upgrade of termchat restart the daemon: `launchctl kickstart -k gui/$(id -u)/app.termchat.canary-daemon` on macOS, `systemctl --user restart termchat-canary-daemon` on Linux.
 - **"the relay did not give its version".** The relay is down or the network is; the next day's run tries again.
 - **The push fails.** The commit stays in `~/.termchat-canary/repo`; fix access and run `git -C ~/.termchat-canary/repo pull --rebase && git -C ~/.termchat-canary/repo push`. The script does not ask again that month, because the file in the clone is already signed.
-- **You answered no by mistake.** Delete `~/.termchat-canary/canary-declined-YYYY-MM` and run the kickstart command above.
+- **You answered no by mistake.** Delete `~/.termchat-canary/canary-declined-YYYY-MM` and start the check again: the last command of your system's step 4.

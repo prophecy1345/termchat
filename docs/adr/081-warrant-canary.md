@@ -43,7 +43,7 @@ verify, assume one of the above has happened.
 
 The file is signed with `termchat sign` (ADR-076): the clear-signed format, `termchat-sign-v1` domain, Ed25519 through vodozemac. Anyone checks it offline with `termchat verify canary.txt`, which prints the fingerprint.
 
-The key is a **separate identity used only for the canary** ("relay operator"), on the operator's Mac, primary device, never linked anywhere. Its fingerprint is printed on the site, in `docs/self-host.md`, and in this ADR once created. A canary signed by another key is not a canary.
+The key is a **separate identity used only for the canary** ("relay operator"), on the operator's own computer (never the relay server), primary device, never linked anywhere. Its fingerprint is printed on the site, in `docs/self-host.md`, and in this ADR once created. A canary signed by another key is not a canary.
 
 No new cryptography, no new format, no new dependency (rule 1).
 
@@ -55,7 +55,7 @@ No new cryptography, no new format, no new dependency (rule 1).
 
 ### 4. Renewal: a question in a chat
 
-Only what the project already has: the canary identity runs `termchat daemon --allow-sign` on the operator's Mac, and launchd starts `scripts/canary.sh` once a day.
+Only what the project already has: the canary identity runs `termchat daemon --allow-sign` on the operator's computer (macOS or Linux; Windows through WSL 2, since the daemon needs a Unix socket, ADR-029), and the system's scheduler (launchd, or a systemd user timer) starts `scripts/canary.sh` once a day.
 
 - The script stops if this month's canary is signed or the operator said no this month.
 - Otherwise it reads the relay's version from the relay (`x-termchat-version`, ADR-010), takes that tag's commit from a clone of the repository, builds the text and sends it to the operator with `termchat ask` (ADR-032). The apps show `yes`/`no` as two buttons.
@@ -66,7 +66,7 @@ The decision stays a person's act each month: the script only asks. An automated
 ## Threat model
 
 - **Protects** readers against silent compliance only as long as the operator stops renewing when one of the four things happens.
-- **Does not protect** against: a gag order that also compels renewal (legal question, unsettled); the operator lying; a hosting provider acting without the operator's knowledge; theft of the canary key (it lives on one Mac, as the owner's own identity does).
+- **Does not protect** against: a gag order that also compels renewal (legal question, unsettled); the operator lying; a hosting provider acting without the operator's knowledge; theft of the canary key (it lives on one computer of the operator).
 - **Says nothing about** metadata the relay sees by design; that stays in `docs/threat-model.md`.
 
 ## After approval

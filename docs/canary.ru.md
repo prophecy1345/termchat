@@ -27,9 +27,9 @@ termchat verify canary.txt
 
 ## Для оператора: как идёт обновление
 
-Всё работает на Mac оператора тем, что уже есть: daemon termchat для отдельной identity canary, `scripts/canary.sh` и launchd, который запускает его раз в день.
+Всё работает на собственном компьютере оператора, никогда не на сервере relay (изъятый сервер не должен содержать ключ canary), тем, что уже есть: daemon termchat для отдельной identity canary, `scripts/canary.sh` и системный планировщик, который запускает его раз в день: launchd на macOS, таймер systemd на Linux.
 
-1. Каждый день в 10:00 launchd запускает `scripts/canary.sh`. Если Mac спал, запуск будет один раз после пробуждения.
+1. Каждый день в 10:00 планировщик запускает `scripts/canary.sh`. Если компьютер спал или был выключен, запуск будет один раз, когда он снова работает.
 2. Если canary этого месяца уже подписан или в этом месяце ты ответил «нет», скрипт на этом заканчивает.
 3. Иначе он узнаёт версию relay у самого relay (заголовок `x-termchat-version`, ADR-010), находит коммит этого тега и собирает текст месяца.
 4. Identity canary присылает тебе весь текст в чат с ней через `termchat ask`. Выглядит примерно так:
@@ -60,7 +60,7 @@ termchat verify canary.txt
 
 ## Настройка
 
-Один раз на Mac, где будет ключ canary, в этом порядке: терминальное приложение в шаге 2 и daemon в шаге 4 не могут держать identity одновременно. Замени `you` на имя пользователя, а `Owner` — на то, как identity canary называет твой контакт.
+Один раз на компьютере, где будет ключ canary, в этом порядке: терминальное приложение в шаге 2 и daemon в шаге 4 не могут держать identity одновременно. Шаги 1–3 везде одинаковые, шаг 4 зависит от системы. Замени `Owner` на то, как identity canary называет твой контакт (`TERMCHAT_HOME=~/.termchat-canary termchat contacts --password-file ~/.termchat-canary/pw`).
 
 ### 1. Identity canary
 
@@ -97,26 +97,43 @@ git clone git@github.com:prophecy1345/termchat.app.git ~/.termchat-canary/repo
 
 Отдельный клон, чтобы скрипт не трогал рабочую копию, которую ты правишь.
 
-### 4. Daemon
+### 4. Daemon и ежедневный запуск
 
-`~/Library/LaunchAgents/app.termchat.canary-daemon.plist` и `~/Library/LaunchAgents/app.termchat.canary.plist` — как в [английской версии](canary.md#4-the-daemon), содержимое одинаковое.
+Две службы: daemon identity canary, работает всегда, и ежедневный запуск скрипта. Daemon запущен с `--allow-sign`: любой процесс твоего пользователя может получать подписи этой identity без пароля. Файл с паролем рядом даёт то же самое, так что нового риска нет; поэтому эта identity подписывает canary и ничего больше.
 
-`--allow-sign` позволяет любому процессу твоего пользователя получать подписи этой identity без пароля. Файл с паролем рядом даёт то же самое, так что нового риска нет; поэтому эта identity подписывает canary и ничего больше.
+Содержимое файлов одинаковое для обоих языков, оно в [английской версии](canary.md#4-the-daemon-and-the-daily-run).
 
-### 5. Ежедневный запуск
+#### macOS: launchd
 
-Загрузи оба:
+Два файла: `~/Library/LaunchAgents/app.termchat.canary-daemon.plist` и `~/Library/LaunchAgents/app.termchat.canary.plist`. Замени в них `you` на имя пользователя; путь к termchat проверь через `command -v termchat`. Загрузи оба и сразу запроси первый canary:
 
 ```sh
 launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/app.termchat.canary-daemon.plist
 launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/app.termchat.canary.plist
+launchctl kickstart gui/$(id -u)/app.termchat.canary
 ```
 
-Первый canary: `launchctl kickstart gui/$(id -u)/app.termchat.canary` спросит сразу.
+#### Linux: пользовательские юниты systemd
+
+Три файла в `~/.config/systemd/user/`: `termchat-canary-daemon.service`, `termchat-canary.service` и `termchat-canary.timer`. `%h` в них — домашняя папка. `scripts/install.sh` ставит termchat в `~/.local/bin`, пакет дистрибутива — в `/usr/bin`; проверь через `command -v termchat`.
+
+`Persistent=true` в таймере выполняет пропущенную проверку, когда компьютер снова включён. У службы `oneshot` по умолчанию нет тайм-аута запуска, так что скрипт может ждать ответа 23 часа. Включи обе и сразу запроси первый canary:
+
+```sh
+systemctl --user daemon-reload
+systemctl --user enable --now termchat-canary-daemon.service termchat-canary.timer
+systemctl --user start --no-block termchat-canary.service
+```
+
+Пользовательские юниты работают, пока ты вошёл в систему. Чтобы они работали и после выхода и запускались при загрузке, один раз выполни `loginctl enable-linger $USER`.
+
+#### Windows
+
+`termchat daemon` нужен Unix-сокет, на Windows он не работает. Выполни шаги для Linux внутри WSL 2 с включённым systemd (`[boot] systemd=true` в `/etc/wsl.conf`). WSL может останавливаться, когда терминал закрыт; `Persistent=true` догонит пропущенную проверку при следующем запуске.
 
 ### Если что-то не так
 
-- **Вопрос не приходит.** `pgrep -fl "termchat daemon"` должен показать daemon canary; ошибки скрипта в `~/.termchat-canary/canary.log`. После `brew upgrade` перезапусти daemon: `launchctl kickstart -k gui/$(id -u)/app.termchat.canary-daemon`.
+- **Вопрос не приходит.** `pgrep -fl "termchat daemon"` должен показать daemon canary. Ошибки скрипта: на macOS в `~/.termchat-canary/canary.log`, на Linux в `journalctl --user -u termchat-canary`. После обновления termchat перезапусти daemon: на macOS `launchctl kickstart -k gui/$(id -u)/app.termchat.canary-daemon`, на Linux `systemctl --user restart termchat-canary-daemon`.
 - **«the relay did not give its version».** Лежит relay или сеть; завтрашний запуск попробует снова.
 - **Пуш не прошёл.** Коммит остался в `~/.termchat-canary/repo`; почини доступ и выполни `git -C ~/.termchat-canary/repo pull --rebase && git -C ~/.termchat-canary/repo push`. В этом месяце скрипт больше не спросит: файл в клоне уже подписан.
-- **Ответил «нет» по ошибке.** Удали `~/.termchat-canary/canary-declined-ГГГГ-ММ` и выполни команду kickstart выше.
+- **Ответил «нет» по ошибке.** Удали `~/.termchat-canary/canary-declined-ГГГГ-ММ` и снова запусти проверку: последняя команда шага 4 для твоей системы.
