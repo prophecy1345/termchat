@@ -67,6 +67,10 @@ export async function posts(lang?: "en" | "ru"): Promise<Post[]> {
       html: await m.compiledContent(),
     })),
   );
+  // Nothing hides a future post: it goes live at once with a wrong date. Hold one back with `draft: true`.
+  // `!(<=)` also catches an invalid date (NaN).
+  const late = all.find((p) => !p.draft && !(p.date.getTime() <= Date.now() + 86_400_000));
+  if (late) throw new Error(`post ${late.slug} (${late.lang}) has a future or invalid date`);
   return all
     .filter((p) => !p.draft && (!lang || p.lang === lang))
     .sort((a, b) => b.date.getTime() - a.date.getTime());

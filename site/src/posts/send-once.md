@@ -1,7 +1,7 @@
 ---
 title: "Send once: a password that does not stay in the chat"
 description: "termchat.app 0.81 passes a password or a door code that your contact opens one time. Your side keeps only the line \"Secret sent\"."
-date: 2026-12-15T12:00:00Z
+date: 2026-12-14T10:14:00Z
 lang: en
 ---
 

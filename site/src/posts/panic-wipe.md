@@ -1,7 +1,7 @@
 ---
 title: "A calculator on the home screen, and a wipe in three seconds"
 description: "termchat.app 0.83 on Android: the app can sit on your home screen as Calculator or Notes, and holding the chat list title for three seconds erases the phone."
-date: 2026-12-16T18:00:00Z
+date: 2026-12-14T15:34:00Z
 lang: en
 ---
 

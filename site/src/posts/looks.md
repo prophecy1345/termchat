@@ -1,7 +1,7 @@
 ---
 title: "Three looks, and a terminal for screen readers"
 description: "termchat.app 0.82 lets you pick how the desktop and Android apps look: synth, plain or 2000s. The terminal gets termchat --plain for screen readers."
-date: 2026-12-15T18:00:00Z
+date: 2026-12-14T14:11:00Z
 lang: en
 ---
 

@@ -1,7 +1,7 @@
 ---
 title: "Forty-four times a second: a password field on Wayland"
 description: "termchat.app 0.85.1: while testing on Omarchy we found typing on the desktop unlock screen was unreliable. The field asked for focus on every frame, and Wayland's input method was switched off and on each time."
-date: 2026-12-17T20:00:00Z
+date: 2026-12-14T22:37:00Z
 lang: en
 ---
 

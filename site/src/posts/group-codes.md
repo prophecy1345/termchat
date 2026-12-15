@@ -1,7 +1,7 @@
 ---
 title: "Into a group with a code, and your laptop comes along"
 description: "termchat.app 0.84 and 0.85: a one-time code lets someone into a group without becoming anyone's contact, their linked devices follow, and members can block or report each other."
-date: 2026-12-17T18:00:00Z
+date: 2026-12-14T19:50:00Z
 lang: en
 ---
 
