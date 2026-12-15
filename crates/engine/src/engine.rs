@@ -3878,6 +3878,29 @@ impl Engine {
         (self.core_at(self.slot_for(key)?).is_request(key) == Some(false)).then_some(c)
     }
 
+    /// ADR-082: SSH keys in message `m` of chat `i`, from a verified contact
+    /// or Notes; an accepted but unverified contact gets only the way to verify.
+    pub fn ssh_offer(&self, i: usize, m: usize) -> crate::ssh::Offer {
+        use crate::ssh::Offer;
+        let Some(c) = self.data.contacts.get(i) else {
+            return Offer::None;
+        };
+        let Some(msg) = c.messages.get(m) else {
+            return Offer::None;
+        };
+        if c.ai || (msg.mine && !c.notes) {
+            return Offer::None;
+        }
+        let keys = crate::ssh::find(&msg.text);
+        if keys.is_empty() || (!c.notes && self.signature_contact(&c.key).is_none()) {
+            Offer::None
+        } else if c.notes || c.verified {
+            Offer::Keys(keys)
+        } else {
+            Offer::Verify
+        }
+    }
+
     /// ADR-031 and ADR-032: pin a verified contact even if names change.
     pub fn verified_contact(&self, key: &Ed25519Key) -> Result<usize, String> {
         let i = self.index(key).ok_or("contact was removed")?;

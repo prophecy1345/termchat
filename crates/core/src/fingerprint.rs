@@ -1,6 +1,6 @@
 //! Key fingerprints for manual verification (protocol.md, section 10).
 
-use sha2::{Digest, Sha512};
+use sha2::{Digest, Sha256, Sha512};
 use termchat_proto::Ed25519Key;
 
 /// 30 digits in 6 groups. The same key always gives the same fingerprint.
@@ -27,6 +27,11 @@ pub fn safety_number(a: &Ed25519Key, b: &Ed25519Key) -> String {
 
 pub fn sha512(bytes: &[u8]) -> [u8; 64] {
     Sha512::digest(bytes).into()
+}
+
+/// ADR-082: the hash OpenSSH shows a public key by, for display only.
+pub fn sha256(bytes: &[u8]) -> [u8; 32] {
+    Sha256::digest(bytes).into()
 }
 
 #[cfg(test)]

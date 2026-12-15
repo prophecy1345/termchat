@@ -15,6 +15,7 @@ pub mod picture;
 pub mod reactions;
 mod relay;
 pub mod settings;
+pub mod ssh;
 pub mod themes;
 
 pub use engine::{
